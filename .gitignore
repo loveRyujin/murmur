@@ -1,0 +1,57 @@
+# Local-only reference documentation
+/docs/
+
+# Go binaries & build outputs (anchor /murmur so cmd/murmur/ is not ignored)
+/murmur
+/bin/
+/build/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go test, coverage & profiling artifacts
+*.test
+*.out
+coverage.*
+*.prof
+*.pprof
+*.trace
+go.work
+go.work.sum
+
+# Viva / macOS / Windows packaging outputs
+*.app/
+*.dmg
+*.pkg
+*.msi
+*.msix
+*.pdb
+*.ilk
+
+# Local environment, secrets & debug configs
+.env
+.env.*
+!.env.example
+config.local.json
+
+# Git worktree & Herdr local directories (if nested)
+/.worktrees/
+/worktrees/
+/.herdr/
+
+# OS, IDE & temporary files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.log
+/tmp/
