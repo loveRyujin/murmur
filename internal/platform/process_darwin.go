@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"time"
 )
 
@@ -27,5 +28,5 @@ func (darwinProcessSampler) SampleTopProcesses(ctx context.Context) (TopProcesse
 	if err != nil {
 		return TopProcessesSnapshot{}, fmt.Errorf("platform: sample darwin processes: %w", err)
 	}
-	return parseDarwinPSOutput(out, time.Now()), nil
+	return parseDarwinPSOutput(out, time.Now(), max(runtime.NumCPU(), 1)), nil
 }

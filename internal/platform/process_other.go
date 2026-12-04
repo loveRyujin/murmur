@@ -19,5 +19,5 @@ func (stubProcessSampler) SampleTopProcesses(ctx context.Context) (TopProcessesS
 			return TopProcessesSnapshot{}, err
 		}
 	}
-	return TopProcessesSnapshot{Timestamp: time.Now()}, nil
+	return TopProcessesSnapshot{Timestamp: time.Now(), CPUReady: true}, nil
 }

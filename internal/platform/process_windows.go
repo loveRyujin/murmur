@@ -46,28 +46,16 @@ type processMemoryCounters struct {
 	PeakPagefileUsage          uintptr
 }
 
-type winProcessKey struct {
-	pid          uint32
-	creationTime uint64
-}
-
-type winCPUSample struct {
-	cpu100ns  uint64
-	sampledAt time.Time
-	seenGen   uint64
-}
-
 type windowsProcessSampler struct {
-	mu     sync.Mutex
-	prev   map[winProcessKey]winCPUSample
-	gen    uint64
-	numCPU int
+	mu      sync.Mutex
+	tracker processDeltaTracker
+	numCPU  int
 }
 
 func newPlatformProcessSampler() ProcessSampler {
 	return &windowsProcessSampler{
-		prev:   make(map[winProcessKey]winCPUSample, 128),
-		numCPU: max(runtime.NumCPU(), 1),
+		tracker: newProcessDeltaTracker(),
+		numCPU:  max(runtime.NumCPU(), 1),
 	}
 }
 
@@ -97,8 +85,7 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.gen++
-	gen := s.gen
+	gen := s.tracker.beginScan()
 	now := time.Now()
 
 	var entry windows.ProcessEntry32
@@ -112,8 +99,8 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 	runtime.KeepAlive(&entry)
 	if ok == 0 {
 		if errors.Is(errno, windows.ERROR_NO_MORE_FILES) {
-			clear(s.prev)
-			return TopProcessesSnapshot{Timestamp: now}, nil
+			s.tracker.reset()
+			return TopProcessesSnapshot{Timestamp: now, CPUReady: false}, nil
 		}
 		if errno != 0 {
 			return TopProcessesSnapshot{}, fmt.Errorf("platform: Process32FirstW: %w", errno)
@@ -121,7 +108,10 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 		return TopProcessesSnapshot{}, errors.New("platform: Process32FirstW failed")
 	}
 
-	var sel topProcessesSelector
+	var (
+		sel      topProcessesSelector
+		cpuReady bool
+	)
 	for iter := range maxProcessScanIterations {
 		if iter&63 == 0 && ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -130,8 +120,13 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 		}
 
 		if entry.ProcessID > 0 && entry.ProcessID <= math.MaxInt32 {
-			if info, valid := s.inspectProcess(entry.ProcessID, &entry.ExeFile, now, gen); valid {
-				sel.insert(info)
+			info, hasCPU, hasMem := s.inspectProcess(entry.ProcessID, &entry.ExeFile, now, gen)
+			if hasMem {
+				sel.insertMem(info)
+			}
+			if hasCPU {
+				cpuReady = true
+				sel.insertCPU(info)
 			}
 		}
 
@@ -147,13 +142,8 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 		}
 	}
 
-	for key, prev := range s.prev {
-		if prev.seenGen != gen {
-			delete(s.prev, key)
-		}
-	}
-
-	return sel.snapshot(now), nil
+	s.tracker.prune(gen)
+	return sel.snapshot(now, cpuReady), nil
 }
 
 func (s *windowsProcessSampler) inspectProcess(
@@ -161,10 +151,10 @@ func (s *windowsProcessSampler) inspectProcess(
 	exeFile *[windows.MAX_PATH]uint16,
 	now time.Time,
 	gen uint64,
-) (ProcessInfo, bool) {
+) (info ProcessInfo, hasCPU, hasMem bool) {
 	name := cleanProcessName(windows.UTF16ToString(exeFile[:]))
 	if name == "" {
-		return ProcessInfo{}, false
+		return ProcessInfo{}, false, false
 	}
 
 	procHandle, _, _ := syscall.SyscallN(
@@ -175,7 +165,7 @@ func (s *windowsProcessSampler) inspectProcess(
 	)
 	if procHandle == 0 {
 		// Silently skip inaccessible system / PPL processes (zero UAC).
-		return ProcessInfo{}, false
+		return ProcessInfo{}, false, false
 	}
 	defer closeWinHandle(procHandle)
 
@@ -185,7 +175,6 @@ func (s *windowsProcessSampler) inspectProcess(
 		kernelTime   windows.Filetime
 		userTime     windows.Filetime
 		cpuPct       float32
-		hasData      bool
 	)
 
 	timesOK, _, _ := syscall.SyscallN(
@@ -202,24 +191,15 @@ func (s *windowsProcessSampler) inspectProcess(
 	runtime.KeepAlive(&userTime)
 
 	if timesOK != 0 {
-		hasData = true
-		key := winProcessKey{
-			pid:          pid,
-			creationTime: filetimeToUint64(creationTime),
-		}
 		total100ns := filetimeToUint64(kernelTime) + filetimeToUint64(userTime)
-		if prev, exists := s.prev[key]; exists && now.After(prev.sampledAt) && total100ns >= prev.cpu100ns {
-			elapsed100ns := float64(now.Sub(prev.sampledAt).Nanoseconds()) / 100.0
-			if elapsed100ns > 0 {
-				delta := float64(total100ns - prev.cpu100ns)
-				cpuPct = clampCPUPercent((delta / (elapsed100ns * float64(s.numCPU))) * 100.0)
-			}
-		}
-		s.prev[key] = winCPUSample{
-			cpu100ns:  total100ns,
-			sampledAt: now,
-			seenGen:   gen,
-		}
+		cpuPct, hasCPU = s.tracker.record(
+			pid,
+			filetimeToUint64(creationTime),
+			total100ns,
+			now,
+			gen,
+			s.numCPU,
+		)
 	}
 
 	var pmc processMemoryCounters
@@ -234,12 +214,12 @@ func (s *windowsProcessSampler) inspectProcess(
 
 	var memBytes uint64
 	if memOK != 0 {
-		hasData = true
+		hasMem = true
 		memBytes = uint64(pmc.WorkingSetSize)
 	}
 
-	if !hasData {
-		return ProcessInfo{}, false
+	if !hasCPU && !hasMem {
+		return ProcessInfo{}, false, false
 	}
 
 	return ProcessInfo{
@@ -247,7 +227,7 @@ func (s *windowsProcessSampler) inspectProcess(
 		Name:       name,
 		CPUPercent: cpuPct,
 		MemBytes:   memBytes,
-	}, true
+	}, hasCPU, hasMem
 }
 
 func resolveProcessProcs() error {
