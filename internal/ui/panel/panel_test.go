@@ -3,10 +3,14 @@ package panel
 import (
 	"math"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/ui"
 
 	"murmur/internal/collector"
 	"murmur/internal/ui/theme"
@@ -43,6 +47,30 @@ func sampleSnapshot() collector.Snapshot {
 		UsedPercent:      75.0,
 	}
 	return snap
+}
+
+func openHeadlessPanel(t *testing.T, p *Panel, inv *app.Invalidator, onWake, onClosed func()) *headless.Session {
+	t.Helper()
+	cfg := p.WindowConfig(app.StatusAnchor{}, inv, onWake, onClosed)
+	session, err := headless.Open(cfg, nil, headless.Options{
+		ReferenceText: true,
+		Strict:        true,
+	})
+	if err != nil {
+		t.Fatalf("headless.Open: %v", err)
+	}
+	p.SetOpen(true)
+	t.Cleanup(session.Close)
+	return session
+}
+
+func assertTextsPresent(t *testing.T, session *headless.Session, want ...string) {
+	t.Helper()
+	for _, s := range want {
+		if !session.HasText(s) {
+			t.Errorf("rendered frame missing text %q; got texts: %v", s, session.Texts())
+		}
+	}
 }
 
 func TestNewAndVisibility(t *testing.T) {
@@ -264,6 +292,373 @@ func TestPanelWindowConfig(t *testing.T) {
 	}
 }
 
+func TestPanelHeadlessRenderFourCardsCleanLayout(t *testing.T) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	for i := range collector.HistoryPoints {
+		rb.Push(float32((i * 7) % 100))
+	}
+	snap := sampleSnapshot()
+	p.Apply(&snap, rb)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("expected clean layout at 340x480: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("expected all controls named: %v", err)
+	}
+
+	assertTextsPresent(t, session,
+		"Up 3d 04h 12m",
+		"CPU",
+		"8C",
+		"42%",
+		"Memory",
+		"44%",
+		"14.2 / 32.0 GB",
+		"Swap 12%",
+		"Network",
+		"↑ 1.5 MB/s",
+		"↓ 12.4 MB/s",
+		"192.168.1.42",
+		"en0",
+		"Disk",
+		"75%",
+		"Free / Total",
+		"128.0 / 512.0 GB",
+		"R 45.2 MB/s",
+		"W 840 KB/s",
+	)
+
+	memBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Memory Usage")
+	if !ok {
+		t.Fatal("missing Memory Usage progress bar in accessibility tree")
+	}
+	if !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
+		t.Errorf("Memory Usage range = %+v, want ~44.4", memBar.Range)
+	}
+
+	diskBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
+	if !ok {
+		t.Fatal("missing Disk Usage progress bar in accessibility tree")
+	}
+	if !diskBar.Range.Set || math.Abs(diskBar.Range.Now-75.0) > 0.5 {
+		t.Errorf("Disk Usage range = %+v, want ~75.0", diskBar.Range)
+	}
+
+	if _, ok := session.AccessByName(cpuChartLabel); !ok {
+		t.Fatalf("missing %q control in accessibility tree", cpuChartLabel)
+	}
+}
+
+func TestPanelHeadlessZeroAndOfflineSnapshot(t *testing.T) {
+	p := New(Actions{})
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("expected clean layout for zero/offline snapshot: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("expected all controls named: %v", err)
+	}
+
+	assertTextsPresent(t, session,
+		"Up 0m",
+		"0%",
+		"0 / 0 B",
+		"Swap 0%",
+		"↑ 0 B/s",
+		"↓ 0 B/s",
+		"Offline",
+		"R 0 B/s",
+		"W 0 B/s",
+	)
+}
+
+func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	for i := range collector.HistoryPoints {
+		rb.Push(88 + float32(i%12))
+	}
+
+	cores := make([]float32, collector.MaxLogicalCores)
+	for i := range cores {
+		cores[i] = float32((i * 13) % 101)
+	}
+
+	const tib = uint64(1) << 40
+	snap := collector.Snapshot{
+		Uptime: 999*24*time.Hour + 23*time.Hour + 59*time.Minute,
+		CPU: collector.CPUMetrics{
+			TotalPercent: 92.4,
+		},
+		Memory: collector.MemoryMetrics{
+			TotalBytes:  128 * (1 << 30),
+			UsedBytes:   115 * (1 << 30),
+			UsedPercent: 90.0,
+			SwapPercent: 86.0,
+		},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   2.4 * 1024 * 1024 * 1024,
+			DownloadBytesPerSec: 9.8 * 1024 * 1024 * 1024,
+			LocalIP:             netip.MustParseAddr("192.168.100.244"),
+			InterfaceName:       "Intel(R) Wi-Fi 6E AX211 160MHz Wireless Network Adapter",
+		},
+		Disk: collector.DiskMetrics{
+			ReadBytesPerSec:  3.2 * 1024 * 1024 * 1024,
+			WriteBytesPerSec: 1.9 * 1024 * 1024 * 1024,
+			TotalBytes:       4 * tib,
+			FreeBytes:        (5 * tib) / 10,
+			UsedPercent:      88.0,
+		},
+	}
+	snap.CPU.SetCores(cores)
+	p.Apply(&snap, rb)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("expected clean layout for 128-core high-load snapshot: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("expected all controls named: %v", err)
+	}
+
+	assertTextsPresent(t, session,
+		"Up 999d 23h 59m",
+		"128C",
+		"92%",
+		"90%",
+		"88%",
+		"192.168.100.244",
+	)
+}
+
+func TestPanelHeadlessActionCallbacks(t *testing.T) {
+	var (
+		cycleClicks    int
+		lockClicks     int
+		settingsClicks int
+	)
+
+	var p *Panel
+	p = New(Actions{
+		OnCycleTrayStyle: func() { cycleClicks++ },
+		OnToggleWidgetsLock: func() {
+			lockClicks++
+			p.SetWidgetsLocked(!p.WidgetsLocked())
+		},
+		OnOpenSettings: func() { settingsClicks++ },
+	})
+	snap := sampleSnapshot()
+	p.Apply(&snap, nil)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	if err := session.ClickLabel("Style"); err != nil {
+		t.Fatalf("ClickLabel(Style): %v", err)
+	}
+	if cycleClicks != 1 {
+		t.Errorf("cycleClicks = %d, want 1", cycleClicks)
+	}
+
+	if err := session.ClickLabel("Lock"); err != nil {
+		t.Fatalf("ClickLabel(Lock): %v", err)
+	}
+	if lockClicks != 1 || !p.WidgetsLocked() {
+		t.Errorf("after Lock click: lockClicks=%d locked=%v, want 1/true", lockClicks, p.WidgetsLocked())
+	}
+
+	if err := session.ClickLabel("Unlock"); err != nil {
+		t.Fatalf("ClickLabel(Unlock): %v", err)
+	}
+	if lockClicks != 2 || p.WidgetsLocked() {
+		t.Errorf("after Unlock click: lockClicks=%d locked=%v, want 2/false", lockClicks, p.WidgetsLocked())
+	}
+
+	if err := session.ClickLabel("Settings"); err != nil {
+		t.Fatalf("ClickLabel(Settings): %v", err)
+	}
+	if settingsClicks != 1 {
+		t.Errorf("settingsClicks = %d, want 1", settingsClicks)
+	}
+
+	// Nil action callbacks must not panic when clicked.
+	nilPanel := New(Actions{})
+	nilSession := openHeadlessPanel(t, nilPanel, nil, nil, nil)
+	for _, label := range []string{"Style", "Lock", "Settings"} {
+		if err := nilSession.ClickLabel(label); err != nil {
+			t.Fatalf("nil-actions ClickLabel(%q): %v", label, err)
+		}
+	}
+}
+
+func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	snap := sampleSnapshot()
+	rb.Push(snap.CPU.TotalPercent)
+	p.Apply(&snap, rb)
+
+	inv := new(app.Invalidator)
+	var (
+		pending     collector.Snapshot
+		hasPending  bool
+		closedCount int
+	)
+
+	session := openHeadlessPanel(t, p, inv, func() {
+		if hasPending && p.Open() {
+			p.Apply(&pending, rb)
+			hasPending = false
+		}
+	}, func() {
+		closedCount++
+	})
+
+	assertTextsPresent(t, session, "42%", "192.168.1.42")
+
+	// Simulate a 1 Hz sampler wakeup publishing an updated snapshot on the UI thread.
+	pending = snap
+	pending.CPU.TotalPercent = 87.6
+	pending.Network.LocalIP = netip.MustParseAddr("10.0.0.5")
+	rb.Push(pending.CPU.TotalPercent)
+	hasPending = true
+	inv.Invalidate()
+	if err := session.Driver().Pump(); err != nil {
+		t.Fatalf("Pump: %v", err)
+	}
+
+	assertTextsPresent(t, session, "88%", "10.0.0.5")
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("expected clean layout after live wakeup: %v", err)
+	}
+
+	// Closing the popup must invoke OnClosed and clear Panel.Open() so callers
+	// skip subsequent Apply/Invalidate work.
+	session.Close()
+	if p.Open() {
+		t.Fatal("Panel.Open() = true after session.Close(), want false")
+	}
+	if closedCount != 1 {
+		t.Fatalf("closedCount = %d, want 1", closedCount)
+	}
+}
+
+func TestPanelCoreBarFillHeight(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		pct  float32
+		want float32
+	}{
+		{name: "zero", pct: 0, want: 0},
+		{name: "negative", pct: -10, want: 0},
+		{name: "nan", pct: float32(math.NaN()), want: 0},
+		{name: "tiny non-zero floors to min", pct: 1, want: coreBarMinFill},
+		{name: "half", pct: 50, want: coreBarHeight / 2},
+		{name: "full", pct: 100, want: coreBarHeight},
+		{name: "over 100 clamps", pct: 150, want: coreBarHeight},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := coreBarFillHeight(tt.pct, coreBarHeight)
+			if math.Abs(float64(got-tt.want)) > 1e-4 {
+				t.Errorf("coreBarFillHeight(%v, %v) = %v, want %v", tt.pct, coreBarHeight, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPanelStatusForLoadLevel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		level theme.LoadLevel
+		want  ui.Status
+	}{
+		{name: "normal", level: theme.LoadNormal, want: ui.StatusDefault},
+		{name: "warning", level: theme.LoadWarning, want: ui.StatusWarning},
+		{name: "critical", level: theme.LoadCritical, want: ui.StatusDanger},
+		{name: "unknown falls back to default", level: theme.LoadLevel(99), want: ui.StatusDefault},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := statusForLoadLevel(tt.level); got != tt.want {
+				t.Errorf("statusForLoadLevel(%v) = %v, want %v", tt.level, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPanelWarmPaintZeroAllocs(t *testing.T) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	for i := range collector.HistoryPoints {
+		rb.Push(float32((i * 5) % 100))
+	}
+	snap := sampleSnapshot()
+	p.Apply(&snap, rb)
+
+	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	// Warm caches before measuring steady-state allocations.
+	if err := drv.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := drv.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("warm Panel paint allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
+	p := New(Actions{})
+	snap := sampleSnapshot()
+	p.Apply(&snap, nil)
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	// Verify no two distinct control identities share an interactive label.
+	// Note: Viva's chart.View emits both its ui.Control hit and inner plot hit
+	// under the same gfx.ID, so we deduplicate by ID before checking labels.
+	seenLabel := make(map[string]gfx.ID)
+	for _, hit := range session.Snapshot().Hits {
+		if hit.ID.IsZero() || hit.IsLabel || hit.Presentational || hit.Backdrop || hit.Block || hit.Label == "" {
+			continue
+		}
+		if prev, exists := seenLabel[hit.Label]; exists && prev != hit.ID {
+			t.Errorf("two distinct controls share label %q: %v and %v", hit.Label, prev, hit.ID)
+		}
+		seenLabel[hit.Label] = hit.ID
+	}
+
+	tree := session.Tree("")
+	joined := strings.Join(tree, "\n")
+	for _, want := range []string{"Style", "Lock", "Settings", cpuChartLabel, "Memory Usage", "Disk Usage"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("accessibility tree missing %q:\n%s", want, joined)
+		}
+	}
+}
+
 func BenchmarkPanelApplySteadyState(b *testing.B) {
 	p := New(Actions{})
 	rb := collector.NewRingBuffer()
@@ -274,5 +669,33 @@ func BenchmarkPanelApplySteadyState(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		p.Apply(&snap, rb)
+	}
+}
+
+func BenchmarkPanelWarmPaint(b *testing.B) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	for i := range collector.HistoryPoints {
+		rb.Push(float32((i * 5) % 100))
+	}
+	snap := sampleSnapshot()
+	p.Apply(&snap, rb)
+
+	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer drv.Close()
+
+	// Warm up caches on initial paint.
+	if err := drv.Paint(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := drv.Paint(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
