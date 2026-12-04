@@ -3,7 +3,14 @@
 package config
 
 import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"time"
 
 	"murmur/internal/model"
@@ -36,6 +43,19 @@ const (
 	// MaxWidgetCoord is the maximum allowed desktop widget coordinate in screen
 	// pixels.
 	MaxWidgetCoord = 32767
+
+	// MaxConfigBytes caps the maximum size of config.json read into memory (1 MiB)
+	// so corrupt or misdirected files cannot exhaust Murmur's RSS budget.
+	MaxConfigBytes = 1 << 20
+)
+
+var (
+	// ErrEmptyDir indicates an empty directory path was supplied to [Load] or
+	// [Save].
+	ErrEmptyDir = errors.New("config: directory path must not be empty")
+
+	// ErrConfigTooLarge indicates that config.json exceeds [MaxConfigBytes].
+	ErrConfigTooLarge = errors.New("config: configuration file exceeds maximum size")
 )
 
 // WidgetPlacement stores the visibility and desktop screen coordinates of a
@@ -151,4 +171,80 @@ func (c Config) Equal(other Config) bool {
 
 func clampInt(v, low, high int) int {
 	return min(max(v, low), high)
+}
+
+// DefaultDir returns Murmur's per-user configuration directory path
+// (filepath.Join([os.UserConfigDir], [AppDirName])).
+func DefaultDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("config: resolve user config dir: %w", err)
+	}
+	return filepath.Join(base, AppDirName), nil
+}
+
+// Load reads and normalizes config.json inside dir using [os.Root] to confine
+// file access to dir.
+//
+// When dir or config.json does not exist, Load returns ([Default], nil) without
+// creating directories or files. On valid JSON, Load unmarshals onto [Default]
+// and calls [Config.Normalize] so omitted fields receive default values and
+// out-of-bounds values are clamped. Corrupt or invalid JSON returns a wrapped
+// descriptive error.
+func Load(dir string) (Config, error) {
+	if dir == "" {
+		return Config{}, ErrEmptyDir
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Default(), nil
+		}
+		return Config{}, fmt.Errorf("config: open config root %q: %w", dir, err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
+	f, err := root.Open(FileName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Default(), nil
+		}
+		return Config{}, fmt.Errorf("config: open %s in %q: %w", FileName, dir, err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: read %s in %q: %w", FileName, dir, err)
+	}
+	if len(data) > MaxConfigBytes {
+		return Config{}, fmt.Errorf(
+			"%w: %s in %q exceeds %d bytes",
+			ErrConfigTooLarge,
+			FileName,
+			dir,
+			MaxConfigBytes,
+		)
+	}
+
+	cfg := Default()
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("config: parse %s in %q: %w", FileName, dir, err)
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+// LoadDefault loads Murmur's configuration from [DefaultDir].
+func LoadDefault() (Config, error) {
+	dir, err := DefaultDir()
+	if err != nil {
+		return Config{}, err
+	}
+	return Load(dir)
 }
