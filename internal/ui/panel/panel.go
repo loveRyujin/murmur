@@ -292,7 +292,10 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 // Page declares the Viva UI tree for the detail popup panel.
 func (p *Panel) Page(c ui.C) {
 	ui.Column(c).Fill().Pad(theme.PanelPadding).Gap(theme.SectionGap).Children(func() {
-		ui.Text(c, p.uptimeText).FontSize(theme.CaptionFontSize).Color(theme.TextSecondary)
+		p.renderHeader(c)
+		p.renderCPUCard(c)
+		p.renderMemoryCard(c)
+		p.renderBottomCards(c)
 	})
 }
 
