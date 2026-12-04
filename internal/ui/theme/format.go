@@ -1,0 +1,241 @@
+package theme
+
+import (
+	"math"
+	"strconv"
+	"time"
+
+	"murmur/internal/collector"
+)
+
+// ScratchSize is the fixed byte capacity sufficient to format any single
+// percentage, byte count, byte ratio, throughput rate, or host uptime produced
+// by this package without growing or escaping a stack buffer.
+const ScratchSize = 32
+
+const (
+	// maxPercentDecimals caps fractional digits in [AppendPercent] so callers
+	// cannot trigger unbounded buffer growth or negative-precision shortest mode
+	// in strconv.AppendFloat.
+	maxPercentDecimals = 6
+
+	// maxDisplayRate caps finite float64 throughput rates at 9999.0 EB/s so
+	// adversarial or synthetic inputs (such as math.MaxFloat64) remain bounded
+	// within [ScratchSize] and never overflow fixed-point integer rounding.
+	maxDisplayRate = 9999.0 * float64(uint64(1)<<60)
+)
+
+var (
+	byteUnits = [...]string{"B", "KB", "MB", "GB", "TB", "PB", "EB"}
+	rateUnits = [...]string{"B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"}
+)
+
+// Scratch is a stack-friendly fixed-size byte buffer for zero-allocation metric
+// formatting on 1 Hz UI wakeup paths.
+type Scratch [ScratchSize]byte
+
+// Percent formats pct into s[:0] via [AppendPercent] and returns the populated
+// slice backed by s.
+func (s *Scratch) Percent(pct float32, decimals int) []byte {
+	return AppendPercent(s[:0], pct, decimals)
+}
+
+// Bytes formats bytes into s[:0] via [AppendBytes] and returns the populated
+// slice backed by s.
+func (s *Scratch) Bytes(bytes uint64) []byte {
+	return AppendBytes(s[:0], bytes)
+}
+
+// ByteRatio formats used and total into s[:0] via [AppendByteRatio] and returns
+// the populated slice backed by s.
+func (s *Scratch) ByteRatio(used, total uint64) []byte {
+	return AppendByteRatio(s[:0], used, total)
+}
+
+// Rate formats bytesPerSec into s[:0] via [AppendRate] and returns the
+// populated slice backed by s.
+func (s *Scratch) Rate(bytesPerSec float64) []byte {
+	return AppendRate(s[:0], bytesPerSec)
+}
+
+// Uptime formats d into s[:0] via [AppendUptime] and returns the populated
+// slice backed by s.
+func (s *Scratch) Uptime(d time.Duration) []byte {
+	return AppendUptime(s[:0], d)
+}
+
+// StringIfChanged returns prev without allocating when next contains the exact
+// same bytes as prev, and allocates a fresh immutable string copy only when the
+// formatted text changed.
+//
+// Viva immediate-mode text and memo nodes compare string values across frames;
+// returning immutable Go strings (rather than unsafe.String views over mutable
+// buffers) preserves Viva's cache invalidation guarantees while keeping steady
+// ticks allocation-free.
+func StringIfChanged(prev string, next []byte) string {
+	if string(next) == prev {
+		return prev
+	}
+	return string(next)
+}
+
+// AppendPercent appends pct formatted with decimals fractional digits (clamped
+// to [0, 6]) followed by '%' to dst (for example "42%" or "42.5%").
+//
+// Inputs are sanitized into [0, 100] via [collector.ClampPercent], mapping NaN,
+// negative values, and -0.0 to 0 and values above 100 or +Inf to 100.
+func AppendPercent(dst []byte, pct float32, decimals int) []byte {
+	clamped := collector.ClampPercent(pct)
+	prec := max(0, min(decimals, maxPercentDecimals))
+	dst = strconv.AppendFloat(dst, float64(clamped), 'f', prec, 32)
+	return append(dst, '%')
+}
+
+// FormatPercent returns [AppendPercent] as a new string for non-hot-path callers.
+func FormatPercent(pct float32, decimals int) string {
+	var buf Scratch
+	return string(AppendPercent(buf[:0], pct, decimals))
+}
+
+// AppendBytes appends a human-readable 1024-based byte quantity to dst (for
+// example "512 B", "420 KB", "14.2 GB", or "1.5 TB").
+//
+// Quantities in B and KB render as rounded whole integers; MB through EB render
+// with one decimal place. Values that round up to 1024 of a unit automatically
+// promote to 1.0 of the next unit.
+func AppendBytes(dst []byte, bytes uint64) []byte {
+	scaled, unitIdx := scaleBinary(float64(bytes))
+	dst = appendScaledValue(dst, scaled, unitIdx)
+	dst = append(dst, ' ')
+	return append(dst, byteUnits[unitIdx]...)
+}
+
+// FormatBytes returns [AppendBytes] as a new string for non-hot-path callers.
+func FormatBytes(bytes uint64) string {
+	var buf Scratch
+	return string(AppendBytes(buf[:0], bytes))
+}
+
+// AppendByteRatio appends used and total scaled to a shared 1024-based unit
+// determined by max(used, total) (for example "14.2 / 32.0 GB").
+func AppendByteRatio(dst []byte, used, total uint64) []byte {
+	ref := max(used, total)
+	_, unitIdx := scaleBinary(float64(ref))
+	divisor := float64(uint64(1) << (unitIdx * 10))
+
+	dst = appendScaledValue(dst, float64(used)/divisor, unitIdx)
+	dst = append(dst, " / "...)
+	dst = appendScaledValue(dst, float64(total)/divisor, unitIdx)
+	dst = append(dst, ' ')
+	return append(dst, byteUnits[unitIdx]...)
+}
+
+// FormatByteRatio returns [AppendByteRatio] as a new string for non-hot-path
+// callers.
+func FormatByteRatio(used, total uint64) string {
+	var buf Scratch
+	return string(AppendByteRatio(buf[:0], used, total))
+}
+
+// AppendRate appends bytesPerSec as a human-readable 1024-based throughput rate
+// (for example "0 B/s", "840 KB/s", "12.4 MB/s", or "1.1 GB/s").
+//
+// Inputs are sanitized via [collector.ClampRate], mapping NaN, ±Inf, and
+// non-positive values to "0 B/s".
+func AppendRate(dst []byte, bytesPerSec float64) []byte {
+	rate := min(collector.ClampRate(bytesPerSec), maxDisplayRate)
+	scaled, unitIdx := scaleBinary(rate)
+	dst = appendScaledValue(dst, scaled, unitIdx)
+	dst = append(dst, ' ')
+	return append(dst, rateUnits[unitIdx]...)
+}
+
+// FormatRate returns [AppendRate] as a new string for non-hot-path callers.
+func FormatRate(bytesPerSec float64) string {
+	var buf Scratch
+	return string(AppendRate(buf[:0], bytesPerSec))
+}
+
+// AppendUptime appends host uptime d in compact day/hour/minute notation (for
+// example "0m", "45m", "4h 12m", or "3d 04h 12m").
+//
+// Non-positive durations and sub-minute durations render as "0m". Subordinate
+// hour and minute fields following a larger unit are zero-padded to two digits
+// so tabular header widths remain stable across minute rollovers.
+func AppendUptime(dst []byte, d time.Duration) []byte {
+	if d <= 0 {
+		return append(dst, "0m"...)
+	}
+	totalMinutes := int64(d / time.Minute)
+	if totalMinutes == 0 {
+		return append(dst, "0m"...)
+	}
+
+	days := totalMinutes / (24 * 60)
+	remMinutes := totalMinutes % (24 * 60)
+	hours := int(remMinutes / 60)
+	mins := int(remMinutes % 60)
+
+	if days > 0 {
+		dst = strconv.AppendInt(dst, days, 10)
+		dst = append(dst, 'd', ' ')
+		dst = appendTwoDigits(dst, hours)
+		dst = append(dst, 'h', ' ')
+		dst = appendTwoDigits(dst, mins)
+		return append(dst, 'm')
+	}
+	if hours > 0 {
+		dst = strconv.AppendInt(dst, int64(hours), 10)
+		dst = append(dst, 'h', ' ')
+		dst = appendTwoDigits(dst, mins)
+		return append(dst, 'm')
+	}
+	dst = strconv.AppendInt(dst, int64(mins), 10)
+	return append(dst, 'm')
+}
+
+// FormatUptime returns [AppendUptime] as a new string for non-hot-path callers.
+func FormatUptime(d time.Duration) string {
+	var buf Scratch
+	return string(AppendUptime(buf[:0], d))
+}
+
+// scaleBinary reduces non-negative val by powers of 1024 into byteUnits,
+// promoting across unit boundaries whenever fixed-precision rounding reaches
+// 1024 of the active unit.
+func scaleBinary(val float64) (scaled float64, unitIdx int) {
+	u := 0
+	for u < len(byteUnits)-1 && val >= 1024 {
+		val /= 1024
+		u++
+	}
+	for u < len(byteUnits)-1 {
+		if u <= 1 {
+			if math.Round(val) < 1024 {
+				break
+			}
+		} else if math.Round(val*10) < 10240 {
+			break
+		}
+		val /= 1024
+		u++
+	}
+	return val, u
+}
+
+// appendScaledValue appends val rounded to 0 decimals for B/KB (unitIdx <= 1)
+// or 1 decimal place for MB..EB (unitIdx >= 2).
+func appendScaledValue(dst []byte, val float64, unitIdx int) []byte {
+	if unitIdx <= 1 {
+		return strconv.AppendUint(dst, uint64(math.Round(val)), 10)
+	}
+	tenths := uint64(math.Round(val * 10))
+	dst = strconv.AppendUint(dst, tenths/10, 10)
+	return append(dst, '.', byte('0'+tenths%10))
+}
+
+// appendTwoDigits appends v in [0, 99] as two ASCII decimal digits with a
+// leading zero when v < 10.
+func appendTwoDigits(dst []byte, v int) []byte {
+	return append(dst, byte('0'+v/10), byte('0'+v%10))
+}
