@@ -4,3 +4,13 @@ id = "io.github.loveryujin.murmur"
 version = "0.1.0"
 executable = "murmur"
 package = "./cmd/murmur"
+
+[build]
+out = "build"
+
+[mac]
+min_system = "13.0"
+
+[windows]
+publisher = "Murmur"
+scope = "user"
