@@ -320,9 +320,12 @@ func TestPanelWindowConfig(t *testing.T) {
 	if cfg.Width != theme.PanelWidth || cfg.Height != theme.PanelHeight {
 		t.Errorf("dimensions = %dx%d, want %dx%d", cfg.Width, cfg.Height, theme.PanelWidth, theme.PanelHeight)
 	}
-	wantClear := toAppColor(theme.PanelBackground)
+	wantClear := toAppColor(theme.PanelBackgroundSolid)
 	if cfg.ClearColor != wantClear {
 		t.Errorf("ClearColor = %v, want %v", cfg.ClearColor, wantClear)
+	}
+	if cfg.ClearColor.Alpha != 1 {
+		t.Errorf("ClearColor.Alpha = %v, want opaque 1.0 fallback for Acrylic", cfg.ClearColor.Alpha)
 	}
 	if cfg.Invalidator != inv {
 		t.Error("Invalidator was not preserved")
@@ -467,7 +470,7 @@ func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 		Network: collector.NetworkMetrics{
 			UploadBytesPerSec:   2.4 * 1024 * 1024 * 1024,
 			DownloadBytesPerSec: 9.8 * 1024 * 1024 * 1024,
-			LocalIP:             netip.MustParseAddr("192.168.100.244"),
+			LocalIP:             netip.MustParseAddr("fe80::1ff:fe23:4567:890a"),
 			InterfaceName:       "Intel(R) Wi-Fi 6E AX211 160MHz Wireless Network Adapter",
 		},
 		Disk: collector.DiskMetrics{
@@ -496,8 +499,29 @@ func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 		"92%",
 		"90%",
 		"88%",
-		"192.168.100.244",
+		"fe80::1ff:fe23:",
 	)
+
+	// Verify EllipsisTooltips reveals the complete IPv6 address on pointer hover.
+	var ipBounds gfx.Rect
+	var foundIP bool
+	for _, label := range session.Snapshot().Labels {
+		if strings.HasPrefix(label.Value, "fe80::1ff:fe23:") && strings.HasSuffix(label.Value, "…") {
+			ipBounds = label.Bounds
+			foundIP = true
+			break
+		}
+	}
+	if !foundIP {
+		t.Fatalf("expected truncated IPv6 label with ellipsis; got texts: %v", session.Texts())
+	}
+	if err := session.Move(ipBounds.X+ipBounds.Width/2, ipBounds.Y+ipBounds.Height/2); err != nil {
+		t.Fatalf("Move over truncated IPv6: %v", err)
+	}
+	if err := session.Advance(time.Second); err != nil {
+		t.Fatalf("Advance tooltip delay: %v", err)
+	}
+	assertTextsPresent(t, session, "fe80::1ff:fe23:4567:890a")
 }
 
 func TestPanelHeadlessActionCallbacks(t *testing.T) {

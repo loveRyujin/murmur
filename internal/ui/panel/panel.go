@@ -280,6 +280,11 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, cpuHistory *collector.Ri
 // WindowConfig builds a Viva [app.Config] for opening the tray-anchored detail
 // popup in [app.WindowPanel] mode with Murmur's dark glass backdrop and theme.
 //
+// ClearColor uses opaque [theme.PanelBackgroundSolid] as the solid fallback
+// when OS backdrop materials (such as Acrylic under battery saver or disabled
+// transparency) are unavailable, while [ui.PageConfig.EllipsisTooltips] reveals
+// full hover text for truncated IPv6 addresses or long adapter names.
+//
 // When the popup closes (for example, when losing focus), the returned config's
 // OnClosed hook marks the panel closed ([Panel.SetOpen](false)) before invoking
 // onClosed.
@@ -290,7 +295,7 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 		Height:         theme.PanelHeight,
 		WindowMode:     app.WindowPanel,
 		Anchor:         anchor,
-		ClearColor:     toAppColor(theme.PanelBackground),
+		ClearColor:     toAppColor(theme.PanelBackgroundSolid),
 		WindowBackdrop: darkGlassBackdrop,
 		Invalidator:    inv,
 		OnWake:         onWake,
@@ -302,8 +307,9 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 		},
 	}
 	page := ui.NewPage(ui.PageConfig{
-		View:  p.Page,
-		Theme: &p.theme,
+		View:             p.Page,
+		Theme:            &p.theme,
+		EllipsisTooltips: true,
 	})
 	return ui.Configure(page, base)
 }
