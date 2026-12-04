@@ -139,27 +139,31 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 			t.Fatalf("center gap has %d non-transparent pixels, want 0", gapAlpha)
 		}
 
-		// Left CPU 45% -> cyan-blue (B > R), right MEM 76% -> warning amber (R > B).
-		cpuPix := img.RGBAAt(9, 25)
-		memPix := img.RGBAAt(22, 25)
-		if cpuPix.A != 255 || cpuPix.B <= cpuPix.R {
-			t.Fatalf("CPU normal pixel (9,25) = %+v, want opaque cyan-blue", cpuPix)
+		// Left CPU 69% -> cyan-blue (B > R), right MEM 84% -> still warning amber (< 85% LoadCritPercent).
+		imgBoundary, _ := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 69},
+			Memory: collector.MemoryMetrics{UsedPercent: 84},
+		})
+		cpu69 := imgBoundary.RGBAAt(9, 25)
+		mem84 := imgBoundary.RGBAAt(22, 25)
+		if cpu69.A != 255 || cpu69.B <= cpu69.R {
+			t.Fatalf("CPU 69%% pixel (9,25) = %+v, want opaque normal cyan-blue", cpu69)
 		}
-		if memPix.A != 255 || memPix.R <= memPix.B || memPix.G < 150 {
-			t.Fatalf("MEM warning pixel (22,25) = %+v, want opaque amber", memPix)
+		if mem84.A != 255 || mem84.R <= mem84.B || mem84.G < 150 {
+			t.Fatalf("MEM 84%% pixel (22,25) = %+v, want opaque warning amber (< 85%%)", mem84)
 		}
 
-		// Critical coral (>= 80%) and 0% empty bar track.
+		// Critical coral (>= 85%) and 0% empty bar track.
 		critImg, changed := p.RenderRGBA(model.StyleBars, collector.Snapshot{
-			CPU:    collector.CPUMetrics{TotalPercent: 92},
+			CPU:    collector.CPUMetrics{TotalPercent: 85},
 			Memory: collector.MemoryMetrics{UsedPercent: 0},
 		})
 		if !changed {
 			t.Fatal("expected changed=true on metric update")
 		}
-		critPix := critImg.RGBAAt(9, 10)
+		critPix := critImg.RGBAAt(9, 12)
 		if critPix.A != 255 || critPix.R <= critPix.G {
-			t.Fatalf("CPU critical pixel (9,10) = %+v, want opaque coral red", critPix)
+			t.Fatalf("CPU 85%% critical pixel (9,12) = %+v, want opaque coral red", critPix)
 		}
 		if zeroTrack := critImg.RGBAAt(22, 25); zeroTrack.A == 0 || zeroTrack.A >= 200 {
 			t.Fatalf("0%% MEM bar track pixel (22,25) alpha = %d, want translucent track", zeroTrack.A)
@@ -343,20 +347,34 @@ func TestPainter_DirtySignatureShortCircuitAndReset(t *testing.T) {
 	}
 	snapshotCopy := bytes.Clone(png1)
 
-	// Sub-integer fluctuation rounding to the same quantized 42% / 68% must hit cache.
-	sameQuantized := base
-	sameQuantized.CPU.TotalPercent = 42.4
-	sameQuantized.Memory.UsedPercent = 67.6
-	png2, changed2, err := p.Render(model.StyleBars, sameQuantized)
+	// StyleBars pixel-height quantization: 41% and 42% both map to 11px fill in normal tier -> cache hit!
+	sameBarHeight := base
+	sameBarHeight.CPU.TotalPercent = 41.0
+	sameBarHeight.Memory.UsedPercent = 68.0
+	png2, changed2, err := p.Render(model.StyleBars, sameBarHeight)
 	if err != nil || changed2 {
-		t.Fatalf("unchanged quantized Render = (changed=%v, err=%v), want (false, nil)", changed2, err)
+		t.Fatalf("41%%->42%% identical bar height Render = (changed=%v, err=%v), want (false, nil)", changed2, err)
 	}
 	if !bytes.Equal(png2, snapshotCopy) {
 		t.Fatal("cached PNG bytes differed from initial render")
 	}
 
+	// Tier boundary with equal bar pixel height (84% -> 85%, both 22px fill, amber -> coral) MUST invalidate!
+	if _, changed, err := p.Render(model.StyleBars, collector.Snapshot{
+		CPU: collector.CPUMetrics{TotalPercent: 84},
+	}); err != nil || !changed {
+		t.Fatalf("Render(84%%) = (%v, %v), want (true, nil)", changed, err)
+	}
+	if _, changed, err := p.Render(model.StyleBars, collector.Snapshot{
+		CPU: collector.CPUMetrics{TotalPercent: 85},
+	}); err != nil || !changed {
+		t.Fatalf("Render(84%%->85%% tier change) = (%v, %v), want (true, nil)", changed, err)
+	}
+	// Restore base StyleBars before testing style switch.
+	_, _, _ = p.Render(model.StyleBars, sameBarHeight)
+
 	// Style switch with identical Snapshot MUST invalidate signature and re-encode.
-	pngRing, changedRing, err := p.Render(model.StyleRing, sameQuantized)
+	pngRing, changedRing, err := p.Render(model.StyleRing, sameBarHeight)
 	if err != nil || !changedRing {
 		t.Fatalf("style switch Render(StyleRing) = (changed=%v, err=%v), want (true, nil)", changedRing, err)
 	}
@@ -419,7 +437,7 @@ func TestPainter_ZeroAllocs(t *testing.T) {
 		},
 	}
 	snapB := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 84},
+		CPU:    collector.CPUMetrics{TotalPercent: 88},
 		Memory: collector.MemoryMetrics{UsedPercent: 72},
 		Network: collector.NetworkMetrics{
 			UploadBytesPerSec:   2.4 * tray.BytesPerMB,

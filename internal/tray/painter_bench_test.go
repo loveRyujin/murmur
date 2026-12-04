@@ -40,13 +40,13 @@ func BenchmarkPainter_RenderRGBA(b *testing.B) {
 
 			for b.Loop() {
 				tick++
-				pct := float32(tick % 101)
+				pct := float32((tick*17)%85 + 15)
 				snap := collector.Snapshot{
 					CPU:    collector.CPUMetrics{TotalPercent: pct},
-					Memory: collector.MemoryMetrics{UsedPercent: 100 - pct},
+					Memory: collector.MemoryMetrics{UsedPercent: 114 - pct},
 					Network: collector.NetworkMetrics{
-						UploadBytesPerSec:   float64(tick%999) * tray.BytesPerKB,
-						DownloadBytesPerSec: float64((tick*7)%999) * tray.BytesPerMB,
+						UploadBytesPerSec:   float64((tick*19)%990+1) * tray.BytesPerKB,
+						DownloadBytesPerSec: float64((tick*23)%980+10) * tray.BytesPerMB,
 					},
 				}
 				_, _ = p.RenderRGBA(style, snap)
@@ -66,13 +66,13 @@ func BenchmarkPainter_RenderPNGDirty(b *testing.B) {
 
 			for b.Loop() {
 				tick++
-				pct := float32(tick % 101)
+				pct := float32((tick*17)%85 + 15)
 				snap := collector.Snapshot{
 					CPU:    collector.CPUMetrics{TotalPercent: pct},
-					Memory: collector.MemoryMetrics{UsedPercent: 100 - pct},
+					Memory: collector.MemoryMetrics{UsedPercent: 114 - pct},
 					Network: collector.NetworkMetrics{
-						UploadBytesPerSec:   float64(tick%999) * tray.BytesPerKB,
-						DownloadBytesPerSec: float64((tick*7)%999) * tray.BytesPerMB,
+						UploadBytesPerSec:   float64((tick*19)%990+1) * tray.BytesPerKB,
+						DownloadBytesPerSec: float64((tick*23)%980+10) * tray.BytesPerMB,
 					},
 				}
 				_, _, _ = p.Render(style, snap)

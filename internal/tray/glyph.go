@@ -20,11 +20,13 @@ const (
 	// tray text modes (for example, "↑420K", "↓1.2G", or "C 42%").
 	RateCharCount = 5
 
-	// Decimal SI throughput units used by FormatCompactRate so 3-digit integer
-	// tiers [0, 999] promote seamlessly at 1000 KB -> 1.0 MB -> 1.0 GB.
-	BytesPerKB = 1_000
-	BytesPerMB = 1_000_000
-	BytesPerGB = 1_000_000_000
+	// Binary IEC-aligned throughput units (1 KB = 1024 B, 1 MB = 1024^2 B,
+	// 1 GB = 1024^3 B), matching internal/ui/theme so tray and panel rates
+	// never disagree. Values >= 999.5 units promote to 1.0 of the next unit so
+	// the 5-character grid never overflows.
+	BytesPerKB = 1024
+	BytesPerMB = 1024 * 1024
+	BytesPerGB = 1024 * 1024 * 1024
 )
 
 // Glyph stores a hand-aligned 4x7 integer pixel bitmap.
@@ -288,9 +290,9 @@ func LookupGlyph(r rune) (Glyph, bool) {
 // FormatCompactRateRunes formats bytesPerSec into a fixed 5-character rune
 // array prefixed by arrow (typically '↑' or '↓') without heap allocations.
 //
-// Throughput tiers use decimal SI units (1 KB = 1000 B, 1 MB = 1,000,000 B,
-// 1 GB = 1,000,000,000 B) and promote cleanly on rounding boundaries so the
-// 5-character grid never overflows:
+// Throughput tiers use base-1024 units (1 KB = 1024 B, 1 MB = 1,048,576 B,
+// 1 GB = 1,073,741,824 B) matching internal/ui/theme, and promote cleanly on
+// rounding boundaries so the 5-character grid never overflows:
 //   - < 999.5 KB/s: right-aligned integer KB ("↑  0K", "↓420K", "↑999K")
 //   - 999.5 KB/s ~ 9.949 MB/s: 1-decimal MB ("↑1.0M", "↑2.4M", "↑9.9M")
 //   - 9.95 MB/s ~ 999.499 MB/s: right-aligned integer MB ("↓ 10M", "↓125M", "↓999M")
@@ -314,7 +316,7 @@ func FormatCompactRateRunes(arrow rune, bytesPerSec float64) [RateCharCount]rune
 	}
 
 	if r < 10*BytesPerMB {
-		mbTenths := max(int64(math.Round(r/(BytesPerMB/10))), 10)
+		mbTenths := max(int64(math.Round((r*10)/BytesPerMB)), 10)
 		if mbTenths < 100 {
 			return formatOneDecimal(arrow, int(mbTenths), 'M')
 		}
@@ -328,7 +330,7 @@ func FormatCompactRateRunes(arrow rune, bytesPerSec float64) [RateCharCount]rune
 	}
 
 	if r < 10*BytesPerGB {
-		gbTenths := max(int64(math.Round(r/(BytesPerGB/10))), 10)
+		gbTenths := max(int64(math.Round((r*10)/BytesPerGB)), 10)
 		if gbTenths < 100 {
 			return formatOneDecimal(arrow, int(gbTenths), 'G')
 		}

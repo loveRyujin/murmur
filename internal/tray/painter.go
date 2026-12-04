@@ -15,12 +15,12 @@ const (
 	// IconSize is the width and height in pixels of Murmur's taskbar status icon.
 	IconSize = 32
 
-	// LoadWarnPercent is the integer utilization threshold [70, 79] where normal
+	// LoadWarnPercent is the integer utilization threshold [70, 84] where normal
 	// cyan-blue/teal indicators transition to warning amber.
 	LoadWarnPercent = 70
-	// LoadCritPercent is the integer utilization threshold [80, 100] where
-	// indicators transition to critical coral red.
-	LoadCritPercent = 80
+	// LoadCritPercent is the integer utilization threshold [85, 100] where
+	// indicators transition to critical coral red, matching internal/ui/theme.
+	LoadCritPercent = 85
 
 	initialPNGCap = 2048
 	trackAlpha    = 60
@@ -145,7 +145,15 @@ func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFram
 	styleHeader := uint64(style) << 60
 
 	switch style {
-	case model.StyleBars, model.StyleRing, model.StyleTextLoad:
+	case model.StyleBars:
+		f.cpuPct = quantizePercent(snap.CPU.TotalPercent)
+		f.memPct = quantizePercent(snap.Memory.UsedPercent)
+		cpuFill := uint64(barFillPixels(f.cpuPct)) // 0..26 (5 bits)
+		cpuTier := uint64(loadTier(f.cpuPct))      // 0..2  (2 bits)
+		memFill := uint64(barFillPixels(f.memPct)) // 0..26 (5 bits)
+		memTier := uint64(loadTier(f.memPct))      // 0..2  (2 bits)
+		f.sig = styleHeader | (cpuFill << 9) | (cpuTier << 7) | (memFill << 2) | memTier
+	case model.StyleRing, model.StyleTextLoad:
 		f.cpuPct = quantizePercent(snap.CPU.TotalPercent)
 		f.memPct = quantizePercent(snap.Memory.UsedPercent)
 		f.sig = styleHeader | (uint64(f.cpuPct) << 8) | uint64(f.memPct)
@@ -284,24 +292,42 @@ func quantizePercent(v float32) int {
 	return int(math.Round(float64(clamped)))
 }
 
-func loadColor(pct int, normal rgbColor) rgbColor {
+const (
+	tierNormal uint8 = iota
+	tierWarn
+	tierCrit
+)
+
+func loadTier(pct int) uint8 {
 	if pct >= LoadCritPercent {
-		return colorCritCoral
+		return tierCrit
 	}
 	if pct >= LoadWarnPercent {
-		return colorWarnAmber
+		return tierWarn
 	}
-	return normal
+	return tierNormal
+}
+
+func loadColor(pct int, normal rgbColor) rgbColor {
+	switch loadTier(pct) {
+	case tierCrit:
+		return colorCritCoral
+	case tierWarn:
+		return colorWarnAmber
+	default:
+		return normal
+	}
 }
 
 func loadTextColor(pct int) rgbColor {
-	if pct >= LoadCritPercent {
+	switch loadTier(pct) {
+	case tierCrit:
 		return colorCritCoral
-	}
-	if pct >= LoadWarnPercent {
+	case tierWarn:
 		return colorWarnAmber
+	default:
+		return colorTextBright
 	}
-	return colorTextBright
 }
 
 func barFillPixels(pct int) int {
