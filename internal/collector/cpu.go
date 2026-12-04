@@ -32,14 +32,19 @@ func (defaultCPUProvider) LogicalCores(ctx context.Context) (int, error) {
 }
 
 // CPUProbe samples aggregate and per-core CPU utilization into [CPUMetrics]
-// while reusing a preallocated float32 conversion buffer across ticks.
+// using a single per-core snapshot per tick and reusing a preallocated float32
+// conversion buffer.
 //
-// CPUProbe maintains mutable scratch storage and is intended for serialized use
-// by a single [Sampler]. Do not copy a CPUProbe after first use.
+// Note: the default gopsutil/v4 provider computes interval=0 percentages
+// against package-global previous CPU times, so a process should run a single
+// host-backed [CPUProbe] / [Sampler]. Do not copy a CPUProbe after first use.
 type CPUProbe struct {
-	noCopy   noCopy
-	provider CPUProvider
-	scratch  []float32
+	noCopy             noCopy
+	provider           CPUProvider
+	scratch            []float32
+	lastPerCoreLen     int
+	cachedLogicalCores uint16
+	hasLogicalCores    bool
 }
 
 // NewCPUProbe returns a [CPUProbe] backed by provider, or the default pure-Go
@@ -49,14 +54,17 @@ func NewCPUProbe(provider CPUProvider) *CPUProbe {
 		provider = defaultCPUProvider{}
 	}
 	return &CPUProbe{
-		provider: provider,
-		scratch:  make([]float32, 0, MaxLogicalCores),
+		provider:       provider,
+		scratch:        make([]float32, 0, MaxLogicalCores),
+		lastPerCoreLen: -1,
 	}
 }
 
 // Collect populates *dst with clamped aggregate and per-core CPU utilization
-// and logical core count. If a sub-query fails, surviving readings are still
-// recorded and all errors are joined.
+// and logical core count. Aggregate TotalPercent is derived from the single
+// per-core reading when non-empty (halving OS CPU-time syscalls), falling back
+// to Percent(ctx, false) only when per-core readings are empty or unavailable.
+// LogicalCores is cached across ticks and refreshed if len(perCore) changes.
 func (p *CPUProbe) Collect(ctx context.Context, dst *CPUMetrics) error {
 	if dst == nil {
 		return nil
@@ -71,49 +79,69 @@ func (p *CPUProbe) Collect(ctx context.Context, dst *CPUMetrics) error {
 	}
 
 	var totalErr, coreErr, countErr error
-	var hasTotal bool
-
-	totals, err := provider.Percent(ctx, false)
-	if err != nil {
-		totalErr = fmt.Errorf("cpu total percent: %w", err)
-		dst.TotalPercent = 0
-	} else if len(totals) > 0 {
-		dst.TotalPercent = ClampPercent(float32(totals[0]))
-		hasTotal = true
-	} else {
-		dst.TotalPercent = 0
-	}
 
 	perCore, err := provider.Percent(ctx, true)
 	if err != nil {
 		coreErr = fmt.Errorf("cpu per-core percent: %w", err)
 		dst.SetCores(nil)
+
+		totals, fallbackErr := provider.Percent(ctx, false)
+		if fallbackErr != nil {
+			totalErr = fmt.Errorf("cpu total percent: %w", fallbackErr)
+			dst.TotalPercent = 0
+		} else if len(totals) > 0 {
+			dst.TotalPercent = ClampPercent(float32(totals[0]))
+		} else {
+			dst.TotalPercent = 0
+		}
 	} else {
 		n := len(perCore)
 		p.scratch = slices.Grow(p.scratch[:0], n)[:n]
+		var sum float64
 		for i, v := range perCore {
-			p.scratch[i] = float32(v)
+			clamped := ClampPercent(float32(v))
+			p.scratch[i] = clamped
+			sum += float64(clamped)
 		}
 		dst.SetCores(p.scratch)
 
-		if !hasTotal && n > 0 {
-			var sum float64
-			for _, v := range dst.Cores() {
-				sum += float64(v)
-			}
-			// When n > MaxLogicalCores, include remaining clamped cores in the fallback mean.
-			for _, v := range p.scratch[len(dst.Cores()):] {
-				sum += float64(ClampPercent(v))
-			}
+		if n > 0 {
 			dst.TotalPercent = ClampPercent(float32(sum / float64(n)))
+		} else {
+			totals, fallbackErr := provider.Percent(ctx, false)
+			if fallbackErr != nil {
+				totalErr = fmt.Errorf("cpu total percent: %w", fallbackErr)
+				dst.TotalPercent = 0
+			} else if len(totals) > 0 {
+				dst.TotalPercent = ClampPercent(float32(totals[0]))
+			} else {
+				dst.TotalPercent = 0
+			}
 		}
 	}
 
-	logicalCount, err := provider.LogicalCores(ctx)
-	if err != nil {
-		countErr = fmt.Errorf("cpu logical core count: %w", err)
-	} else if logicalCount > 0 {
-		dst.LogicalCoreCount = uint16(min(logicalCount, math.MaxUint16))
+	needLogicalRefresh := !p.hasLogicalCores || (coreErr == nil && len(perCore) != p.lastPerCoreLen)
+	if needLogicalRefresh {
+		logicalCount, err := provider.LogicalCores(ctx)
+		if err != nil {
+			countErr = fmt.Errorf("cpu logical core count: %w", err)
+		} else {
+			if coreErr == nil {
+				p.lastPerCoreLen = len(perCore)
+			}
+			switch {
+			case logicalCount > 0:
+				p.cachedLogicalCores = uint16(min(logicalCount, math.MaxUint16))
+				p.hasLogicalCores = true
+			case coreErr == nil && len(perCore) > 0:
+				p.cachedLogicalCores = uint16(min(len(perCore), math.MaxUint16))
+				p.hasLogicalCores = true
+			}
+		}
+	}
+
+	if countErr == nil && p.hasLogicalCores && p.cachedLogicalCores > 0 {
+		dst.LogicalCoreCount = p.cachedLogicalCores
 	}
 
 	if totalErr == nil && coreErr == nil && countErr == nil {

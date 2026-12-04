@@ -59,6 +59,7 @@ func (*defaultDiskProvider) Usage(ctx context.Context, path string) (DiskUsageSa
 
 func (d *defaultDiskProvider) IOCounters(ctx context.Context) ([]DiskIOCounter, error) {
 	stats, err := gopsutildisk.IOCountersWithContext(ctx)
+	clear(d.counters)
 	d.counters = slices.Grow(d.counters[:0], len(stats))
 	for name, st := range stats {
 		if st.Name != "" {
@@ -224,6 +225,7 @@ func (p *DiskProbe) collect(ctx context.Context, explicitNow time.Time, hasExpli
 }
 
 func (p *DiskProbe) coalesceIOCounters(counters []DiskIOCounter) {
+	clear(p.currIO)
 	p.currIO = slices.Grow(p.currIO[:0], len(counters))
 	for i := range counters {
 		c := &counters[i]

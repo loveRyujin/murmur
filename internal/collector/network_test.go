@@ -18,12 +18,14 @@ type stubNetworkProvider struct {
 	counters []collector.NetworkIOCounter
 	ifErr    error
 	ioErr    error
+	ifCalls  int
 }
 
 func (s *stubNetworkProvider) Interfaces(ctx context.Context) ([]collector.NetworkInterface, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	s.ifCalls++
 	if s.ifErr != nil {
 		return nil, s.ifErr
 	}
@@ -299,13 +301,14 @@ func TestNetworkProbe_CachesInterfaceNameAcrossTicks(t *testing.T) {
 
 	provider := &stubNetworkProvider{
 		ifaces: []collector.NetworkInterface{
-			{Name: nameTick1, Flags: net.FlagUp, Addrs: []string{"10.0.0.8/24"}},
+			{Name: nameTick1, Flags: net.FlagUp, Addrs: []string{"10.0.0.8/24"}, Index: 2},
 		},
 		counters: []collector.NetworkIOCounter{
 			{Name: "en0", BytesSent: 100, BytesRecv: 200},
 		},
 	}
-	probe := collector.NewNetworkProbe(provider)
+	// Use TTL=1 so provider.Interfaces is queried on every tick with distinct string backing.
+	probe := collector.NewNetworkProbeWithTopologyTTL(provider, 1)
 	base := time.Now()
 
 	var first, second collector.NetworkMetrics
@@ -319,9 +322,247 @@ func TestNetworkProbe_CachesInterfaceNameAcrossTicks(t *testing.T) {
 		t.Fatalf("second CollectAt() error = %v", err)
 	}
 
+	if provider.ifCalls != 2 {
+		t.Fatalf("Interfaces() calls = %d, want 2", provider.ifCalls)
+	}
 	if unsafe.StringData(first.InterfaceName) != unsafe.StringData(second.InterfaceName) {
 		t.Fatal("InterfaceName string backing pointer changed across unchanged interface ticks")
 	}
+}
+
+func TestNetworkProbe_TopologyCacheActiveDeltaAndIndexReset(t *testing.T) {
+	t.Parallel()
+
+	t.Run("caches topology across DefaultTopologyRefreshTicks and refreshes on counter miss", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubNetworkProvider{
+			ifaces: []collector.NetworkInterface{
+				{Name: "en0", Flags: net.FlagUp, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "en0", BytesSent: 1000, BytesRecv: 2000},
+			},
+		}
+		probe := collector.NewNetworkProbe(provider)
+		ctx := t.Context()
+		now := time.Now()
+		var dst collector.NetworkMetrics
+
+		for i := range collector.DefaultTopologyRefreshTicks {
+			provider.counters[0].BytesSent += 100
+			if err := probe.CollectAt(ctx, now.Add(time.Duration(i)*time.Second), &dst); err != nil {
+				t.Fatalf("tick %d error = %v", i+1, err)
+			}
+		}
+		if provider.ifCalls != 1 {
+			t.Fatalf("Interfaces() calls across %d ticks = %d, want 1",
+				collector.DefaultTopologyRefreshTicks, provider.ifCalls)
+		}
+
+		// Tick 11 triggers scheduled TTL refresh.
+		provider.counters[0].BytesSent += 100
+		if err := probe.CollectAt(ctx, now.Add(10*time.Second), &dst); err != nil {
+			t.Fatalf("tick 11 error = %v", err)
+		}
+		if provider.ifCalls != 2 {
+			t.Fatalf("Interfaces() calls at tick 11 = %d, want 2", provider.ifCalls)
+		}
+
+		// Mid-TTL counter miss triggers immediate topology refresh and failover.
+		provider.ifaces = []collector.NetworkInterface{
+			{Name: "en5", Flags: net.FlagUp, Addrs: []string{"192.168.1.88/24"}, Index: 9},
+		}
+		provider.counters = []collector.NetworkIOCounter{
+			{Name: "en5", BytesSent: 5000, BytesRecv: 9000},
+		}
+		if err := probe.CollectAt(ctx, now.Add(11*time.Second), &dst); err != nil {
+			t.Fatalf("counter-miss tick error = %v", err)
+		}
+		if provider.ifCalls != 3 {
+			t.Fatalf("Interfaces() calls after counter miss = %d, want 3", provider.ifCalls)
+		}
+		if dst.InterfaceName != "en5" || dst.UploadBytesPerSec != 0 {
+			t.Fatalf("after counter-miss failover dst = %+v, want en5 with 0 initial rate", dst)
+		}
+	})
+
+	t.Run("prefers adapter carrying recent delta traffic over idle NIC with lifetime bytes", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubNetworkProvider{
+			ifaces: []collector.NetworkInterface{
+				{Name: "Ethernet", Flags: net.FlagUp, Addrs: []string{"192.168.1.10/24"}, Index: 1},
+				{Name: "Wi-Fi", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24"}, Index: 2},
+				{Name: "Tailscale", Flags: net.FlagUp, Addrs: []string{"100.64.0.5/32"}, Index: 3},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "Ethernet", BytesSent: 50_000_000, BytesRecv: 100_000_000},
+				{Name: "Wi-Fi", BytesSent: 1_000, BytesRecv: 2_000},
+				{Name: "Tailscale", BytesSent: 80_000_000, BytesRecv: 80_000_000},
+			},
+		}
+		probe := collector.NewNetworkProbe(provider)
+		ctx := t.Context()
+		base := time.Now()
+		var dst collector.NetworkMetrics
+
+		// Tick 1: no delta yet -> first physical NIC (Ethernet) wins; VPN (Tailscale) deprioritized.
+		if err := probe.CollectAt(ctx, base, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+		if dst.InterfaceName != "Ethernet" {
+			t.Fatalf("tick 1 InterfaceName = %q, want Ethernet", dst.InterfaceName)
+		}
+
+		// Tick 2: Ethernet stays idle (0 delta) while Wi-Fi actively transfers data -> switches to Wi-Fi!
+		provider.counters = []collector.NetworkIOCounter{
+			{Name: "Ethernet", BytesSent: 50_000_000, BytesRecv: 100_000_000},
+			{Name: "Wi-Fi", BytesSent: 3_000, BytesRecv: 12_000},
+			{Name: "Tailscale", BytesSent: 80_005_000, BytesRecv: 80_005_000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+			t.Fatalf("tick 2 error = %v", err)
+		}
+		if dst.InterfaceName != "Wi-Fi" {
+			t.Fatalf("tick 2 InterfaceName = %q, want Wi-Fi", dst.InterfaceName)
+		}
+		if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+			t.Fatalf("switch tick rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+		}
+
+		// Tick 3: Wi-Fi continues transferring -> computes exact Wi-Fi delta.
+		provider.counters = []collector.NetworkIOCounter{
+			{Name: "Ethernet", BytesSent: 50_000_000, BytesRecv: 100_000_000},
+			{Name: "Wi-Fi", BytesSent: 5_000, BytesRecv: 22_000},
+			{Name: "Tailscale", BytesSent: 80_005_000, BytesRecv: 80_005_000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+			t.Fatalf("tick 3 error = %v", err)
+		}
+		if dst.UploadBytesPerSec != 2_000 || dst.DownloadBytesPerSec != 10_000 {
+			t.Fatalf("tick 3 Wi-Fi rates = (%v, %v), want (2000, 10000)",
+				dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+		}
+	})
+
+	t.Run("resets rate baseline when selected interface Index changes with same Name", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubNetworkProvider{
+			ifaces: []collector.NetworkInterface{
+				{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"10.0.0.5/24"}, Index: 2},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 1_000, BytesRecv: 2_000},
+			},
+		}
+		probe := collector.NewNetworkProbeWithTopologyTTL(provider, 1)
+		ctx := t.Context()
+		base := time.Now()
+		var dst collector.NetworkMetrics
+
+		if err := probe.CollectAt(ctx, base, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+
+		// Recreate eth0 with new OS interface Index=7 and higher lifetime counter.
+		provider.ifaces[0].Index = 7
+		provider.counters[0] = collector.NetworkIOCounter{Name: "eth0", BytesSent: 500_000, BytesRecv: 900_000}
+		if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+			t.Fatalf("tick 2 error = %v", err)
+		}
+		if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+			t.Fatalf("index-change rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+		}
+
+		provider.counters[0] = collector.NetworkIOCounter{Name: "eth0", BytesSent: 503_000, BytesRecv: 907_000}
+		if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+			t.Fatalf("tick 3 error = %v", err)
+		}
+		if dst.UploadBytesPerSec != 3_000 || dst.DownloadBytesPerSec != 7_000 {
+			t.Fatalf("post-index-change rates = (%v, %v), want (3000, 7000)",
+				dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+		}
+	})
+
+	t.Run("refreshes topology immediately on mid-TTL sudden zero and IO error", func(t *testing.T) {
+		t.Parallel()
+		errIO := errors.New("temporary io counter error")
+		errIfaces := errors.New("interfaces also failed")
+
+		provider := &stubNetworkProvider{
+			ifaces: []collector.NetworkInterface{
+				{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"10.0.0.5/24"}, Index: 2},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 10_000, BytesRecv: 20_000},
+			},
+		}
+		probe := collector.NewNetworkProbe(provider)
+		ctx := t.Context()
+		base := time.Now()
+		var dst collector.NetworkMetrics
+
+		if err := probe.CollectAt(ctx, base, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+		if provider.ifCalls != 1 {
+			t.Fatalf("tick 1 ifCalls = %d, want 1", provider.ifCalls)
+		}
+
+		// Tick 2 (mid-TTL): eth0 counters drop to zero after interface recreate with new Index & IP.
+		provider.ifaces = []collector.NetworkInterface{
+			{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"10.0.0.99/24"}, Index: 9},
+		}
+		provider.counters = []collector.NetworkIOCounter{
+			{Name: "eth0", BytesSent: 0, BytesRecv: 0},
+		}
+		if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+			t.Fatalf("sudden-zero tick error = %v", err)
+		}
+		if provider.ifCalls != 2 {
+			t.Fatalf("sudden-zero ifCalls = %d, want 2", provider.ifCalls)
+		}
+		if dst.LocalIP != netip.MustParseAddr("10.0.0.99") {
+			t.Fatalf("sudden-zero LocalIP = %v, want 10.0.0.99", dst.LocalIP)
+		}
+
+		// Tick 3 (mid-TTL): IOCounters error forces immediate topology refresh while preserving updated IP.
+		provider.ifaces = []collector.NetworkInterface{
+			{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"10.0.0.100/24"}, Index: 9},
+		}
+		provider.ioErr = errIO
+		if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); !errors.Is(err, errIO) {
+			t.Fatalf("ioErr tick error = %v, want errors.Is(_, %v)", err, errIO)
+		}
+		if provider.ifCalls != 3 {
+			t.Fatalf("ioErr tick ifCalls = %d, want 3", provider.ifCalls)
+		}
+		if dst.LocalIP != netip.MustParseAddr("10.0.0.100") {
+			t.Fatalf("ioErr tick LocalIP = %v, want 10.0.0.100", dst.LocalIP)
+		}
+
+		// Tick 4: recover cleanly so topologyCountdown > 0 again.
+		provider.ioErr = nil
+		provider.counters = []collector.NetworkIOCounter{
+			{Name: "eth0", BytesSent: 500, BytesRecv: 1000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(3*time.Second), &dst); err != nil {
+			t.Fatalf("recovery tick error = %v", err)
+		}
+		if provider.ifCalls != 4 {
+			t.Fatalf("recovery tick ifCalls = %d, want 4", provider.ifCalls)
+		}
+
+		// Tick 5 (mid-TTL): both IOCounters and immediate refresh fail -> joins both errors.
+		provider.ioErr = errIO
+		provider.ifErr = errIfaces
+		err := probe.CollectAt(ctx, base.Add(4*time.Second), &dst)
+		if !errors.Is(err, errIO) || !errors.Is(err, errIfaces) {
+			t.Fatalf("dual-error tick error = %v, want both errIO and errIfaces", err)
+		}
+		if dst != (collector.NetworkMetrics{}) {
+			t.Fatalf("dual-error dst = %+v, want zero", dst)
+		}
+	})
 }
 
 func TestNetworkProbe_PartialAndFullErrors(t *testing.T) {

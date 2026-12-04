@@ -288,8 +288,8 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 
 	cpuErr = s.cpu.Collect(ctx, &s.scratch.CPU)
 	memErr = s.memory.Collect(ctx, &s.scratch.Memory)
-	netErr = s.network.CollectAt(ctx, now, &s.scratch.Network)
-	diskErr = s.disk.CollectAt(ctx, now, &s.scratch.Disk)
+	netErr = s.network.Collect(ctx, &s.scratch.Network)
+	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
 
 	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil {
 		return nil

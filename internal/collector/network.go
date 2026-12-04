@@ -2,14 +2,22 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
 )
+
+// DefaultTopologyRefreshTicks is the default number of sampling ticks between
+// full network interface/address topology enumerations during steady-state
+// operation. Topology is refreshed immediately on counter misses, I/O errors,
+// zero active interfaces, or primary adapter switches.
+const DefaultTopologyRefreshTicks = 10
 
 // NetworkInterface describes a host network adapter and its assigned addresses.
 type NetworkInterface struct {
@@ -33,14 +41,27 @@ type NetworkProvider interface {
 	IOCounters(ctx context.Context) ([]NetworkIOCounter, error)
 }
 
-type defaultNetworkProvider struct{}
+type defaultNetworkProvider struct {
+	ifaces   []NetworkInterface
+	addrPool []string
+	counters []NetworkIOCounter
+}
 
-func (defaultNetworkProvider) Interfaces(ctx context.Context) ([]NetworkInterface, error) {
+func (d *defaultNetworkProvider) Interfaces(ctx context.Context) ([]NetworkInterface, error) {
 	stats, err := gopsutilnet.InterfacesWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NetworkInterface, 0, len(stats))
+
+	totalAddrs := 0
+	for i := range stats {
+		totalAddrs += len(stats[i].Addrs)
+	}
+	clear(d.addrPool)
+	d.addrPool = slices.Grow(d.addrPool[:0], totalAddrs)
+	clear(d.ifaces)
+	d.ifaces = slices.Grow(d.ifaces[:0], len(stats))
+
 	for i := range stats {
 		st := &stats[i]
 		var flags net.Flags
@@ -58,34 +79,38 @@ func (defaultNetworkProvider) Interfaces(ctx context.Context) ([]NetworkInterfac
 				flags |= net.FlagMulticast
 			}
 		}
-		addrs := make([]string, len(st.Addrs))
-		for j, a := range st.Addrs {
-			addrs[j] = a.Addr
+
+		start := len(d.addrPool)
+		for _, a := range st.Addrs {
+			d.addrPool = append(d.addrPool, a.Addr)
 		}
-		out = append(out, NetworkInterface{
+		end := len(d.addrPool)
+
+		d.ifaces = append(d.ifaces, NetworkInterface{
 			Name:  st.Name,
-			Addrs: addrs,
+			Addrs: d.addrPool[start:end:end],
 			Flags: flags,
 			Index: st.Index,
 		})
 	}
-	return out, nil
+	return d.ifaces, nil
 }
 
-func (defaultNetworkProvider) IOCounters(ctx context.Context) ([]NetworkIOCounter, error) {
+func (d *defaultNetworkProvider) IOCounters(ctx context.Context) ([]NetworkIOCounter, error) {
 	stats, err := gopsutilnet.IOCountersWithContext(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NetworkIOCounter, len(stats))
+	clear(d.counters)
+	d.counters = slices.Grow(d.counters[:0], len(stats))
 	for i := range stats {
-		out[i] = NetworkIOCounter{
+		d.counters = append(d.counters, NetworkIOCounter{
 			Name:      stats[i].Name,
 			BytesSent: stats[i].BytesSent,
 			BytesRecv: stats[i].BytesRecv,
-		}
+		})
 	}
-	return out, nil
+	return d.counters, nil
 }
 
 const (
@@ -95,41 +120,73 @@ const (
 	ipTierIPv4Global = 3
 )
 
+type netIOState struct {
+	name      string
+	bytesSent uint64
+	bytesRecv uint64
+}
+
 // NetworkProbe selects the active primary non-loopback network adapter and
 // computes upload/download byte-per-second throughput deltas over monotonic
 // elapsed intervals.
 //
-// NetworkProbe maintains mutable previous-tick counters and is intended for
-// serialized use by a single [Sampler]. Do not copy a NetworkProbe after first
-// use.
+// NetworkProbe caches interface topology across [DefaultTopologyRefreshTicks]
+// ticks (refreshing immediately on counter miss, error, zero interfaces, or
+// adapter switch) and is intended for serialized use by a single [Sampler]. Do
+// not copy a NetworkProbe after first use.
 type NetworkProbe struct {
-	noCopy     noCopy
-	provider   NetworkProvider
-	lastTime   time.Time
-	cachedName string
-	prevSent   uint64
-	prevRecv   uint64
-	hasPrev    bool
+	noCopy            noCopy
+	provider          NetworkProvider
+	lastTime          time.Time
+	cachedName        string
+	cachedIndex       int
+	hasSelected       bool
+	topologyTTL       int
+	topologyCountdown int
+	cachedIfaces      []NetworkInterface
+	cachedAddrPool    []string
+	prevCounters      []netIOState
+	currCounters      []netIOState
+	prevSent          uint64
+	prevRecv          uint64
+	hasPrev           bool
 }
 
-// NewNetworkProbe returns a [NetworkProbe] backed by provider, or the default
-// pure-Go gopsutil/v4 implementation when provider is nil.
+// NewNetworkProbe returns a [NetworkProbe] backed by provider (or the default
+// pure-Go gopsutil/v4 implementation when provider is nil) using
+// [DefaultTopologyRefreshTicks].
 func NewNetworkProbe(provider NetworkProvider) *NetworkProbe {
-	if provider == nil {
-		provider = defaultNetworkProvider{}
-	}
-	return &NetworkProbe{provider: provider}
+	return NewNetworkProbeWithTopologyTTL(provider, DefaultTopologyRefreshTicks)
 }
 
-// Collect samples network interface status and throughput at the current
-// monotonic time.
+// NewNetworkProbeWithTopologyTTL returns a [NetworkProbe] that re-queries
+// [NetworkProvider.Interfaces] every refreshTicks steady-state samples (clamped
+// to >= 1).
+func NewNetworkProbeWithTopologyTTL(provider NetworkProvider, refreshTicks int) *NetworkProbe {
+	if provider == nil {
+		provider = &defaultNetworkProvider{}
+	}
+	return &NetworkProbe{
+		provider:     provider,
+		topologyTTL:  max(refreshTicks, 1),
+		prevCounters: make([]netIOState, 0, 8),
+		currCounters: make([]netIOState, 0, 8),
+	}
+}
+
+// Collect samples network interface status and throughput, capturing the
+// monotonic sample timestamp immediately after reading network I/O counters.
 func (p *NetworkProbe) Collect(ctx context.Context, dst *NetworkMetrics) error {
-	return p.CollectAt(ctx, time.Now(), dst)
+	return p.collect(ctx, time.Time{}, false, dst)
 }
 
 // CollectAt samples network interface status and computes throughput rates
 // using now for deterministic monotonic elapsed-time calculation.
 func (p *NetworkProbe) CollectAt(ctx context.Context, now time.Time, dst *NetworkMetrics) error {
+	return p.collect(ctx, now, true, dst)
+}
+
+func (p *NetworkProbe) collect(ctx context.Context, explicitNow time.Time, hasExplicitNow bool, dst *NetworkMetrics) error {
 	if dst == nil {
 		return nil
 	}
@@ -137,30 +194,208 @@ func (p *NetworkProbe) CollectAt(ctx context.Context, now time.Time, dst *Networ
 		return err
 	}
 
+	if p.provider == nil {
+		p.provider = &defaultNetworkProvider{}
+	}
 	provider := p.provider
-	if provider == nil {
-		provider = defaultNetworkProvider{}
+
+	ttl := p.topologyTTL
+	if ttl <= 0 {
+		ttl = DefaultTopologyRefreshTicks
 	}
 
-	ifaces, ifErr := provider.Interfaces(ctx)
-	if ifErr != nil {
+	refreshedTopology := false
+	if p.topologyCountdown <= 0 || len(p.cachedIfaces) == 0 || !p.hasSelected {
+		if err := p.refreshTopology(ctx, provider, ttl); err != nil {
+			*dst = NetworkMetrics{}
+			return err
+		}
+		refreshedTopology = true
+	} else {
+		p.topologyCountdown--
+	}
+
+	counters, rawIOErr := provider.IOCounters(ctx)
+	now := explicitNow
+	if !hasExplicitNow {
+		now = time.Now()
+	}
+
+	var ioErr error
+	if rawIOErr != nil {
+		ioErr = fmt.Errorf("network io counters: %w", rawIOErr)
+		p.topologyCountdown = 0
+	}
+
+	// Refresh topology immediately on I/O error, counter miss, or counter
+	// reset / sudden zero for the active interface.
+	if !refreshedTopology {
+		needRefresh := rawIOErr != nil
+		if !needRefresh && p.hasSelected {
+			c, ok := findNetworkCounter(counters, p.cachedName)
+			if !ok {
+				needRefresh = true
+			} else if p.hasPrev && (c.BytesSent < p.prevSent || c.BytesRecv < p.prevRecv) {
+				needRefresh = true
+			}
+		}
+		if needRefresh {
+			if err := p.refreshTopology(ctx, provider, ttl); err != nil {
+				*dst = NetworkMetrics{}
+				if ioErr != nil {
+					return errors.Join(err, ioErr)
+				}
+				return err
+			}
+			refreshedTopology = true
+			if rawIOErr != nil {
+				p.topologyCountdown = 0
+			}
+		}
+	}
+
+	sel := p.selectPrimary(counters, ioErr == nil)
+
+	// If cached topology produced no candidate or switched adapters, verify
+	// against fresh interface state right away on this tick.
+	if !refreshedTopology && (sel.idx == -1 ||
+		p.cachedIfaces[sel.idx].Name != p.cachedName ||
+		p.cachedIfaces[sel.idx].Index != p.cachedIndex) {
+		if err := p.refreshTopology(ctx, provider, ttl); err != nil {
+			*dst = NetworkMetrics{}
+			return err
+		}
+		sel = p.selectPrimary(counters, ioErr == nil)
+	}
+
+	if ioErr == nil {
+		p.recordPrevCounters(counters)
+	}
+
+	if sel.idx == -1 {
+		p.hasSelected = false
+		p.hasPrev = false
+		p.topologyCountdown = 0
 		*dst = NetworkMetrics{}
-		return fmt.Errorf("network interfaces: %w", ifErr)
+		return ioErr
 	}
 
-	counters, ioErr := provider.IOCounters(ctx)
-	if ioErr != nil {
-		ioErr = fmt.Errorf("network io counters: %w", ioErr)
+	selected := &p.cachedIfaces[sel.idx]
+	ifaceSwitched := !p.hasSelected || selected.Name != p.cachedName || selected.Index != p.cachedIndex
+	if selected.Name != p.cachedName {
+		// Clone once on change so cachedName never pins a larger netstat output
+		// buffer and subsequent steady-state ticks reuse the immutable header.
+		p.cachedName = strings.Clone(selected.Name)
+	}
+	p.cachedIndex = selected.Index
+	p.hasSelected = true
+
+	out := NetworkMetrics{
+		LocalIP:       sel.ip,
+		InterfaceName: p.cachedName,
 	}
 
-	bestIdx := -1
-	var bestIP netip.Addr
-	var bestRank candidateRank
-	var bestCounter NetworkIOCounter
-	var bestHasCounter bool
+	if ioErr != nil || !sel.hasCounter {
+		if ifaceSwitched {
+			p.hasPrev = false
+		}
+		p.topologyCountdown = 0
+		*dst = out
+		return ioErr
+	}
+
+	out.TotalSentBytes = sel.counter.BytesSent
+	out.TotalRecvBytes = sel.counter.BytesRecv
+
+	if !p.hasPrev || ifaceSwitched {
+		p.prevSent = sel.counter.BytesSent
+		p.prevRecv = sel.counter.BytesRecv
+		p.lastTime = now
+		p.hasPrev = true
+		*dst = out
+		return nil
+	}
+
+	dt := now.Sub(p.lastTime).Seconds()
+	if dt > 0 {
+		if sel.counter.BytesSent >= p.prevSent {
+			out.UploadBytesPerSec = ClampRate(float64(sel.counter.BytesSent-p.prevSent) / dt)
+		}
+		if sel.counter.BytesRecv >= p.prevRecv {
+			out.DownloadBytesPerSec = ClampRate(float64(sel.counter.BytesRecv-p.prevRecv) / dt)
+		}
+		p.prevSent = sel.counter.BytesSent
+		p.prevRecv = sel.counter.BytesRecv
+		p.lastTime = now
+	} else if sel.counter.BytesSent < p.prevSent || sel.counter.BytesRecv < p.prevRecv {
+		// Re-anchor counters immediately if a wraparound/reset is observed on a
+		// zero/negative dt sample.
+		p.prevSent = sel.counter.BytesSent
+		p.prevRecv = sel.counter.BytesRecv
+		p.lastTime = now
+	}
+
+	*dst = out
+	return nil
+}
+
+func (p *NetworkProbe) refreshTopology(ctx context.Context, provider NetworkProvider, ttl int) error {
+	ifaces, err := provider.Interfaces(ctx)
+	if err != nil {
+		clear(p.cachedAddrPool)
+		p.cachedAddrPool = p.cachedAddrPool[:0]
+		clear(p.cachedIfaces)
+		p.cachedIfaces = p.cachedIfaces[:0]
+		p.hasSelected = false
+		p.hasPrev = false
+		p.topologyCountdown = 0
+		return fmt.Errorf("network interfaces: %w", err)
+	}
+
+	totalAddrs := 0
+	for i := range ifaces {
+		totalAddrs += len(ifaces[i].Addrs)
+	}
+	clear(p.cachedAddrPool)
+	p.cachedAddrPool = slices.Grow(p.cachedAddrPool[:0], totalAddrs)
+	clear(p.cachedIfaces)
+	p.cachedIfaces = slices.Grow(p.cachedIfaces[:0], len(ifaces))
 
 	for i := range ifaces {
-		iface := &ifaces[i]
+		src := &ifaces[i]
+		start := len(p.cachedAddrPool)
+		p.cachedAddrPool = append(p.cachedAddrPool, src.Addrs...)
+		end := len(p.cachedAddrPool)
+
+		name := src.Name
+		if name == p.cachedName {
+			name = p.cachedName
+		}
+		p.cachedIfaces = append(p.cachedIfaces, NetworkInterface{
+			Name:  name,
+			Addrs: p.cachedAddrPool[start:end:end],
+			Flags: src.Flags,
+			Index: src.Index,
+		})
+	}
+
+	p.topologyCountdown = ttl - 1
+	return nil
+}
+
+type primarySelection struct {
+	idx        int
+	ip         netip.Addr
+	counter    NetworkIOCounter
+	hasCounter bool
+}
+
+func (p *NetworkProbe) selectPrimary(counters []NetworkIOCounter, countersValid bool) primarySelection {
+	res := primarySelection{idx: -1}
+	var bestRank candidateRank
+
+	for i := range p.cachedIfaces {
+		iface := &p.cachedIfaces[i]
 		if iface.Flags&net.FlagUp == 0 {
 			continue
 		}
@@ -171,113 +406,101 @@ func (p *NetworkProbe) CollectAt(ctx context.Context, now time.Time, dst *Networ
 		ip, tier := selectInterfaceIP(iface.Addrs)
 		virtual := isVirtualInterfaceName(iface.Name)
 		counter, hasCounter := findNetworkCounter(counters, iface.Name)
-		hasTraffic := hasCounter && (counter.BytesSent > 0 || counter.BytesRecv > 0)
+		hasLifetimeTraffic := hasCounter && (counter.BytesSent > 0 || counter.BytesRecv > 0)
+
+		hasActiveDelta := false
+		if countersValid && hasCounter {
+			if prev, ok := findNetIOState(p.prevCounters, iface.Name); ok {
+				hasActiveDelta = counter.BytesSent > prev.bytesSent || counter.BytesRecv > prev.bytesRecv
+			}
+		}
 
 		if virtual {
 			// Filter out unrouted/link-local-only virtual adapters (e.g. awdl0,
-			// utun*, veth*, Wi-Fi Direct) and idle virtual bridges with zero
-			// transferred bytes when counter data is available.
+			// utun*, veth*, Wi-Fi Direct) and idle virtual bridges/tunnels with
+			// zero transferred bytes when counter data is available.
 			if tier < ipTierIPv6Global {
 				continue
 			}
-			if ioErr == nil && !hasTraffic {
+			if countersValid && !hasLifetimeTraffic {
 				continue
 			}
 		} else {
-			// Physical NICs without a non-link-local IP are only kept when they
-			// have both a link-local address and non-zero traffic.
 			if tier == ipTierNone {
 				continue
 			}
-			if tier == ipTierLinkLocal && !hasTraffic {
+			if tier == ipTierLinkLocal && !hasLifetimeTraffic {
 				continue
 			}
 		}
 
 		rank := candidateRank{
-			routable:  tier >= ipTierIPv6Global,
-			physical:  !virtual,
-			ipTier:    tier,
-			traffic:   hasTraffic,
-			isCurrent: p.cachedName != "" && iface.Name == p.cachedName,
+			routable:        tier >= ipTierIPv6Global,
+			physical:        !virtual,
+			ipTier:          tier,
+			activeDelta:     hasActiveDelta,
+			isCurrent:       p.hasSelected && iface.Name == p.cachedName && iface.Index == p.cachedIndex,
+			lifetimeTraffic: hasLifetimeTraffic,
 		}
-		if bestIdx == -1 || rank.betterThan(bestRank) {
-			bestIdx = i
-			bestIP = ip
+		if res.idx == -1 || rank.betterThan(bestRank) {
+			res.idx = i
+			res.ip = ip
+			res.counter = counter
+			res.hasCounter = hasCounter
 			bestRank = rank
-			bestCounter = counter
-			bestHasCounter = hasCounter
 		}
 	}
+	return res
+}
 
-	if bestIdx == -1 {
-		p.hasPrev = false
-		*dst = NetworkMetrics{}
-		return ioErr
+func (p *NetworkProbe) recordPrevCounters(counters []NetworkIOCounter) {
+	clear(p.currCounters)
+	p.currCounters = slices.Grow(p.currCounters[:0], len(counters))
+	for i := range counters {
+		c := &counters[i]
+		name := p.internCounterName(c.Name)
+		p.currCounters = append(p.currCounters, netIOState{
+			name:      name,
+			bytesSent: c.BytesSent,
+			bytesRecv: c.BytesRecv,
+		})
 	}
+	p.prevCounters, p.currCounters = p.currCounters, p.prevCounters
+}
 
-	selectedName := ifaces[bestIdx].Name
-	ifaceSwitched := selectedName != p.cachedName
-	if ifaceSwitched {
-		// Clone once on change so cachedName never pins a larger netstat output
-		// buffer and subsequent steady-state ticks reuse the immutable header.
-		p.cachedName = strings.Clone(selectedName)
+func (p *NetworkProbe) internCounterName(name string) string {
+	if name == p.cachedName && p.cachedName != "" {
+		return p.cachedName
 	}
-
-	out := NetworkMetrics{
-		LocalIP:       bestIP,
-		InterfaceName: p.cachedName,
-	}
-
-	if ioErr != nil || !bestHasCounter {
-		if ifaceSwitched {
-			p.hasPrev = false
+	for i := range p.prevCounters {
+		if p.prevCounters[i].name == name {
+			return p.prevCounters[i].name
 		}
-		*dst = out
-		return ioErr
 	}
+	return strings.Clone(name)
+}
 
-	out.TotalSentBytes = bestCounter.BytesSent
-	out.TotalRecvBytes = bestCounter.BytesRecv
-
-	if !p.hasPrev || ifaceSwitched {
-		p.prevSent = bestCounter.BytesSent
-		p.prevRecv = bestCounter.BytesRecv
-		p.lastTime = now
-		p.hasPrev = true
-		*dst = out
-		return nil
-	}
-
-	dt := now.Sub(p.lastTime).Seconds()
-	if dt > 0 {
-		if bestCounter.BytesSent >= p.prevSent {
-			out.UploadBytesPerSec = ClampRate(float64(bestCounter.BytesSent-p.prevSent) / dt)
+func findNetIOState(states []netIOState, name string) (netIOState, bool) {
+	for i := range states {
+		if states[i].name == name {
+			return states[i], true
 		}
-		if bestCounter.BytesRecv >= p.prevRecv {
-			out.DownloadBytesPerSec = ClampRate(float64(bestCounter.BytesRecv-p.prevRecv) / dt)
-		}
-		p.prevSent = bestCounter.BytesSent
-		p.prevRecv = bestCounter.BytesRecv
-		p.lastTime = now
-	} else if bestCounter.BytesSent < p.prevSent || bestCounter.BytesRecv < p.prevRecv {
-		// Re-anchor counters immediately if a wraparound/reset is observed on a
-		// zero/negative dt sample.
-		p.prevSent = bestCounter.BytesSent
-		p.prevRecv = bestCounter.BytesRecv
-		p.lastTime = now
 	}
-
-	*dst = out
-	return nil
+	for i := range states {
+		if strings.EqualFold(states[i].name, name) {
+			return states[i], true
+		}
+	}
+	return netIOState{}, false
 }
 
 type candidateRank struct {
-	routable  bool
-	physical  bool
-	ipTier    int
-	traffic   bool
-	isCurrent bool
+	routable        bool
+	physical        bool
+	ipTier          int
+	activeDelta     bool
+	isCurrent       bool
+	lifetimeTraffic bool
 }
 
 func (r candidateRank) betterThan(other candidateRank) bool {
@@ -290,11 +513,14 @@ func (r candidateRank) betterThan(other candidateRank) bool {
 	if r.ipTier != other.ipTier {
 		return r.ipTier > other.ipTier
 	}
-	if r.traffic != other.traffic {
-		return r.traffic
+	if r.activeDelta != other.activeDelta {
+		return r.activeDelta
 	}
 	if r.isCurrent != other.isCurrent {
 		return r.isCurrent
+	}
+	if r.lifetimeTraffic != other.lifetimeTraffic {
+		return r.lifetimeTraffic
 	}
 	return false
 }
@@ -382,6 +608,15 @@ var virtualInterfacePrefixes = [...]string{
 	"vmware",
 	"virtualbox",
 	"utun",
+	"tun",
+	"tap",
+	"wg",
+	"wireguard",
+	"wintun",
+	"tailscale",
+	"zerotier",
+	"zt",
+	"ppp",
 	"awdl",
 	"llw",
 	"anpi",
@@ -390,7 +625,6 @@ var virtualInterfacePrefixes = [...]string{
 	"xhc",
 	"pktap",
 	"ipsec",
-	"tunl",
 	"vxlan",
 	"flannel",
 	"cni",
