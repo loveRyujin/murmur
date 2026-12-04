@@ -62,19 +62,28 @@ var (
 )
 
 // Callbacks wires user preference edits from [Settings] back to the
-// application coordinator on the Viva UI main thread. Any nil callback is
-// safely ignored.
+// application coordinator. Any nil callback is safely ignored.
+//
+// Non-blocking UI-thread contract: every callback in Callbacks runs
+// synchronously on Viva's UI/paint thread during frame declaration and MUST NOT
+// block. Dispatch slow or synchronous I/O (such as [config.Save], which calls
+// [os.File.Sync]) to a background goroutine rather than running it inline.
 type Callbacks struct {
-	// OnChange runs immediately after any preference mutation with a normalized
-	// deep copy of the updated configuration.
+	// OnChange runs synchronously on Viva's UI/paint thread immediately after
+	// any preference mutation with a normalized deep copy of the updated
+	// configuration. It MUST NOT block (hand the cloned config to a background
+	// saver goroutine instead of calling config.Save inline).
 	OnChange func(config.Config)
 
-	// OnResetWidgetPositions runs after the user clicks "Reset Widget
-	// Positions" and [Settings] has cleared saved widget coordinates and
-	// emitted the updated configuration through OnChange.
+	// OnResetWidgetPositions runs synchronously on Viva's UI/paint thread after
+	// the user clicks "Reset Widget Positions", at least one widget had a saved
+	// position to clear, and [Settings] has emitted the updated configuration
+	// through OnChange. It MUST NOT block.
 	OnResetWidgetPositions func()
 
-	// OnToggleAutoStart runs when the user toggles "Launch at Login". If it
+	// OnToggleAutoStart runs synchronously on Viva's UI/paint thread when the
+	// user toggles "Launch at Login". Implementations MUST remain fast and
+	// non-blocking (for example local user-mode HKCU registry updates). If it
 	// returns a non-nil error, [Settings] rolls back Config.AutoStart to its
 	// previous value, displays the error inline in the Startup section, and
 	// suppresses OnChange.
@@ -90,6 +99,9 @@ type Settings struct {
 	widgetEnabled      [len(widgetOptions)]bool
 	callbacks          Callbacks
 	theme              gfx.Theme
+	inv                *app.Invalidator
+	intervalCaption    string
+	intervalCaptionMS  int
 	autoStartSupported bool
 	autoStartStatus    string
 	autoStartIsError   bool
@@ -109,6 +121,7 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		autoStartSupported: platform.AutoStartSupported(),
 	}
 	s.syncWidgetEnabledFromConfig()
+	s.refreshIntervalCaption()
 	return s
 }
 
@@ -118,22 +131,38 @@ func (s *Settings) Config() config.Config {
 }
 
 // SetConfig replaces the working configuration with a normalized deep copy of
-// cfg (for example when a tray menu action changes settings externally) and
-// clears any stale auto-start error banner.
+// cfg (for example when a tray menu action changes settings externally), clears
+// any stale auto-start error banner, and requests a repaint if the Preferences
+// window is currently open.
 func (s *Settings) SetConfig(cfg config.Config) {
 	next := cfg.Clone()
 	next.Normalize()
 	s.cfg = next
 	s.syncWidgetEnabledFromConfig()
+	s.refreshIntervalCaption()
 	s.autoStartStatus = ""
 	s.autoStartIsError = false
+	s.invalidate()
+}
+
+// SetAutoStart reconciles Config.AutoStart with external OS state (for example
+// on startup or window activation) without overwriting other configuration
+// fields, clears any stale auto-start error banner, and requests a repaint if
+// the Preferences window is currently open.
+func (s *Settings) SetAutoStart(enabled bool) {
+	s.cfg.AutoStart = enabled
+	s.autoStartStatus = ""
+	s.autoStartIsError = false
+	s.invalidate()
 }
 
 // SetAutoStartSupported overrides whether the Startup section reports native
-// OS auto-start support or preview-only status. By default [New] initializes
-// this from [platform.AutoStartSupported].
+// OS auto-start support or preview-only status, and requests a repaint if the
+// Preferences window is currently open. By default [New] initializes this from
+// [platform.AutoStartSupported].
 func (s *Settings) SetAutoStartSupported(supported bool) {
 	s.autoStartSupported = supported
+	s.invalidate()
 }
 
 // AutoStartError returns the active inline auto-start error message, or ""
@@ -170,13 +199,44 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		OnWake:      onWake,
 		OnClosed:    onClosed,
 	}
-	return ui.Configure(page, baseCfg)
+	configured := ui.Configure(page, baseCfg)
+	windowInv := configured.Invalidator
+	s.inv = windowInv
+
+	prevClosed := configured.OnClosed
+	configured.OnClosed = func() {
+		if s.inv == windowInv {
+			s.inv = nil
+		}
+		if prevClosed != nil {
+			prevClosed()
+		}
+	}
+	return configured
+}
+
+func (s *Settings) invalidate() {
+	if s.inv != nil {
+		s.inv.Invalidate()
+	}
 }
 
 func (s *Settings) syncWidgetEnabledFromConfig() {
 	for i, opt := range widgetOptions {
 		s.widgetEnabled[i] = s.cfg.Widgets[opt.id].Enabled
 	}
+}
+
+func (s *Settings) refreshIntervalCaption() {
+	s.intervalCaptionMS = s.cfg.SampleIntervalMS
+	s.intervalCaption = formatSampleIntervalCaption(s.cfg.SampleIntervalMS)
+}
+
+func (s *Settings) sampleIntervalCaptionText() string {
+	if s.intervalCaptionMS != s.cfg.SampleIntervalMS || s.intervalCaption == "" {
+		s.refreshIntervalCaption()
+	}
+	return s.intervalCaption
 }
 
 func (s *Settings) notifyChange() {
@@ -201,12 +261,19 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 }
 
 func (s *Settings) resetWidgetPositions() {
+	changed := false
 	for _, opt := range widgetOptions {
 		placement := s.cfg.Widgets[opt.id]
-		placement.X = 0
-		placement.Y = 0
-		placement.HasPosition = false
-		s.cfg.Widgets[opt.id] = placement
+		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
+			placement.X = 0
+			placement.Y = 0
+			placement.HasPosition = false
+			s.cfg.Widgets[opt.id] = placement
+			changed = true
+		}
+	}
+	if !changed {
+		return
 	}
 	s.notifyChange()
 	if s.callbacks.OnResetWidgetPositions != nil {
@@ -262,7 +329,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 	s.renderCard(c, func() {
 		ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
 			ui.Text(c, "Sample Interval").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
-			ui.Text(c, sampleIntervalCaption(s.cfg.SampleIntervalMS)).
+			ui.Text(c, s.sampleIntervalCaptionText()).
 				FontSize(theme.CaptionFontSize).
 				Color(theme.TextMuted)
 		})
@@ -272,6 +339,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 			FillWidth().
 			Changed()
 		if changed || s.cfg.SampleIntervalMS != prevInterval {
+			s.refreshIntervalCaption()
 			s.notifyChange()
 		}
 	})
@@ -382,7 +450,7 @@ func sampleIntervalLabel(ms int) string {
 	}
 }
 
-func sampleIntervalCaption(ms int) string {
+func formatSampleIntervalCaption(ms int) string {
 	switch ms {
 	case 500:
 		return "500ms (2 Hz)"

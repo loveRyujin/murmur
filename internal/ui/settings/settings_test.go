@@ -3,6 +3,7 @@ package settings
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/headless"
@@ -96,6 +97,14 @@ func TestWindowConfigProperties(t *testing.T) {
 	if !closedCalled {
 		t.Error("OnClosed did not invoke caller callback")
 	}
+	if s.inv != nil {
+		t.Error("OnClosed did not clear stored Invalidator reference")
+	}
+
+	// External updates after close must remain nil-safe.
+	s.SetAutoStart(true)
+	s.SetAutoStartSupported(true)
+	s.SetConfig(config.Default())
 
 	// Reopening via a second WindowConfig call must produce a clean renderable page.
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
@@ -112,12 +121,28 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 		opts headless.Options
 	}{
 		{
-			name: "platform text metrics",
-			opts: headless.Options{Strict: true},
+			name: "platform text metrics scale 1",
+			opts: headless.Options{Strict: true, Scale: 1},
 		},
 		{
-			name: "reference text metrics",
-			opts: headless.Options{Strict: true, ReferenceText: true},
+			name: "platform text metrics scale 2",
+			opts: headless.Options{Strict: true, Scale: 2},
+		},
+		{
+			name: "platform text metrics scale 3",
+			opts: headless.Options{Strict: true, Scale: 3},
+		},
+		{
+			name: "reference text metrics scale 1",
+			opts: headless.Options{Strict: true, ReferenceText: true, Scale: 1},
+		},
+		{
+			name: "reference text metrics scale 2",
+			opts: headless.Options{Strict: true, ReferenceText: true, Scale: 2},
+		},
+		{
+			name: "reference text metrics scale 3",
+			opts: headless.Options{Strict: true, ReferenceText: true, Scale: 3},
 		},
 	}
 
@@ -252,7 +277,8 @@ func TestHeadlessSampleIntervalSelection(t *testing.T) {
 		}
 	}
 
-	// Custom interval from config.json should display clearly without breaking layout.
+	// Custom interval from config.json should cache its formatted caption and
+	// display cleanly without breaking layout.
 	custom := s.Config()
 	custom.SampleIntervalMS = 750
 	s.SetConfig(custom)
@@ -261,6 +287,9 @@ func TestHeadlessSampleIntervalSelection(t *testing.T) {
 	}
 	if err := session.Expect("text", "Custom (750ms)"); err != nil {
 		t.Fatalf("custom interval caption missing: %v", err)
+	}
+	if got := s.sampleIntervalCaptionText(); got != "Custom (750ms)" {
+		t.Fatalf("cached custom interval caption = %q, want %q", got, "Custom (750ms)")
 	}
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("layout dirty with custom interval: %v", err)
@@ -341,6 +370,16 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 			t.Errorf("widget %s Enabled changed across position reset: got %v, want %v", tc.id, p.Enabled, tc.wantEnabled)
 		}
 	}
+
+	// Clicking Reset Widget Positions again when no widget has a saved position
+	// must short-circuit without emitting spurious OnChange/OnResetWidgetPositions.
+	events = nil
+	if err := session.ClickLabel("Reset Widget Positions"); err != nil {
+		t.Fatalf("second ClickLabel(Reset Widget Positions) failed: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("redundant reset emitted callbacks %v, want none", events)
+	}
 }
 
 func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
@@ -369,8 +408,9 @@ func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 		t.Fatalf("expected preview notice: %v", err)
 	}
 
-	// 1. Failing enable attempt rolls back AutoStart, skips OnChange, and renders inline error.
-	toggleErr = errors.New("platform: write autostart value \"Murmur\": access is denied by user policy")
+	// 1. Failing enable attempt rolls back AutoStart, skips OnChange, keeps
+	// the switch unchecked visually, and renders the inline error.
+	toggleErr = errors.New(`platform: write autostart value "Murmur": access is denied by user policy`)
 	if err := session.ClickLabel("Launch at Login"); err != nil {
 		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
 	}
@@ -378,13 +418,16 @@ func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 		t.Fatalf("OnToggleAutoStart calls = %v, want [true]", toggleCalls)
 	}
 	if s.Config().AutoStart {
-		t.Fatal("AutoStart should have rolled back to false on error")
+		t.Fatal("AutoStart should have rolled back to false on enable error")
 	}
 	if len(changeCalls) != 0 {
-		t.Fatalf("OnChange should not fire on failed auto-start toggle, got %d calls", len(changeCalls))
+		t.Fatalf("OnChange should not fire on failed auto-start enable, got %d calls", len(changeCalls))
 	}
 	if got := s.AutoStartError(); got != toggleErr.Error() {
 		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+	}
+	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+		t.Fatalf("Launch at Login switch should remain unchecked after enable rollback: %v", err)
 	}
 	if err := session.Expect("text", "access is denied"); err != nil {
 		t.Fatalf("inline auto-start error not rendered: %v", err)
@@ -393,25 +436,71 @@ func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 		t.Fatalf("layout dirty while displaying auto-start error: %v", err)
 	}
 
-	// 2. Subsequent successful toggle commits AutoStart, clears error, and fires OnChange.
+	// 2. Subsequent successful enable commits AutoStart, clears error, and fires OnChange.
 	toggleErr = nil
 	if err := session.ClickLabel("Launch at Login"); err != nil {
 		t.Fatalf("second ClickLabel(Launch at Login) failed: %v", err)
 	}
 	if !s.Config().AutoStart {
-		t.Fatal("AutoStart should be true after successful toggle")
+		t.Fatal("AutoStart should be true after successful enable")
 	}
 	if len(changeCalls) != 1 || !changeCalls[0].AutoStart {
-		t.Fatalf("OnChange calls after recovery = %+v, want 1 call with AutoStart=true", changeCalls)
+		t.Fatalf("OnChange calls after enable = %+v, want 1 call with AutoStart=true", changeCalls)
 	}
 	if got := s.AutoStartError(); got != "" {
 		t.Fatalf("AutoStartError() = %q, want empty after recovery", got)
+	}
+	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+		t.Fatalf("Launch at Login switch should be checked after enable: %v", err)
 	}
 	if err := session.Expect("no-text", "access is denied"); err != nil {
 		t.Fatalf("stale auto-start error remained visible: %v", err)
 	}
 
-	// 3. Switching to supported platform notice updates inline helper text cleanly.
+	// 3. Failing disable attempt rolls back AutoStart to true, skips OnChange,
+	// keeps the switch visually checked, and renders the inline error.
+	toggleErr = errors.New(`platform: delete autostart value "Murmur": registry key locked`)
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("disable-fail ClickLabel(Launch at Login) failed: %v", err)
+	}
+	if len(toggleCalls) != 3 || toggleCalls[2] {
+		t.Fatalf("OnToggleAutoStart calls = %v, want [true true false]", toggleCalls)
+	}
+	if !s.Config().AutoStart {
+		t.Fatal("AutoStart should have rolled back to true on disable error")
+	}
+	if len(changeCalls) != 1 {
+		t.Fatalf("OnChange should not fire on failed auto-start disable, got %d calls", len(changeCalls))
+	}
+	if got := s.AutoStartError(); got != toggleErr.Error() {
+		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+	}
+	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+		t.Fatalf("Launch at Login switch should remain checked after disable rollback: %v", err)
+	}
+	if err := session.Expect("text", "registry key locked"); err != nil {
+		t.Fatalf("inline disable error not rendered: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("layout dirty while displaying disable error: %v", err)
+	}
+
+	// 4. Subsequent successful disable commits AutoStart=false and clears error.
+	toggleErr = nil
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("disable-recovery ClickLabel(Launch at Login) failed: %v", err)
+	}
+	if s.Config().AutoStart {
+		t.Fatal("AutoStart should be false after successful disable")
+	}
+	if len(changeCalls) != 2 || changeCalls[1].AutoStart {
+		t.Fatalf("OnChange calls after disable = %+v, want 2nd call with AutoStart=false", changeCalls)
+	}
+	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+		t.Fatalf("Launch at Login switch should be unchecked after disable: %v", err)
+	}
+
+	// 5. Switching to supported platform notice updates inline helper text cleanly.
 	s.SetAutoStartSupported(true)
 	if err := session.Frame(); err != nil {
 		t.Fatalf("Frame() failed: %v", err)
@@ -424,7 +513,7 @@ func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 	}
 }
 
-func TestSetConfigSyncsExternalUpdates(t *testing.T) {
+func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 	t.Parallel()
 
 	s := New(config.Default(), Callbacks{
@@ -432,31 +521,76 @@ func TestSetConfigSyncsExternalUpdates(t *testing.T) {
 			return errors.New("temporary failure")
 		},
 	})
-	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	s.SetAutoStartSupported(false)
 
-	// Trigger an error so we also verify SetConfig clears stale error banners.
+	inv := new(app.Invalidator)
+	wakeCount := 0
+	cfg := s.WindowConfig(inv, func() { wakeCount++ }, nil)
+	session, err := headless.Open(cfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open failed: %v", err)
+	}
+	t.Cleanup(session.Close)
+
+	// Trigger an error so we also verify SetAutoStart clears stale error banners.
 	if err := session.ClickLabel("Launch at Login"); err != nil {
 		t.Fatalf("ClickLabel failed: %v", err)
 	}
 	if s.AutoStartError() == "" {
-		t.Fatal("expected AutoStartError before SetConfig")
+		t.Fatal("expected AutoStartError before SetAutoStart")
 	}
 
+	// SetAutoStart reconciles only AutoStart, clears error, and triggers a wake.
+	wakesBefore := wakeCount
+	s.SetAutoStart(true)
+	if err := session.Settle(10*time.Millisecond, 200*time.Millisecond); err != nil {
+		t.Fatalf("Settle after SetAutoStart failed: %v", err)
+	}
+	if wakeCount <= wakesBefore {
+		t.Fatalf("SetAutoStart did not trigger Invalidator wake (before=%d, after=%d)", wakesBefore, wakeCount)
+	}
+	if !s.Config().AutoStart {
+		t.Fatal("SetAutoStart(true) did not update AutoStart")
+	}
+	if s.Config().TrayStyle != model.StyleBars || s.Config().SampleIntervalMS != config.DefaultSampleIntervalMS {
+		t.Fatalf("SetAutoStart unexpectedly altered other fields: %+v", s.Config())
+	}
+	if s.AutoStartError() != "" {
+		t.Fatalf("AutoStartError() = %q after SetAutoStart, want empty", s.AutoStartError())
+	}
+	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+		t.Fatalf("Launch at Login switch should reflect SetAutoStart(true): %v", err)
+	}
+
+	// SetAutoStartSupported triggers Invalidator wake and updates inline notice.
+	wakesBefore = wakeCount
+	s.SetAutoStartSupported(true)
+	if err := session.Settle(10*time.Millisecond, 200*time.Millisecond); err != nil {
+		t.Fatalf("Settle after SetAutoStartSupported failed: %v", err)
+	}
+	if wakeCount <= wakesBefore {
+		t.Fatalf("SetAutoStartSupported did not trigger Invalidator wake (before=%d, after=%d)", wakesBefore, wakeCount)
+	}
+	if err := session.Expect("text", "User-mode Windows startup"); err != nil {
+		t.Fatalf("expected updated supported notice after SetAutoStartSupported: %v", err)
+	}
+
+	// SetConfig replaces all fields and triggers Invalidator wake.
 	updated := config.Default()
 	updated.TrayStyle = model.StyleTextNet
 	updated.SampleIntervalMS = 2000
 	updated.WidgetsLocked = true
-	updated.AutoStart = true
+	updated.AutoStart = false
 	updated.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: false}
 	updated.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: true}
 
+	wakesBefore = wakeCount
 	s.SetConfig(updated)
-	if err := session.Frame(); err != nil {
-		t.Fatalf("Frame() failed: %v", err)
+	if err := session.Settle(10*time.Millisecond, 200*time.Millisecond); err != nil {
+		t.Fatalf("Settle after SetConfig failed: %v", err)
 	}
-
-	if s.AutoStartError() != "" {
-		t.Fatalf("AutoStartError() = %q after SetConfig, want empty", s.AutoStartError())
+	if wakeCount <= wakesBefore {
+		t.Fatalf("SetConfig did not trigger Invalidator wake (before=%d, after=%d)", wakesBefore, wakeCount)
 	}
 	if !s.Config().Equal(updated) {
 		t.Fatalf("Config() after SetConfig = %+v, want %+v", s.Config(), updated)
@@ -473,8 +607,8 @@ func TestSetConfigSyncsExternalUpdates(t *testing.T) {
 	if err := session.Expect("state", "Lock Desktop Widgets (Click-Through)", "checked"); err != nil {
 		t.Fatalf("expected Lock switch checked after SetConfig: %v", err)
 	}
-	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
-		t.Fatalf("expected Launch at Login switch checked after SetConfig: %v", err)
+	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+		t.Fatalf("expected Launch at Login switch unchecked after SetConfig: %v", err)
 	}
 }
 
