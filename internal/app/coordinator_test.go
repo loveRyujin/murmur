@@ -21,6 +21,7 @@ import (
 	"murmur/internal/model"
 	"murmur/internal/platform"
 	"murmur/internal/tray"
+	"murmur/internal/ui/panel"
 	"murmur/internal/ui/settings"
 	"murmur/internal/ui/widget"
 )
@@ -1124,5 +1125,126 @@ func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
 	})
 	if allocsEndToEnd != 0 {
 		t.Fatalf("steady-state PublishSnapshot+Wake+OnWake allocated %.2f allocs/op, want 0", allocsEndToEnd)
+	}
+}
+
+type fakeProcessProvider struct {
+	calls atomic.Int32
+	ch    chan struct{}
+}
+
+func (f *fakeProcessProvider) SampleTopProcesses(ctx context.Context) (platform.TopProcessesSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return platform.TopProcessesSnapshot{}, err
+	}
+	n := f.calls.Add(1)
+	if f.ch != nil {
+		select {
+		case f.ch <- struct{}{}:
+		default:
+		}
+	}
+	return platform.TopProcessesSnapshot{
+		Timestamp:   time.Now(),
+		CPUReady:    true,
+		TopCPUCount: 1,
+		TopCPU: [platform.MaxTopProcesses]platform.ProcessInfo{
+			{PID: n, Name: "chrome", CPUPercent: 18.4, MemBytes: 2 << 30},
+		},
+		TopMemCount: 1,
+		TopMem: [platform.MaxTopProcesses]platform.ProcessInfo{
+			{PID: n, Name: "chrome", CPUPercent: 18.4, MemBytes: 2 << 30},
+		},
+	}, nil
+}
+
+func TestCoordinatorDemandGatedProcessSampling(t *testing.T) {
+	t.Parallel()
+
+	proc := &fakeProcessProvider{ch: make(chan struct{}, 8)}
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig: func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig: func(config.Config) error { return nil },
+		SamplerConfig: collector.SamplerConfig{
+			Host:            staticHostProvider{},
+			Process:         proc,
+			ProcessInterval: 2 * time.Second,
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// 1. Panel closed -> ZERO process samples.
+	time.Sleep(50 * time.Millisecond)
+	if got := proc.calls.Load(); got != 0 {
+		t.Fatalf("process calls while panel closed = %d, want 0", got)
+	}
+
+	// 2. Open panel on default TabAll -> still ZERO process samples.
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	if !coord.Panel().Open() || coord.Panel().Tab() != panel.TabAll {
+		t.Fatalf("panel = (open=%v, tab=%v), want (true, All)", coord.Panel().Open(), coord.Panel().Tab())
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := proc.calls.Load(); got != 0 {
+		t.Fatalf("process calls on TabAll = %d, want 0", got)
+	}
+
+	// 3. Switch to TabCPU -> immediately triggers process sampling and wakes UI.
+	coord.Panel().SetTab(panel.TabCPU)
+	select {
+	case <-proc.ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for immediate process sample on TabCPU")
+	}
+	// Drain mailbox on UI thread to verify ProcessMailbox -> Panel.ApplyProcesses.
+	deadline := time.Now().Add(time.Second)
+	for coord.procScratch.Timestamp.IsZero() && time.Now().Before(deadline) {
+		rt.drainWakes()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if coord.procScratch.TopCPUCount != 1 || coord.procScratch.TopCPU[0].Name != "chrome" {
+		t.Fatalf("drained procScratch = %+v, want chrome entry", coord.procScratch)
+	}
+
+	// 4. Switch to TabNet -> disables process sampling and clears stale cached rows.
+	coord.Panel().SetTab(panel.TabNet)
+	if !coord.procScratch.Timestamp.IsZero() || coord.procScratch.TopCPUCount != 0 {
+		t.Fatalf("leaving process tab did not clear stale procScratch: %+v", coord.procScratch)
+	}
+	afterNetCalls := proc.calls.Load()
+	time.Sleep(50 * time.Millisecond)
+	if got := proc.calls.Load(); got != afterNetCalls {
+		t.Fatalf("process calls increased on TabNet: %d -> %d", afterNetCalls, got)
+	}
+
+	// 5. Switch to TabMem -> re-enables and triggers immediately.
+	coord.Panel().SetTab(panel.TabMem)
+	select {
+	case <-proc.ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for immediate process sample on TabMem")
+	}
+	deadline = time.Now().Add(time.Second)
+	for coord.procScratch.Timestamp.IsZero() && time.Now().Before(deadline) {
+		rt.drainWakes()
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 6. Close panel -> disables process sampling and clears stale rows so reopen never flashes them.
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	if coord.Panel().Open() {
+		t.Fatal("panel still open after TogglePanel close")
+	}
+	if !coord.procScratch.Timestamp.IsZero() || coord.procScratch.TopMemCount != 0 {
+		t.Fatalf("closing panel did not clear stale procScratch: %+v", coord.procScratch)
+	}
+	afterCloseCalls := proc.calls.Load()
+	time.Sleep(50 * time.Millisecond)
+	if got := proc.calls.Load(); got != afterCloseCalls {
+		t.Fatalf("process calls increased after closing panel: %d -> %d", afterCloseCalls, got)
 	}
 }

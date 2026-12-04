@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"sync"
 
 	"murmur/internal/collector"
 	"murmur/internal/model"
@@ -16,21 +17,28 @@ const (
 	IconSize = 32
 
 	// LoadWarnPercent is the integer utilization threshold [70, 84] where normal
-	// cyan-blue/teal indicators transition to warning amber.
+	// indicators transition to Apple System Orange warning.
 	LoadWarnPercent = 70
 	// LoadCritPercent is the integer utilization threshold [85, 100] where
-	// indicators transition to critical coral red, matching internal/ui/theme.
+	// indicators transition to Apple System Red critical, matching internal/ui/theme.
 	LoadCritPercent = 85
 
 	initialPNGCap = 2048
-	trackAlpha    = 60
+	backdropAlpha = 240 // ~94% neutral charcoal pill opacity
+	rimAlpha      = 36  // ~14% subtle 1px specular inner rim
+	trackAlpha    = 36  // ~14% subtle white capsule/ring track
 
-	// 5-character 4x7 text grid coordinates on the 32x32 canvas:
-	// 5 * 4px glyphs + 4 * 2px gaps = 28px width, centered with 2px left/right margins.
-	textStartX  = 2
-	textStrideX = GlyphWidth + 2 // 6px per character cell
-	textTopY    = 5              // rows 5..11 (upper half < 16)
-	textBottomY = 20             // rows 20..26 (lower half >= 16)
+	// Bar capsule vertical span inside the 32x32 charcoal pill (y=5..27, 22px tall).
+	barYMin   = 5.0
+	barYMax   = 27.0
+	barHeight = 22
+
+	// 5-character 4x7 text grid coordinates centered inside the 32x32 charcoal pill:
+	// 5 * 4px glyphs + 4 * 1px gaps = 24px width, centered with 4px left/right margins.
+	textStartX  = 4
+	textStrideX = GlyphWidth + 1 // 5px per character cell
+	textTopY    = 6              // rows 6..12 (upper half)
+	textBottomY = 19             // rows 19..25 (lower half)
 )
 
 type rgbColor struct {
@@ -38,14 +46,52 @@ type rgbColor struct {
 }
 
 var (
-	colorTrack      = rgbColor{r: 148, g: 163, b: 184} // Slate track (#94A3B8)
-	colorNormalCPU  = rgbColor{r: 56, g: 189, b: 248}  // Cyan-blue (#38BDF8)
-	colorNormalMem  = rgbColor{r: 45, g: 212, b: 191}  // Cyan-teal (#2DD4BF)
-	colorWarnAmber  = rgbColor{r: 251, g: 191, b: 36}  // Warning amber (#FBBF24)
-	colorCritCoral  = rgbColor{r: 248, g: 113, b: 113} // Critical coral (#F87171)
-	colorTextBright = rgbColor{r: 226, g: 232, b: 240} // Crisp ice-white (#E2E8F0)
-	colorTextMuted  = rgbColor{r: 148, g: 163, b: 184} // Idle muted slate (#94A3B8)
+	colorBackdrop   = rgbColor{r: 28, g: 28, b: 30}    // Apple neutral charcoal (#1C1C1E)
+	colorRim        = rgbColor{r: 255, g: 255, b: 255} // Specular 1px inner rim
+	colorTrack      = rgbColor{r: 255, g: 255, b: 255} // Subtle translucent white track
+	colorNormalCPU  = rgbColor{r: 10, g: 132, b: 255}  // Apple System Blue (#0A84FF)
+	colorNormalMem  = rgbColor{r: 48, g: 209, b: 88}   // Apple System Green (#30D158)
+	colorNetDown    = rgbColor{r: 48, g: 209, b: 88}   // Apple System Green (#30D158)
+	colorNetUp      = rgbColor{r: 100, g: 210, b: 255} // Apple System Cyan (#64D2FF)
+	colorWarnAmber  = rgbColor{r: 255, g: 159, b: 10}  // Apple System Orange (#FF9F0A)
+	colorCritCoral  = rgbColor{r: 255, g: 69, b: 58}   // Apple System Red (#FF453A)
+	colorTextBright = rgbColor{r: 255, g: 255, b: 255} // Crisp white figures (#FFFFFF)
+	colorTextMuted  = rgbColor{r: 174, g: 174, b: 178} // Apple System Gray 2 (#AEAEB2)
+
+	pillBackdropOnce sync.Once
+	pillBackdropPix  [IconSize * IconSize * 4]byte
 )
+
+func ensurePillBackdrop() {
+	pillBackdropOnce.Do(func() {
+		const (
+			center = 16.0
+			hx     = 15.5
+			hy     = 15.5
+			cr     = 6.0
+		)
+		for y := range IconSize {
+			py := float64(y) + 0.5
+			for x := range IconSize {
+				px := float64(x) + 0.5
+				dist := sdfRoundedBox(px, py, center, center, hx, hy, cr)
+				fillCov := clamp01(0.5 - dist)
+				if fillCov <= 0 {
+					continue
+				}
+				off := (y*IconSize + x) * 4
+				blendPixelSlice(pillBackdropPix[off:off+4:off+4], colorBackdrop, uint8(math.Round(fillCov*backdropAlpha)))
+
+				// Subtle 1px specular inner rim along dist in [-1, 0].
+				rimDist := math.Abs(dist+0.5) - 0.5
+				rimCov := min(fillCov, clamp01(0.5-rimDist))
+				if rimCov > 0 {
+					blendPixelSlice(pillBackdropPix[off:off+4:off+4], colorRim, uint8(math.Round(rimCov*rimAlpha)))
+				}
+			}
+		}
+	})
+}
 
 // noCopy flags accidental value copies under `go vet` copylocks.
 type noCopy struct{}
@@ -111,6 +157,7 @@ func NewPainter() *Painter {
 }
 
 func (p *Painter) ensureCanvas() {
+	ensurePillBackdrop()
 	if p.canvas == nil {
 		p.canvas = image.NewRGBA(image.Rect(0, 0, IconSize, IconSize))
 	}
@@ -325,7 +372,7 @@ func FormatLoadRunes(prefix rune, percent float32) [RateCharCount]rune {
 }
 
 func (p *Painter) drawFrame(style model.TrayStyle, frame *quantizedFrame) {
-	clear(p.canvas.Pix)
+	copy(p.canvas.Pix, pillBackdropPix[:])
 
 	switch style {
 	case model.StyleBars:
@@ -386,21 +433,22 @@ func barFillPixels(pct int) int {
 	if pct <= 0 {
 		return 0
 	}
-	return max(2, (pct*26+50)/100)
+	return max(3, (pct*barHeight+50)/100)
 }
 
-// drawBars renders dual vertical rounded bars: left column CPU% [x=5..13],
-// right column MEM% [x=18..26], vertical span [y=3..28] (height 26px).
+// drawBars renders dual slender rounded vertical capsules inside the charcoal
+// pill: left column CPU% [x=6..13], right column MEM% [x=19..26], vertical
+// span [y=5..27] (height 22px).
 func (p *Painter) drawBars(cpuPct, memPct int) {
-	p.drawSingleBar(5, 14, cpuPct, loadColor(cpuPct, colorNormalCPU))
-	p.drawSingleBar(18, 27, memPct, loadColor(memPct, colorNormalMem))
+	p.drawSingleBar(6, 13, cpuPct, loadColor(cpuPct, colorNormalCPU))
+	p.drawSingleBar(19, 26, memPct, loadColor(memPct, colorNormalMem))
 }
 
 func (p *Painter) drawSingleBar(xMin, xMax, pct int, fillCol rgbColor) {
 	const (
-		yMin         = 3.0
-		yMax         = 29.0
-		cornerRadius = 2.5
+		yMin         = barYMin
+		yMax         = barYMax
+		cornerRadius = 3.5
 	)
 
 	cx := 0.5 * float64(xMin+xMax)
@@ -412,7 +460,7 @@ func (p *Painter) drawSingleBar(xMin, xMax, pct int, fillCol rgbColor) {
 	fillTop := yMax - float64(fillPx)
 	fillCy := 0.5 * (fillTop + yMax)
 	fillHy := 0.5 * float64(fillPx)
-	fillCr := min(cornerRadius, fillHy)
+	fillCr := min(cornerRadius, min(hx, fillHy))
 
 	for y := int(yMin); y < int(yMax); y++ {
 		py := float64(y) + 0.5
@@ -483,13 +531,19 @@ func makeRingSpec(radius, halfWidth float64, pct int, col rgbColor) ringSpec {
 	return spec
 }
 
-// drawRings renders concentric antialiased SDF dual rings centered at (16, 16):
-// outer ring CPU% (radius 12.5, half-width 2.1) and inner ring MEM% (radius 7.0,
-// half-width 1.9), sweeping clockwise from 12 o'clock with rounded caps.
+// drawRings renders concentric antialiased SDF dual rings centered at (16, 16)
+// inside the charcoal pill: outer ring CPU% (radius 10.5, half-width 1.65),
+// inner ring MEM% (radius 6.2, half-width 1.45), and a subtle center status
+// dot (radius 1.6).
 func (p *Painter) drawRings(cpuPct, memPct int) {
-	const center = 16.0
-	outer := makeRingSpec(12.5, 2.1, cpuPct, loadColor(cpuPct, colorNormalCPU))
-	inner := makeRingSpec(7.0, 1.9, memPct, loadColor(memPct, colorNormalMem))
+	const (
+		center    = 16.0
+		dotRadius = 1.6
+		dotMaxR2  = (dotRadius + 0.75) * (dotRadius + 0.75)
+	)
+	outer := makeRingSpec(10.5, 1.65, cpuPct, loadColor(cpuPct, colorNormalCPU))
+	inner := makeRingSpec(6.2, 1.45, memPct, loadColor(memPct, colorNormalMem))
+	dotCol := loadColor(max(cpuPct, memPct), colorNetUp)
 
 	for y := range IconSize {
 		py := float64(y) + 0.5 - center
@@ -502,6 +556,11 @@ func (p *Painter) drawRings(cpuPct, memPct int) {
 				p.shadeRingPixel(x, y, px, py, math.Sqrt(r2), &outer)
 			} else if r2 >= inner.minR2 && r2 <= inner.maxR2 {
 				p.shadeRingPixel(x, y, px, py, math.Sqrt(r2), &inner)
+			} else if r2 <= dotMaxR2 {
+				dotCov := clamp01(0.5 - (math.Sqrt(r2) - dotRadius))
+				if dotCov > 0 {
+					p.blendPixel(x, y, dotCol, uint8(math.Round(dotCov*255)))
+				}
 			}
 		}
 	}
@@ -571,8 +630,8 @@ func (p *Painter) drawTextNet(upLine, downLine [RateCharCount]rune) {
 		downValCol = colorTextMuted
 	}
 
-	p.drawGlyphLine(textTopY, upLine, colorNormalCPU, upValCol)
-	p.drawGlyphLine(textBottomY, downLine, colorNormalMem, downValCol)
+	p.drawGlyphLine(textTopY, upLine, colorNetUp, upValCol)
+	p.drawGlyphLine(textBottomY, downLine, colorNetDown, downValCol)
 }
 
 func isIdleRateLine(line [RateCharCount]rune) bool {
@@ -635,11 +694,14 @@ func clamp01(v float64) float64 {
 // the premultiplied destination pixel at (x, y) using integer Porter-Duff
 // source-over without interface boxing.
 func (p *Painter) blendPixel(x, y int, col rgbColor, sa uint8) {
+	off := (y*IconSize + x) * 4
+	blendPixelSlice(p.canvas.Pix[off:off+4:off+4], col, sa)
+}
+
+func blendPixelSlice(pix []byte, col rgbColor, sa uint8) {
 	if sa == 0 {
 		return
 	}
-	off := (y*IconSize + x) * 4
-	pix := p.canvas.Pix[off : off+4 : off+4]
 	if sa == 255 {
 		pix[0] = col.r
 		pix[1] = col.g

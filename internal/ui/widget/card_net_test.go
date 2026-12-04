@@ -137,7 +137,7 @@ func TestNetworkCard_HeadlessLayoutAndLockToggle(t *testing.T) {
 	session := openCardHeadless(t, card.WindowConfig(config.WidgetPlacement{Enabled: true}), card.PageConfig())
 	assertLayoutCleanAndNamed(t, session)
 
-	for _, want := range []string{"NET", "192.168.100.242", "↑ 980.5 MB/s", "↓ 999.9 MB/s"} {
+	for _, want := range []string{"Network", "192.168.100.242", "↑ 980.5 MB/s", "↓ 999.9 MB/s"} {
 		if !session.HasText(want) {
 			t.Errorf("Network card missing text %q; got %v", want, session.Texts())
 		}

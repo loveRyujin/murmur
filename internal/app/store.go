@@ -6,6 +6,7 @@ package app
 
 import (
 	"murmur/internal/collector"
+	"murmur/internal/ui/panel"
 	"murmur/internal/ui/widget"
 )
 
@@ -26,9 +27,12 @@ func (*noCopy) Unlock() {}
 type MetricsStore struct {
 	noCopy noCopy
 
-	cpu     collector.RingBuffer
-	netDown collector.RingBuffer
-	netUp   collector.RingBuffer
+	cpu       collector.RingBuffer
+	mem       collector.RingBuffer
+	netDown   collector.RingBuffer
+	netUp     collector.RingBuffer
+	diskRead  collector.RingBuffer
+	diskWrite collector.RingBuffer
 
 	latest  collector.Snapshot
 	hasSnap bool
@@ -52,8 +56,11 @@ func (s *MetricsStore) Ingest(snap *collector.Snapshot) {
 	s.count++
 
 	s.cpu.Push(collector.ClampPercent(snap.CPU.TotalPercent))
+	s.mem.Push(collector.ClampPercent(snap.Memory.UsedPercent))
 	s.netDown.Push(float32(collector.ClampRate(snap.Network.DownloadBytesPerSec)))
 	s.netUp.Push(float32(collector.ClampRate(snap.Network.UploadBytesPerSec)))
+	s.diskRead.Push(float32(collector.ClampRate(snap.Disk.ReadBytesPerSec)))
+	s.diskWrite.Push(float32(collector.ClampRate(snap.Disk.WriteBytesPerSec)))
 }
 
 // Latest returns a pointer to the store-owned latest [collector.Snapshot] and
@@ -77,6 +84,11 @@ func (s *MetricsStore) CPUHistory() *collector.RingBuffer {
 	return &s.cpu
 }
 
+// MemoryHistory returns the 60-point rolling memory utilization buffer.
+func (s *MetricsStore) MemoryHistory() *collector.RingBuffer {
+	return &s.mem
+}
+
 // NetDownHistory returns the 60-point rolling network download throughput buffer
 // (bytes per second).
 func (s *MetricsStore) NetDownHistory() *collector.RingBuffer {
@@ -89,6 +101,18 @@ func (s *MetricsStore) NetUpHistory() *collector.RingBuffer {
 	return &s.netUp
 }
 
+// DiskReadHistory returns the 60-point rolling disk read throughput buffer
+// (bytes per second).
+func (s *MetricsStore) DiskReadHistory() *collector.RingBuffer {
+	return &s.diskRead
+}
+
+// DiskWriteHistory returns the 60-point rolling disk write throughput buffer
+// (bytes per second).
+func (s *MetricsStore) DiskWriteHistory() *collector.RingBuffer {
+	return &s.diskWrite
+}
+
 // HistoryViews bundles the store's rolling ring buffers for zero-allocation
 // handoff to [widget.Manager.Apply].
 func (s *MetricsStore) HistoryViews() widget.HistoryViews {
@@ -96,5 +120,18 @@ func (s *MetricsStore) HistoryViews() widget.HistoryViews {
 		CPU:      &s.cpu,
 		Download: &s.netDown,
 		Upload:   &s.netUp,
+	}
+}
+
+// PanelHistoryViews bundles all six rolling ring buffers for zero-allocation
+// handoff to [panel.Panel.ApplyHistories].
+func (s *MetricsStore) PanelHistoryViews() panel.HistoryViews {
+	return panel.HistoryViews{
+		CPU:       &s.cpu,
+		Memory:    &s.mem,
+		Download:  &s.netDown,
+		Upload:    &s.netUp,
+		DiskRead:  &s.diskRead,
+		DiskWrite: &s.diskWrite,
 	}
 }

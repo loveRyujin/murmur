@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
@@ -101,10 +102,21 @@ func TestDiskCard_HeadlessLayoutAndLockToggle(t *testing.T) {
 	session := openCardHeadless(t, card.WindowConfig(config.WidgetPlacement{Enabled: true}), card.PageConfig())
 	assertLayoutCleanAndNamed(t, session)
 
-	for _, want := range []string{"DISK", "88%", "880.0 / 1000.0 GB", "R 512.4 MB/s", "W 256.8 MB/s"} {
+	for _, want := range []string{"Disk", "88%", "880.0 / 1000.0 GB", "R 512.4 MB/s", "W 256.8 MB/s"} {
 		if !session.HasText(want) {
 			t.Errorf("Disk card missing text %q; got %v", want, session.Texts())
 		}
+	}
+	if session.HasText("Used") {
+		t.Errorf("Disk card unexpectedly rendered redundant 'Used' label; got %v", session.Texts())
+	}
+
+	diskBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk capacity")
+	if !ok {
+		t.Fatal("missing Disk capacity RoleProgressBar in accessibility tree")
+	}
+	if !diskBar.Range.Set || math.Abs(diskBar.Range.Now-88.0) > 0.5 {
+		t.Errorf("Disk capacity progress range = %+v, want ~88.0", diskBar.Range)
 	}
 
 	if got := session.PressAt(24, 16); got != app.PressMove {

@@ -164,11 +164,10 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 			}
 
 			for _, wantText := range []string{
-				WindowTitle,
-				"Tray Icon Style",
-				"Sample Interval",
+				"Menu Bar & Tray Icon",
+				"Sampling",
 				"Desktop Widgets",
-				"Startup",
+				"General",
 			} {
 				if err := session.Expect("text", wantText); err != nil {
 					t.Errorf("missing expected heading %q: %v", wantText, err)
@@ -189,7 +188,7 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 				"Network",
 				"Disk",
 				"Lock Desktop Widgets (Click-Through)",
-				"Reset Widget Positions",
+				"Reset Positions",
 				"Launch at Login",
 			} {
 				if err := session.Expect("exists", control); err != nil {
@@ -350,11 +349,11 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		t.Fatal("WidgetsLocked did not toggle to true")
 	}
 
-	// Reset Widget Positions clears saved coordinates while preserving Enabled flags
+	// Reset Positions clears saved coordinates while preserving Enabled flags
 	// and fires OnChange before OnResetWidgetPositions.
 	events = nil
-	if err := session.ClickLabel("Reset Widget Positions"); err != nil {
-		t.Fatalf("ClickLabel(Reset Widget Positions) failed: %v", err)
+	if err := session.ClickLabel("Reset Positions"); err != nil {
+		t.Fatalf("ClickLabel(Reset Positions) failed: %v", err)
 	}
 	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
 		t.Fatalf("reset callback order = %v, want [change reset]", events)
@@ -371,11 +370,11 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Clicking Reset Widget Positions again when no widget has a saved position
+	// Clicking Reset Positions again when no widget has a saved position
 	// must short-circuit without emitting spurious OnChange/OnResetWidgetPositions.
 	events = nil
-	if err := session.ClickLabel("Reset Widget Positions"); err != nil {
-		t.Fatalf("second ClickLabel(Reset Widget Positions) failed: %v", err)
+	if err := session.ClickLabel("Reset Positions"); err != nil {
+		t.Fatalf("second ClickLabel(Reset Positions) failed: %v", err)
 	}
 	if len(events) != 0 {
 		t.Fatalf("redundant reset emitted callbacks %v, want none", events)
@@ -623,7 +622,7 @@ func TestNilCallbacksSafe(t *testing.T) {
 		"500ms",
 		"Network",
 		"Lock Desktop Widgets (Click-Through)",
-		"Reset Widget Positions",
+		"Reset Positions",
 		"Launch at Login",
 	} {
 		if err := session.ClickLabel(label); err != nil {

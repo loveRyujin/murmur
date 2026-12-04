@@ -25,10 +25,15 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 	}
 
 	snap1 := collector.Snapshot{
-		CPU: collector.CPUMetrics{TotalPercent: 42.5},
+		CPU:    collector.CPUMetrics{TotalPercent: 42.5},
+		Memory: collector.MemoryMetrics{UsedPercent: 58.0},
 		Network: collector.NetworkMetrics{
 			DownloadBytesPerSec: 12000,
 			UploadBytesPerSec:   3400,
+		},
+		Disk: collector.DiskMetrics{
+			ReadBytesPerSec:  64000,
+			WriteBytesPerSec: 16000,
 		},
 	}
 	store.Ingest(&snap1)
@@ -52,10 +57,15 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 
 	// Out-of-range and NaN/Inf readings must clamp cleanly into ring buffers.
 	snap2 := collector.Snapshot{
-		CPU: collector.CPUMetrics{TotalPercent: 150},
+		CPU:    collector.CPUMetrics{TotalPercent: 150},
+		Memory: collector.MemoryMetrics{UsedPercent: -10},
 		Network: collector.NetworkMetrics{
 			DownloadBytesPerSec: math.NaN(),
 			UploadBytesPerSec:   math.Inf(1),
+		},
+		Disk: collector.DiskMetrics{
+			ReadBytesPerSec:  math.Inf(-1),
+			WriteBytesPerSec: math.NaN(),
 		},
 	}
 	store.Ingest(&snap2)
@@ -63,16 +73,34 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 	if v, ok := store.CPUHistory().Latest(); !ok || v != 100 {
 		t.Errorf("CPUHistory().Latest() = (%v, %v), want (100, true)", v, ok)
 	}
+	if v, ok := store.MemoryHistory().Latest(); !ok || v != 0 {
+		t.Errorf("MemoryHistory().Latest() = (%v, %v), want (0, true)", v, ok)
+	}
 	if v, ok := store.NetDownHistory().Latest(); !ok || v != 0 {
 		t.Errorf("NetDownHistory().Latest() = (%v, %v), want (0, true)", v, ok)
 	}
 	if v, ok := store.NetUpHistory().Latest(); !ok || v != 0 {
 		t.Errorf("NetUpHistory().Latest() = (%v, %v), want (0, true)", v, ok)
 	}
+	if v, ok := store.DiskReadHistory().Latest(); !ok || v != 0 {
+		t.Errorf("DiskReadHistory().Latest() = (%v, %v), want (0, true)", v, ok)
+	}
+	if v, ok := store.DiskWriteHistory().Latest(); !ok || v != 0 {
+		t.Errorf("DiskWriteHistory().Latest() = (%v, %v), want (0, true)", v, ok)
+	}
 
 	views := store.HistoryViews()
 	if views.CPU != store.CPUHistory() || views.Download != store.NetDownHistory() || views.Upload != store.NetUpHistory() {
 		t.Fatal("HistoryViews() pointers do not match store ring buffers")
+	}
+	panelViews := store.PanelHistoryViews()
+	if panelViews.CPU != store.CPUHistory() ||
+		panelViews.Memory != store.MemoryHistory() ||
+		panelViews.Download != store.NetDownHistory() ||
+		panelViews.Upload != store.NetUpHistory() ||
+		panelViews.DiskRead != store.DiskReadHistory() ||
+		panelViews.DiskWrite != store.DiskWriteHistory() {
+		t.Fatal("PanelHistoryViews() pointers do not match store ring buffers")
 	}
 }
 
@@ -90,6 +118,7 @@ func TestMetricsStoreIngestZeroAllocs(t *testing.T) {
 	allocs := testing.AllocsPerRun(200, func() {
 		store.Ingest(&snap)
 		_ = store.HistoryViews()
+		_ = store.PanelHistoryViews()
 	})
 	if allocs != 0 {
 		t.Fatalf("MetricsStore.Ingest allocated %.2f allocs/op, want 0", allocs)

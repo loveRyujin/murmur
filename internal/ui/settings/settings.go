@@ -281,101 +281,125 @@ func (s *Settings) resetWidgetPositions() {
 	}
 }
 
+const (
+	settingsPadX       float32 = 18
+	settingsPadY       float32 = 14
+	settingsSectionGap float32 = 12
+	settingsLabelGap   float32 = 5
+	settingsGroupPadX  float32 = 14
+	settingsRowPadY    float32 = 6
+	sectionLabelSize   float32 = 12
+)
+
+var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
+
 func (s *Settings) view(c ui.C) {
-	ui.Column(c).Fill().PadX(theme.PanelPadding).PadY(10).Gap(6).Children(func() {
-		s.renderHeader(c)
+	ui.Column(c).Fill().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
 		s.renderTrayStyleSection(c)
 		s.renderSampleIntervalSection(c)
 		s.renderWidgetsSection(c)
-		s.renderStartupSection(c)
+		s.renderGeneralSection(c)
 	})
 }
 
-func (s *Settings) renderHeader(c ui.C) {
-	ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
-		ui.Text(c, WindowTitle).FontSize(theme.TitleFontSize).Bold().Color(theme.TextPrimary)
-		ui.Text(c, "Changes apply immediately").FontSize(theme.CaptionFontSize).Color(theme.TextMuted)
-	})
-}
-
-func (s *Settings) renderTrayStyleSection(c ui.C) {
-	s.renderCard(c, func() {
-		ui.Text(c, "Tray Icon Style").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
-
-		prevStyle := s.cfg.TrayStyle
-		ui.RadioGroup(c).FillWidth().Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-				s.renderTrayStyleRadio(c, trayStyleOptions[0])
-				s.renderTrayStyleRadio(c, trayStyleOptions[1])
-			})
-			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-				s.renderTrayStyleRadio(c, trayStyleOptions[2])
-				s.renderTrayStyleRadio(c, trayStyleOptions[3])
-			})
-		})
-		if s.cfg.TrayStyle != prevStyle {
-			s.notifyChange()
+func (s *Settings) renderSectionHeader(c ui.C, title string, trailing func()) {
+	ui.Row(c).FillWidth().PadX(6).Justify(ui.Between).Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+		ui.Text(c, title).
+			FontSize(sectionLabelSize).
+			Bold().
+			Color(theme.TextSecondary)
+		if trailing != nil {
+			trailing()
 		}
 	})
 }
 
+func (s *Settings) renderTrayStyleSection(c ui.C) {
+	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
+		s.renderSectionHeader(c, "Menu Bar & Tray Icon", func() {
+			ui.Text(c, "Changes apply immediately").
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextMuted)
+		})
+
+		s.renderGroup(c, 9, func() {
+			prevStyle := s.cfg.TrayStyle
+			ui.RadioGroup(c).FillWidth().Gap(4).Children(func() {
+				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderTrayStyleRadio(c, trayStyleOptions[0])
+					s.renderTrayStyleRadio(c, trayStyleOptions[1])
+				})
+				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderTrayStyleRadio(c, trayStyleOptions[2])
+					s.renderTrayStyleRadio(c, trayStyleOptions[3])
+				})
+			})
+			if s.cfg.TrayStyle != prevStyle {
+				s.notifyChange()
+			}
+		})
+	})
+}
+
 func (s *Settings) renderTrayStyleRadio(c ui.C, opt trayStyleOption) {
-	ui.Row(c).Grow(1).Children(func() {
+	ui.Row(c).Basis(0).Grow(1).Children(func() {
 		ui.Radio(c.Key(opt.style.String()), &s.cfg.TrayStyle, opt.style, opt.label)
 	})
 }
 
 func (s *Settings) renderSampleIntervalSection(c ui.C) {
-	s.renderCard(c, func() {
-		ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
-			ui.Text(c, "Sample Interval").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
+		s.renderSectionHeader(c, "Sampling", func() {
 			ui.Text(c, s.sampleIntervalCaptionText()).
 				FontSize(theme.CaptionFontSize).
+				Mono().
 				Color(theme.TextMuted)
 		})
 
-		prevInterval := s.cfg.SampleIntervalMS
-		changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
-			FillWidth().
-			Changed()
-		if changed || s.cfg.SampleIntervalMS != prevInterval {
-			s.refreshIntervalCaption()
-			s.notifyChange()
-		}
+		s.renderGroup(c, 9, func() {
+			prevInterval := s.cfg.SampleIntervalMS
+			changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
+				FillWidth().
+				Changed()
+			if changed || s.cfg.SampleIntervalMS != prevInterval {
+				s.refreshIntervalCaption()
+				s.notifyChange()
+			}
+		})
 	})
 }
 
 func (s *Settings) renderWidgetsSection(c ui.C) {
-	s.renderCard(c, func() {
-		ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
-			ui.Text(c, "Desktop Widgets").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
-			if ui.Button(c, "Reset Widget Positions").Outline().Clicked() {
+	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
+		s.renderSectionHeader(c, "Desktop Widgets", func() {
+			if ui.Button(c, "Reset Positions").XSmall().Outline().Clicked() {
 				s.resetWidgetPositions()
 			}
 		})
 
-		ui.Column(c).FillWidth().Gap(2).Children(func() {
-			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+		s.renderGroup(c, 2, func() {
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
 				s.renderWidgetToggle(c, 0)
 				s.renderWidgetToggle(c, 1)
 			})
-			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
 				s.renderWidgetToggle(c, 2)
 				s.renderWidgetToggle(c, 3)
 			})
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
+				if ui.Switch(c, &s.cfg.WidgetsLocked, "Lock Desktop Widgets (Click-Through)").Changed() {
+					s.notifyChange()
+				}
+			})
 		})
-
-		ui.Divider(c)
-
-		if ui.Switch(c, &s.cfg.WidgetsLocked, "Lock Desktop Widgets (Click-Through)").Changed() {
-			s.notifyChange()
-		}
 	})
 }
 
 func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
 	opt := widgetOptions[idx]
-	ui.Row(c).Grow(1).Children(func() {
+	ui.Row(c).Basis(0).Grow(1).Children(func() {
 		if ui.Switch(c.Key(opt.id.String()), &s.widgetEnabled[idx], opt.label).Changed() {
 			placement := s.cfg.Widgets[opt.id]
 			placement.Enabled = s.widgetEnabled[idx]
@@ -385,45 +409,52 @@ func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
 	})
 }
 
-func (s *Settings) renderStartupSection(c ui.C) {
-	s.renderCard(c, func() {
-		ui.Text(c, "Startup").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+func (s *Settings) renderGeneralSection(c ui.C) {
+	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
+		s.renderSectionHeader(c, "General", nil)
 
-		prevAutoStart := s.cfg.AutoStart
-		if ui.Switch(c, &s.cfg.AutoStart, "Launch at Login").Changed() {
-			s.handleAutoStartToggle(prevAutoStart)
-		}
+		s.renderGroup(c, 9, func() {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				prevAutoStart := s.cfg.AutoStart
+				if ui.Switch(c, &s.cfg.AutoStart, "Launch at Login").Changed() {
+					s.handleAutoStartToggle(prevAutoStart)
+				}
 
-		switch {
-		case s.autoStartIsError && s.autoStartStatus != "":
-			ui.Paragraph(c, s.autoStartStatus, 2).
-				FillWidth().
-				FontSize(theme.CaptionFontSize).
-				Color(theme.LoadCriticalColor)
-		case !s.autoStartSupported:
-			ui.Paragraph(c, AutoStartPreviewNotice, 2).
-				FillWidth().
-				FontSize(theme.CaptionFontSize).
-				Color(theme.TextSecondary)
-		default:
-			ui.Paragraph(c, AutoStartSupportedNotice, 2).
-				FillWidth().
-				FontSize(theme.CaptionFontSize).
-				Color(theme.TextMuted)
-		}
+				switch {
+				case s.autoStartIsError && s.autoStartStatus != "":
+					ui.Paragraph(c, s.autoStartStatus, 2).
+						FillWidth().
+						FontSize(theme.CaptionFontSize).
+						Color(theme.LoadCriticalColor)
+				case !s.autoStartSupported:
+					ui.Paragraph(c, AutoStartPreviewNotice, 2).
+						FillWidth().
+						FontSize(theme.CaptionFontSize).
+						Color(theme.TextSecondary)
+				default:
+					ui.Paragraph(c, AutoStartSupportedNotice, 2).
+						FillWidth().
+						FontSize(theme.CaptionFontSize).
+						Color(theme.TextMuted)
+				}
+			})
+		})
 	})
 }
 
-func (s *Settings) renderCard(c ui.C, body func()) {
+func (s *Settings) renderGroup(c ui.C, padY float32, body func()) {
 	ui.Column(c).
 		FillWidth().
 		Background(theme.CardBackgroundSolid).
-		Radius(theme.CardRadius).
+		Radius(theme.SettingsGroupRadius).
 		Border(theme.BorderWidth, theme.BorderSubtle).
-		PadX(theme.CardPadding).
-		PadY(7).
-		Gap(5).
+		PadX(settingsGroupPadX).
+		PadY(padY).
 		Children(body)
+}
+
+func renderSettingsHairline(c ui.C) {
+	ui.Container(c).FillWidth().Height(1).Background(settingsHairline)
 }
 
 func appColor(c gfx.Color) app.Color {

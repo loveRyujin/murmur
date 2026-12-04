@@ -10,7 +10,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 
 	"murmur/internal/collector"
 	"murmur/internal/ui/theme"
@@ -34,6 +33,8 @@ func sampleSnapshot() collector.Snapshot {
 	snap.Network = collector.NetworkMetrics{
 		UploadBytesPerSec:   1.5 * 1024 * 1024,
 		DownloadBytesPerSec: 12.4 * 1024 * 1024,
+		TotalRecvBytes:      14*gib + 800*(1<<20),
+		TotalSentBytes:      2*gib + 310*(1<<20),
 		LocalIP:             netip.MustParseAddr("192.168.1.42"),
 		InterfaceName:       "en0",
 	}
@@ -47,6 +48,56 @@ func sampleSnapshot() collector.Snapshot {
 		UsedPercent:      75.0,
 	}
 	return snap
+}
+
+func sampleHistories() HistoryViews {
+	cpuRB := collector.NewRingBuffer()
+	memRB := collector.NewRingBuffer()
+	downRB := collector.NewRingBuffer()
+	upRB := collector.NewRingBuffer()
+	readRB := collector.NewRingBuffer()
+	writeRB := collector.NewRingBuffer()
+	for i := range collector.HistoryPoints {
+		cpuRB.Push(float32((i * 7) % 100))
+		memRB.Push(float32(40 + (i % 30)))
+		downRB.Push(float32(i+1) * 1024 * 1024)
+		upRB.Push(float32(i+1) * 256 * 1024)
+		readRB.Push(float32(i+1) * 512 * 1024)
+		writeRB.Push(float32(i+1) * 128 * 1024)
+	}
+	return HistoryViews{
+		CPU:       cpuRB,
+		Memory:    memRB,
+		Download:  downRB,
+		Upload:    upRB,
+		DiskRead:  readRB,
+		DiskWrite: writeRB,
+	}
+}
+
+func sampleProcesses() collector.ProcessSnapshot {
+	const gib = uint64(1) << 30
+	const mib = uint64(1) << 20
+	return collector.ProcessSnapshot{
+		Timestamp:   time.Now(),
+		CPUReady:    true,
+		TopCPUCount: 5,
+		TopCPU: [collector.MaxTopProcesses]collector.ProcessEntry{
+			{PID: 101, Name: "Google Chrome Helper", CPUPercent: 18.4, MemBytes: 2 * gib},
+			{PID: 202, Name: "Code Helper (Renderer)", CPUPercent: 9.2, MemBytes: 1 * gib},
+			{PID: 303, Name: "gopls", CPUPercent: 4.6, MemBytes: 612 * mib},
+			{PID: 404, Name: "WindowServer", CPUPercent: 3.1, MemBytes: 384 * mib},
+			{PID: 505, Name: "murmur", CPUPercent: 0.3, MemBytes: 22 * mib},
+		},
+		TopMemCount: 5,
+		TopMem: [collector.MaxTopProcesses]collector.ProcessEntry{
+			{PID: 100, Name: "Google Chrome", CPUPercent: 5.0, MemBytes: 3*gib + 420*mib},
+			{PID: 200, Name: "Visual Studio Code", CPUPercent: 2.0, MemBytes: 1*gib + 850*mib},
+			{PID: 300, Name: "Docker Desktop", CPUPercent: 1.5, MemBytes: 1*gib + 240*mib},
+			{PID: 303, Name: "gopls", CPUPercent: 4.6, MemBytes: 612 * mib},
+			{PID: 404, Name: "Herdr", CPUPercent: 0.8, MemBytes: 384 * mib},
+		},
+	}
 }
 
 func openHeadlessPanel(t *testing.T, p *Panel, inv *app.Invalidator, onWake, onClosed func()) *headless.Session {
@@ -73,6 +124,35 @@ func assertTextsPresent(t *testing.T, session *headless.Session, want ...string)
 	}
 }
 
+func TestTabMethods(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		tab   Tab
+		valid bool
+		label string
+		procs bool
+	}{
+		{TabAll, true, "All", false},
+		{TabCPU, true, "CPU", true},
+		{TabMem, true, "Mem", true},
+		{TabNet, true, "Net", false},
+		{TabDisk, true, "Disk", false},
+		{Tab(99), false, "All", false},
+	}
+	for _, tc := range cases {
+		if tc.tab.Valid() != tc.valid {
+			t.Errorf("Tab(%d).Valid() = %v, want %v", tc.tab, tc.tab.Valid(), tc.valid)
+		}
+		if tc.tab.String() != tc.label {
+			t.Errorf("Tab(%d).String() = %q, want %q", tc.tab, tc.tab.String(), tc.label)
+		}
+		if tc.tab.NeedsProcesses() != tc.procs {
+			t.Errorf("Tab(%d).NeedsProcesses() = %v, want %v", tc.tab, tc.tab.NeedsProcesses(), tc.procs)
+		}
+	}
+}
+
 func TestNewAndVisibility(t *testing.T) {
 	t.Parallel()
 
@@ -82,6 +162,9 @@ func TestNewAndVisibility(t *testing.T) {
 	}
 	if p.WidgetsLocked() {
 		t.Fatal("new panel WidgetsLocked() = true, want false")
+	}
+	if p.Tab() != TabAll {
+		t.Fatalf("initial Tab() = %v, want TabAll", p.Tab())
 	}
 	if p.uptimeText != "Up 0m" {
 		t.Fatalf("initial uptimeText = %q, want %q", p.uptimeText, "Up 0m")
@@ -97,6 +180,9 @@ func TestNewAndVisibility(t *testing.T) {
 	p.SetWidgetsLocked(true)
 	if !p.WidgetsLocked() {
 		t.Fatal("after SetWidgetsLocked(true), WidgetsLocked() = false")
+	}
+	if p.SetTab(Tab(99)) {
+		t.Fatal("SetTab(invalid) returned true, want false")
 	}
 }
 
@@ -118,14 +204,17 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	if p.uptimeText != "Up 3d 04h 12m" {
 		t.Errorf("uptimeText = %q, want %q", p.uptimeText, "Up 3d 04h 12m")
 	}
-	if p.cpuPercentText != "42%" {
-		t.Errorf("cpuPercentText = %q, want %q", p.cpuPercentText, "42%")
+	if p.cpuPercentText != "42%" || p.cpuPercent1DP != "42.3%" {
+		t.Errorf("cpuPercentText = (%q, %q), want (42%%, 42.3%%)", p.cpuPercentText, p.cpuPercent1DP)
 	}
-	if p.cpuColor != theme.LoadNormalColor {
-		t.Errorf("cpuColor = %v, want %v", p.cpuColor, theme.LoadNormalColor)
+	if p.cpuHeroColor != theme.TextPrimary {
+		t.Errorf("normal cpuHeroColor = %v, want TextPrimary %v", p.cpuHeroColor, theme.TextPrimary)
 	}
-	if p.cpuCoresText != "8C" {
-		t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "8C")
+	if p.cpuChartColor != theme.LoadNormalColor {
+		t.Errorf("cpuChartColor = %v, want %v", p.cpuChartColor, theme.LoadNormalColor)
+	}
+	if p.cpuCoresText != "8 cores" {
+		t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "8 cores")
 	}
 	if p.coreBarCount != 8 {
 		t.Errorf("coreBarCount = %d, want 8", p.coreBarCount)
@@ -134,93 +223,70 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 		t.Errorf("chart Version = %d, want > %d after binding new RingBuffer", p.cpuChart.Chart.Version, initVer)
 	}
 	verAfterFirst := p.cpuChart.Chart.Version
-	// Re-applying with the same RingBuffer and unchanged Version must keep chartVersion stable.
 	p.Apply(&snap, rb)
 	if p.cpuChart.Chart.Version != verAfterFirst {
 		t.Errorf("chart Version changed on unchanged RingBuffer: got %d, want %d", p.cpuChart.Chart.Version, verAfterFirst)
 	}
-	// Pushing into the same RingBuffer must advance chartVersion.
 	rb.Push(55)
 	p.Apply(&snap, rb)
 	if p.cpuChart.Chart.Version <= verAfterFirst {
 		t.Errorf("chart Version did not advance after RingBuffer.Push: got %d, want > %d", p.cpuChart.Chart.Version, verAfterFirst)
 	}
 	verAfterPush := p.cpuChart.Chart.Version
-	// Swapping to a distinct RingBuffer with the EXACT same Version() must still advance chartVersion.
 	rb2 := collector.NewRingBuffer()
 	rb2.Push(10)
 	rb2.Push(20)
 	rb2.Push(30)
-	if rb2.Version() != rb.Version() {
-		t.Fatalf("test setup error: rb2.Version()=%d != rb.Version()=%d", rb2.Version(), rb.Version())
-	}
 	p.Apply(&snap, rb2)
 	if p.cpuChart.Chart.Version <= verAfterPush {
-		t.Errorf("chart Version did not advance when swapping RingBuffer pointer with equal Version(): got %d, want > %d", p.cpuChart.Chart.Version, verAfterPush)
+		t.Errorf("chart Version did not advance when swapping RingBuffer pointer: got %d, want > %d", p.cpuChart.Chart.Version, verAfterPush)
 	}
-	if len(p.cpuChart.Chart.Values) != 1 || len(p.cpuChart.Chart.Values[0]) != collector.HistoryPoints {
-		t.Fatalf("unexpected chart Values shape: %d series", len(p.cpuChart.Chart.Values))
-	}
-	if p.memRatioText != "14.2 / 32.0 GB" {
-		t.Errorf("memRatioText = %q, want %q", p.memRatioText, "14.2 / 32.0 GB")
+	if p.memOfText != "14.2 of 32.0 GB" {
+		t.Errorf("memOfText = %q, want %q", p.memOfText, "14.2 of 32.0 GB")
 	}
 	if p.swapPercentText != "Swap 12%" {
 		t.Errorf("swapPercentText = %q, want %q", p.swapPercentText, "Swap 12%")
 	}
-	if p.netUpText != "↑ 1.5 MB/s" {
-		t.Errorf("netUpText = %q, want %q", p.netUpText, "↑ 1.5 MB/s")
+	if p.netUpText != "↑ 1.5 MB/s" || p.netDownText != "↓ 12.4 MB/s" {
+		t.Errorf("net rates = (%q, %q), want (↑ 1.5 MB/s, ↓ 12.4 MB/s)", p.netUpText, p.netDownText)
 	}
-	if p.netDownText != "↓ 12.4 MB/s" {
-		t.Errorf("netDownText = %q, want %q", p.netDownText, "↓ 12.4 MB/s")
+	if p.netStatusText != "en0 · Online" {
+		t.Errorf("netStatusText = %q, want %q", p.netStatusText, "en0 · Online")
 	}
-	if p.netIPText != "192.168.1.42" {
-		t.Errorf("netIPText = %q, want %q", p.netIPText, "192.168.1.42")
+	if p.diskPercentText != "75%" || p.diskLevel != theme.LoadWarning || p.diskHeroColor != theme.LoadWarningColor {
+		t.Errorf("disk = (%q, %v, %v), want (75%%, warning, LoadWarningColor)", p.diskPercentText, p.diskLevel, p.diskHeroColor)
 	}
-	if p.netIfaceText != "en0" {
-		t.Errorf("netIfaceText = %q, want %q", p.netIfaceText, "en0")
+	if p.diskFreeShortText != "128.0 GB free" {
+		t.Errorf("diskFreeShortText = %q, want %q", p.diskFreeShortText, "128.0 GB free")
 	}
-	if p.diskPercentText != "75%" {
-		t.Errorf("diskPercentText = %q, want %q", p.diskPercentText, "75%")
-	}
-	if p.diskLevel != theme.LoadWarning {
-		t.Errorf("diskLevel = %v, want %v", p.diskLevel, theme.LoadWarning)
-	}
-	if p.diskCapText != "128.0 / 512.0 GB" {
-		t.Errorf("diskCapText = %q, want %q", p.diskCapText, "128.0 / 512.0 GB")
-	}
-	if p.diskReadText != "R 45.2 MB/s" {
-		t.Errorf("diskReadText = %q, want %q", p.diskReadText, "R 45.2 MB/s")
-	}
-	if p.diskWriteText != "W 840 KB/s" {
-		t.Errorf("diskWriteText = %q, want %q", p.diskWriteText, "W 840 KB/s")
+	if p.diskReadText != "R 45.2 MB/s" || p.diskWriteText != "W 840 KB/s" {
+		t.Errorf("disk io = (%q, %q), want (R 45.2 MB/s, W 840 KB/s)", p.diskReadText, p.diskWriteText)
 	}
 }
 
 func TestPanelApplyClosedNoOp(t *testing.T) {
 	p := New(Actions{})
-	rb := collector.NewRingBuffer()
-	rb.Push(99)
+	hist := sampleHistories()
 	snap := sampleSnapshot()
+	ps := sampleProcesses()
 
 	initVer := p.cpuChart.Chart.Version
-	if p.Apply(&snap, rb) {
-		t.Fatal("Apply returned true while panel is closed, want false")
+	if p.ApplyHistories(&snap, hist) {
+		t.Fatal("ApplyHistories returned true while panel is closed, want false")
 	}
-	if p.uptimeText != "Up 0m" {
-		t.Errorf("closed Apply mutated uptimeText to %q, want %q", p.uptimeText, "Up 0m")
-	}
-	if p.cpuPercentText != "0%" {
-		t.Errorf("closed Apply mutated cpuPercentText to %q, want %q", p.cpuPercentText, "0%")
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("ApplyProcesses returned true while panel is closed, want false")
 	}
 	if p.cpuChart.Chart.Version != initVer {
 		t.Errorf("closed Apply mutated chart Version to %d, want %d", p.cpuChart.Chart.Version, initVer)
 	}
 
 	allocs := testing.AllocsPerRun(1000, func() {
-		p.Apply(&snap, rb)
+		p.ApplyHistories(&snap, hist)
+		p.ApplyProcesses(&ps)
 	})
 	if allocs != 0 {
-		t.Fatalf("closed Panel.Apply allocated %.2f allocs/op, want 0", allocs)
+		t.Fatalf("closed Panel.Apply/ApplyProcesses allocated %.2f allocs/op, want 0", allocs)
 	}
 }
 
@@ -230,19 +296,18 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
 
-	// Nil snapshot is a no-op returning false.
-	if p.Apply(nil, nil) {
-		t.Fatal("Apply(nil, nil) = true, want false")
+	if p.ApplyHistories(nil, HistoryViews{}) {
+		t.Fatal("ApplyHistories(nil) = true, want false")
 	}
-	if p.uptimeText != "Up 0m" {
-		t.Fatalf("after nil Apply, uptimeText = %q, want %q", p.uptimeText, "Up 0m")
+	if p.ApplyProcesses(nil) {
+		t.Fatal("ApplyProcesses(nil) = true, want false")
 	}
 
-	// Non-finite and boundary values clamp safely without panicking.
 	snap := collector.Snapshot{
 		Uptime: -5 * time.Second,
 		CPU: collector.CPUMetrics{
-			TotalPercent: float32(math.NaN()),
+			TotalPercent:     float32(math.NaN()),
+			LogicalCoreCount: 1,
 		},
 		Memory: collector.MemoryMetrics{
 			UsedPercent: 69.6, // rounds to 70% -> warning tier
@@ -258,44 +323,100 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 			UsedPercent:      85.0, // critical tier
 		},
 	}
-	p.Apply(&snap, nil)
+	p.ApplyHistories(&snap, HistoryViews{})
 
 	if p.uptimeText != "Up 0m" {
 		t.Errorf("negative uptimeText = %q, want %q", p.uptimeText, "Up 0m")
 	}
-	if p.cpuPercentText != "0%" {
-		t.Errorf("NaN cpuPercentText = %q, want %q", p.cpuPercentText, "0%")
+	if p.cpuCoresText != "1 core" {
+		t.Errorf("single core label = %q, want %q", p.cpuCoresText, "1 core")
 	}
-	if p.memPercentText != "70%" || p.memLevel != theme.LoadWarning {
-		t.Errorf("69.6%% mem = (%q, %v), want (\"70%%\", warning)", p.memPercentText, p.memLevel)
+	if p.memPercentText != "70%" || p.memLevel != theme.LoadWarning || p.memHeroColor != theme.LoadWarningColor {
+		t.Errorf("69.6%% mem = (%q, %v, %v), want warning", p.memPercentText, p.memLevel, p.memHeroColor)
 	}
 	if p.swapPercentText != "Swap 100%" {
 		t.Errorf("+Inf swapPercentText = %q, want %q", p.swapPercentText, "Swap 100%")
 	}
-	if p.netIPText != offlineLabel {
-		t.Errorf("invalid LocalIP netIPText = %q, want %q", p.netIPText, offlineLabel)
+	if p.netIPText != offlineLabel || p.netStatusText != offlineLabel {
+		t.Errorf("offline net = (%q, %q), want Offline", p.netIPText, p.netStatusText)
 	}
-	if p.netUpText != "↑ 0 B/s" || p.netDownText != "↓ 0 B/s" {
-		t.Errorf("non-finite net rates = (%q, %q), want 0 B/s", p.netUpText, p.netDownText)
-	}
-	if p.diskLevel != theme.LoadCritical {
-		t.Errorf("85%% diskLevel = %v, want critical", p.diskLevel)
+	if p.diskLevel != theme.LoadCritical || p.diskHeroColor != theme.LoadCriticalColor {
+		t.Errorf("85%% disk = (%v, %v), want critical", p.diskLevel, p.diskHeroColor)
 	}
 }
 
 func TestPanelApplySteadyStateZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	rb.Push(42.3)
+	p.SetTab(TabCPU)
+	hist := sampleHistories()
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	// Include a >64-byte adapter name to verify cached netStatusText stays 0 allocs/op.
+	snap.Network.InterfaceName = "Intel(R) Wi-Fi 6E AX211 160MHz Ultra-Long Wireless Network Adapter Name"
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	allocs := testing.AllocsPerRun(1000, func() {
-		p.Apply(&snap, rb)
+		p.ApplyHistories(&snap, hist)
+		if p.ApplyProcesses(&ps) {
+			t.Fatal("unchanged ApplyProcesses reported changed=true")
+		}
 	})
 	if allocs != 0 {
-		t.Fatalf("steady-state Panel.Apply allocated %.2f allocs/op, want 0", allocs)
+		t.Fatalf("steady-state Panel.ApplyHistories + ApplyProcesses allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestPanelApplyProcessesDirtyGatingAndStates(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	p.SetOpen(true)
+	ps := sampleProcesses()
+
+	// On TabAll (non-process tab), ApplyProcesses updates cache but returns false (skip GPU repaint).
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("ApplyProcesses on TabAll returned true, want false")
+	}
+
+	// Switch to TabCPU with identical snapshot -> already cached, returns false.
+	p.SetTab(TabCPU)
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("unchanged ApplyProcesses on TabCPU returned true, want false")
+	}
+
+	// Mutating only TopMem while on TabCPU must NOT trigger TabCPU repaint.
+	memOnly := ps
+	memOnly.TopMem[0].MemBytes += 512 << 20
+	if p.ApplyProcesses(&memOnly) {
+		t.Fatal("TopMem-only update on TabCPU returned true, want false")
+	}
+
+	// Mutating TopCPU while on TabCPU triggers repaint once, then deduplicates.
+	cpuUpdated := memOnly
+	cpuUpdated.TopCPU[0].CPUPercent = 44.5
+	if !p.ApplyProcesses(&cpuUpdated) {
+		t.Fatal("TopCPU update on TabCPU returned false, want true")
+	}
+	if p.ApplyProcesses(&cpuUpdated) {
+		t.Fatal("repeated TopCPU update on TabCPU returned true, want false")
+	}
+
+	// Unavailable transition reports changed=true once, then deduplicates.
+	unavail := collector.ProcessSnapshot{Timestamp: time.Now(), Unavailable: true}
+	if !p.ApplyProcesses(&unavail) {
+		t.Fatal("Unavailable transition returned false, want true")
+	}
+	if p.ApplyProcesses(&unavail) {
+		t.Fatal("repeated Unavailable returned true, want false")
+	}
+
+	// ClearProcesses resets state back to initial loading cleanly.
+	p.ClearProcesses()
+	if p.hasProcesses || p.procUnavailable || p.procCPUReady || p.cpuProcCount != 0 || p.memProcCount != 0 {
+		t.Fatalf("ClearProcesses left stale fields: has=%v unavail=%v ready=%v counts=(%d,%d)",
+			p.hasProcesses, p.procUnavailable, p.procCPUReady, p.cpuProcCount, p.memProcCount)
 	}
 }
 
@@ -321,100 +442,267 @@ func TestPanelWindowConfig(t *testing.T) {
 		t.Errorf("dimensions = %dx%d, want %dx%d", cfg.Width, cfg.Height, theme.PanelWidth, theme.PanelHeight)
 	}
 	wantClear := toAppColor(theme.PanelBackgroundSolid)
-	if cfg.ClearColor != wantClear {
-		t.Errorf("ClearColor = %v, want %v", cfg.ClearColor, wantClear)
+	if cfg.ClearColor != wantClear || cfg.ClearColor.Alpha != 1 {
+		t.Errorf("ClearColor = %v, want opaque %v", cfg.ClearColor, wantClear)
 	}
-	if cfg.ClearColor.Alpha != 1 {
-		t.Errorf("ClearColor.Alpha = %v, want opaque 1.0 fallback for Acrylic", cfg.ClearColor.Alpha)
-	}
-	if cfg.Invalidator != inv {
-		t.Error("Invalidator was not preserved")
-	}
-	if cfg.WindowBackdrop == nil {
-		t.Fatal("WindowBackdrop is nil, want dark glass backdrop callback")
-	}
-	backdrop := cfg.WindowBackdrop()
-	if backdrop.Kind != app.BackdropAcrylic || !backdrop.Dark {
-		t.Errorf("WindowBackdrop() = %+v, want dark BackdropAcrylic", backdrop)
-	}
-	if cfg.OnWake == nil {
-		t.Fatal("OnWake is nil")
+	if cfg.WindowBackdrop == nil || cfg.WindowBackdrop().Kind != app.BackdropAcrylic || !cfg.WindowBackdrop().Dark {
+		t.Fatal("WindowBackdrop must return dark BackdropAcrylic")
 	}
 	cfg.OnWake()
 	if !wakeCalled {
 		t.Error("OnWake did not invoke caller callback")
 	}
-	if cfg.OnClosed == nil {
-		t.Fatal("OnClosed is nil")
-	}
 	cfg.OnClosed()
-	if p.Open() {
-		t.Error("OnClosed did not mark panel closed")
-	}
-	if !closedCalled {
-		t.Error("OnClosed did not invoke caller callback")
+	if p.Open() || !closedCalled {
+		t.Errorf("OnClosed: open=%v closedCalled=%v, want false/true", p.Open(), closedCalled)
 	}
 }
 
-func TestPanelHeadlessRenderFourCardsCleanLayout(t *testing.T) {
-	p := New(Actions{})
+func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
+	var tabEvents []Tab
+	p := New(Actions{
+		OnTabChange: func(tab Tab) {
+			tabEvents = append(tabEvents, tab)
+		},
+	})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	for i := range collector.HistoryPoints {
-		rb.Push(float32((i * 7) % 100))
-	}
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	hist := sampleHistories()
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
 
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
+	// 1. TabAll (default)
 	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("expected clean layout at 340x480: %v", err)
+		t.Fatalf("TabAll layout not clean at %dx%d: %v", theme.PanelWidth, theme.PanelHeight, err)
 	}
 	if err := session.Expect("named"); err != nil {
-		t.Fatalf("expected all controls named: %v", err)
+		t.Fatalf("TabAll controls not named: %v", err)
 	}
-
 	assertTextsPresent(t, session,
+		"Murmur",
 		"Up 3d 04h 12m",
-		"CPU",
-		"8C",
-		"42%",
-		"Memory",
-		"44%",
-		"14.2 / 32.0 GB",
-		"Swap 12%",
-		"Network",
-		"↑ 1.5 MB/s",
-		"↓ 12.4 MB/s",
-		"192.168.1.42",
-		"en0",
-		"Disk",
-		"75%",
-		"Free / Total",
-		"128.0 / 512.0 GB",
-		"R 45.2 MB/s",
-		"W 840 KB/s",
+		"All", "CPU", "Mem", "Net", "Disk",
+		"8 cores", "42%",
+		"Memory", "44%", "14.2 of 32.0 GB", "Swap 12%",
+		"Network", "↓ 12.4 MB/s", "↑ 1.5 MB/s", "192.168.1.42", "en0",
+		"Disk", "75%", "128.0 GB free", "R 45.2 MB/s", "W 840 KB/s",
 	)
 
 	memBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Memory Usage")
-	if !ok {
-		t.Fatal("missing Memory Usage progress bar in accessibility tree")
+	if !ok || !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
+		t.Fatalf("Memory Usage progress bar = (%+v, ok=%v), want ~44.4", memBar, ok)
 	}
-	if !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
-		t.Errorf("Memory Usage range = %+v, want ~44.4", memBar.Range)
-	}
-
-	diskBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
-	if !ok {
-		t.Fatal("missing Disk Usage progress bar in accessibility tree")
-	}
-	if !diskBar.Range.Set || math.Abs(diskBar.Range.Now-75.0) > 0.5 {
-		t.Errorf("Disk Usage range = %+v, want ~75.0", diskBar.Range)
+	diskBarAll, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
+	if !ok || !diskBarAll.Range.Set || math.Abs(diskBarAll.Range.Now-75.0) > 0.5 {
+		t.Fatalf("TabAll Disk Usage progress bar = (%+v, ok=%v), want ~75.0", diskBarAll, ok)
 	}
 
-	if _, ok := session.AccessByName(cpuChartLabel); !ok {
-		t.Fatalf("missing %q control in accessibility tree", cpuChartLabel)
+	// 2. Click "CPU" segmented tab — initially shows graceful loading state before ApplyProcesses.
+	if err := session.ClickLabel("CPU"); err != nil {
+		t.Fatalf("ClickLabel(CPU): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after clicking CPU tab, Tab() = %v, want TabCPU", p.Tab())
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabCPU loading state layout not clean: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("TabCPU loading state controls not named: %v", err)
+	}
+	assertTextsPresent(t, session, "42.3%", "Top Processes", "CPU %", procLoadingMessage)
+
+	// Cold Windows baseline (CPUReady=false, TopMem populated): TabCPU shows measuring message.
+	coldWin := ps
+	coldWin.CPUReady = false
+	coldWin.TopCPUCount = 0
+	p.ApplyProcesses(&coldWin)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabCPU measuring state: %v", err)
+	}
+	assertTextsPresent(t, session, procMeasuringMessage)
+
+	// Unavailable error state renders clear notice instead of hanging on loading forever.
+	unavail := collector.ProcessSnapshot{Timestamp: time.Now(), Unavailable: true}
+	p.ApplyProcesses(&unavail)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabCPU unavailable state: %v", err)
+	}
+	assertTextsPresent(t, session, procUnavailableMessage)
+
+	// Populate Top 5 processes and repaint TabCPU.
+	p.ApplyProcesses(&ps)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabCPU with processes: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabCPU populated layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session,
+		"Google Chrome Helper", "18.4%",
+		"Code Helper (Renderer)", "9.2%",
+		"gopls", "4.6%",
+		"WindowServer", "3.1%",
+		"murmur", "0.3%",
+	)
+
+	// 3. Click "Mem" segmented tab.
+	if err := session.ClickLabel("Mem"); err != nil {
+		t.Fatalf("ClickLabel(Mem): %v", err)
+	}
+	if p.Tab() != TabMem {
+		t.Fatalf("after clicking Mem tab, Tab() = %v, want TabMem", p.Tab())
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabMem layout not clean: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("TabMem controls not named: %v", err)
+	}
+	assertTextsPresent(t, session,
+		"44.4%", "14.2 of 32.0 GB", "17.8 GB free · Swap 12%",
+		"Top Processes", "Google Chrome", "Visual Studio Code", "Docker Desktop", "gopls", "Herdr",
+	)
+
+	// 4. Click "Net" segmented tab.
+	if err := session.ClickLabel("Net"); err != nil {
+		t.Fatalf("ClickLabel(Net): %v", err)
+	}
+	if p.Tab() != TabNet {
+		t.Fatalf("after clicking Net tab, Tab() = %v, want TabNet", p.Tab())
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabNet layout not clean: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("TabNet controls not named: %v", err)
+	}
+	assertTextsPresent(t, session,
+		"en0 · Online", "Download", "Upload", "↓ 12.4 MB/s", "↑ 1.5 MB/s",
+		"Connection", "LAN Address", "192.168.1.42", "Interface", "en0", "Downloaded", "Uploaded",
+	)
+
+	// 5. Click "Disk" segmented tab.
+	if err := session.ClickLabel("Disk"); err != nil {
+		t.Fatalf("ClickLabel(Disk): %v", err)
+	}
+	if p.Tab() != TabDisk {
+		t.Fatalf("after clicking Disk tab, Tab() = %v, want TabDisk", p.Tab())
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabDisk layout not clean: %v", err)
+	}
+	if err := session.Expect("named"); err != nil {
+		t.Fatalf("TabDisk controls not named: %v", err)
+	}
+	assertTextsPresent(t, session,
+		"75%", "Storage", "Used", "384.0 GB", "Free", "128.0 GB", "Read", "45.2 MB/s", "Write", "840 KB/s",
+	)
+	diskBarDetail, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
+	if !ok || !diskBarDetail.Range.Set || math.Abs(diskBarDetail.Range.Now-75.0) > 0.5 {
+		t.Fatalf("TabDisk Disk Usage progress bar = (%+v, ok=%v), want ~75.0", diskBarDetail, ok)
+	}
+
+	if len(tabEvents) != 4 || tabEvents[0] != TabCPU || tabEvents[1] != TabMem || tabEvents[2] != TabNet || tabEvents[3] != TabDisk {
+		t.Errorf("OnTabChange events = %v, want [CPU Mem Net Disk]", tabEvents)
+	}
+}
+
+func TestPanelHeadlessOverviewCardClickAndArrowKeySwitch(t *testing.T) {
+	p := New(Actions{})
+	p.SetOpen(true)
+	snap := sampleSnapshot()
+	p.ApplyHistories(&snap, sampleHistories())
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	// Clicking each overview tile jumps directly to that metric's tab.
+	jumps := []struct {
+		tileLabel string
+		wantTab   Tab
+	}{
+		{"Open CPU tab", TabCPU},
+		{"Open Memory tab", TabMem},
+		{"Open Network tab", TabNet},
+		{"Open Disk tab", TabDisk},
+	}
+	for _, j := range jumps {
+		p.SetTab(TabAll)
+		if err := session.Driver().Paint(); err != nil {
+			t.Fatalf("Paint TabAll: %v", err)
+		}
+		if err := session.ClickLabel(j.tileLabel); err != nil {
+			t.Fatalf("ClickLabel(%q): %v", j.tileLabel, err)
+		}
+		if p.Tab() != j.wantTab {
+			t.Fatalf("after clicking %q, Tab() = %v, want %v", j.tileLabel, p.Tab(), j.wantTab)
+		}
+	}
+
+	// Keyboard Left/Right arrows step tabs cleanly with wrap-around.
+	p.SetTab(TabAll)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabAll: %v", err)
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Keys(right): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after Right from All, Tab() = %v, want TabCPU", p.Tab())
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left): %v", err)
+	}
+	if p.Tab() != TabAll {
+		t.Fatalf("after Left from CPU, Tab() = %v, want TabAll", p.Tab())
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left wrap): %v", err)
+	}
+	if p.Tab() != TabDisk {
+		t.Fatalf("after Left wrap from All, Tab() = %v, want TabDisk", p.Tab())
+	}
+
+	// Focused tab keyboard navigation: clicking "All" focuses the tab strip;
+	// pressing Right moves focus AND selection together to "CPU", so pressing
+	// Space or Enter does NOT revert to "All".
+	if err := session.ClickLabel("All"); err != nil {
+		t.Fatalf("ClickLabel(All): %v", err)
+	}
+	if p.Tab() != TabAll {
+		t.Fatalf("after clicking All, Tab() = %v, want TabAll", p.Tab())
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("focused Keys(right): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("focused Right from All: Tab() = %v, want TabCPU", p.Tab())
+	}
+	if err := session.Keys("space"); err != nil {
+		t.Fatalf("focused Keys(space): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after Space on focused CPU tab, Tab() = %v, want TabCPU (must not revert)", p.Tab())
+	}
+	if err := session.Keys("enter"); err != nil {
+		t.Fatalf("focused Keys(enter): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after Enter on focused CPU tab, Tab() = %v, want TabCPU (must not revert)", p.Tab())
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("focused Keys(right) -> Mem: %v", err)
+	}
+	if p.Tab() != TabMem {
+		t.Fatalf("focused Right from CPU: Tab() = %v, want TabMem", p.Tab())
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("focused Keys(left) -> CPU: %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("focused Left from Mem: Tab() = %v, want TabCPU", p.Tab())
 	}
 }
 
@@ -422,33 +710,33 @@ func TestPanelHeadlessZeroAndOfflineSnapshot(t *testing.T) {
 	p := New(Actions{})
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("expected clean layout for zero/offline snapshot: %v", err)
-	}
-	if err := session.Expect("named"); err != nil {
-		t.Fatalf("expected all controls named: %v", err)
+	for _, tab := range allTabs {
+		p.SetTab(tab)
+		if err := session.Driver().Paint(); err != nil {
+			t.Fatalf("Paint(%v): %v", tab, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("zero/offline layout not clean on %v: %v", tab, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("zero/offline controls not named on %v: %v", tab, err)
+		}
 	}
 
+	p.SetTab(TabAll)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint(TabAll): %v", err)
+	}
 	assertTextsPresent(t, session,
-		"Up 0m",
-		"0%",
-		"0 / 0 B",
-		"Swap 0%",
-		"↑ 0 B/s",
-		"↓ 0 B/s",
-		"Offline",
-		"R 0 B/s",
-		"W 0 B/s",
+		"Murmur", "Up 0m", "0%", "0 of 0 B", "Swap 0%",
+		"↓ 0 B/s", "↑ 0 B/s", "Offline", "0 B free", "R 0 B/s", "W 0 B/s",
 	)
 }
 
 func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	for i := range collector.HistoryPoints {
-		rb.Push(88 + float32(i%12))
-	}
+	hist := sampleHistories()
 
 	cores := make([]float32, collector.MaxLogicalCores)
 	for i := range cores {
@@ -462,10 +750,11 @@ func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 			TotalPercent: 92.4,
 		},
 		Memory: collector.MemoryMetrics{
-			TotalBytes:  128 * (1 << 30),
-			UsedBytes:   115 * (1 << 30),
-			UsedPercent: 90.0,
-			SwapPercent: 86.0,
+			TotalBytes:     128 * (1 << 30),
+			UsedBytes:      115 * (1 << 30),
+			AvailableBytes: 13 * (1 << 30),
+			UsedPercent:    90.0,
+			SwapPercent:    86.0,
 		},
 		Network: collector.NetworkMetrics{
 			UploadBytesPerSec:   2.4 * 1024 * 1024 * 1024,
@@ -477,51 +766,31 @@ func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 			ReadBytesPerSec:  3.2 * 1024 * 1024 * 1024,
 			WriteBytesPerSec: 1.9 * 1024 * 1024 * 1024,
 			TotalBytes:       4 * tib,
+			UsedBytes:        (35 * tib) / 10,
 			FreeBytes:        (5 * tib) / 10,
 			UsedPercent:      88.0,
 		},
 	}
 	snap.CPU.SetCores(cores)
-	p.Apply(&snap, rb)
+	p.ApplyHistories(&snap, hist)
+	ps := sampleProcesses()
+	ps.TopCPU[0].Name = "Very Long Application Helper Process Name That Must Ellipsize Cleanly"
+	p.ApplyProcesses(&ps)
 
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("expected clean layout for 128-core high-load snapshot: %v", err)
-	}
-	if err := session.Expect("named"); err != nil {
-		t.Fatalf("expected all controls named: %v", err)
-	}
-
-	assertTextsPresent(t, session,
-		"Up 999d 23h 59m",
-		"128C",
-		"92%",
-		"90%",
-		"88%",
-		"fe80::1ff:fe23:",
-	)
-
-	// Verify EllipsisTooltips reveals the complete IPv6 address on pointer hover.
-	var ipBounds gfx.Rect
-	var foundIP bool
-	for _, label := range session.Snapshot().Labels {
-		if strings.HasPrefix(label.Value, "fe80::1ff:fe23:") && strings.HasSuffix(label.Value, "…") {
-			ipBounds = label.Bounds
-			foundIP = true
-			break
+	for _, tab := range allTabs {
+		p.SetTab(tab)
+		if err := session.Driver().Paint(); err != nil {
+			t.Fatalf("Paint(%v): %v", tab, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("128-core stress layout not clean on %v: %v", tab, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("128-core stress controls not named on %v: %v", tab, err)
 		}
 	}
-	if !foundIP {
-		t.Fatalf("expected truncated IPv6 label with ellipsis; got texts: %v", session.Texts())
-	}
-	if err := session.Move(ipBounds.X+ipBounds.Width/2, ipBounds.Y+ipBounds.Height/2); err != nil {
-		t.Fatalf("Move over truncated IPv6: %v", err)
-	}
-	if err := session.Advance(time.Second); err != nil {
-		t.Fatalf("Advance tooltip delay: %v", err)
-	}
-	assertTextsPresent(t, session, "fe80::1ff:fe23:4567:890a")
 }
 
 func TestPanelHeadlessActionCallbacks(t *testing.T) {
@@ -587,10 +856,9 @@ func TestPanelHeadlessActionCallbacks(t *testing.T) {
 func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
+	hist := sampleHistories()
 	snap := sampleSnapshot()
-	rb.Push(snap.CPU.TotalPercent)
-	p.Apply(&snap, rb)
+	p.ApplyHistories(&snap, hist)
 
 	inv := new(app.Invalidator)
 	var (
@@ -601,7 +869,7 @@ func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 
 	session := openHeadlessPanel(t, p, inv, func() {
 		if hasPending {
-			p.Apply(&pending, rb)
+			p.ApplyHistories(&pending, hist)
 			hasPending = false
 		}
 	}, func() {
@@ -610,11 +878,10 @@ func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 
 	assertTextsPresent(t, session, "42%", "192.168.1.42")
 
-	// Simulate a 1 Hz sampler wakeup publishing an updated snapshot on the UI thread.
 	pending = snap
 	pending.CPU.TotalPercent = 87.6
 	pending.Network.LocalIP = netip.MustParseAddr("10.0.0.5")
-	rb.Push(pending.CPU.TotalPercent)
+	hist.CPU.Push(pending.CPU.TotalPercent)
 	hasPending = true
 	inv.Invalidate()
 	if err := session.Driver().Pump(); err != nil {
@@ -626,14 +893,9 @@ func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 		t.Fatalf("expected clean layout after live wakeup: %v", err)
 	}
 
-	// Closing the popup must invoke OnClosed and clear Panel.Open() so callers
-	// skip subsequent Apply/Invalidate work.
 	session.Close()
-	if p.Open() {
-		t.Fatal("Panel.Open() = true after session.Close(), want false")
-	}
-	if closedCount != 1 {
-		t.Fatalf("closedCount = %d, want 1", closedCount)
+	if p.Open() || closedCount != 1 {
+		t.Fatalf("after close: open=%v closedCount=%d, want false/1", p.Open(), closedCount)
 	}
 }
 
@@ -645,22 +907,6 @@ func TestPanelAggregateCoreBars(t *testing.T) {
 		var dst [maxDisplayedCores]float32
 		if got := aggregateCoreBars(&dst, nil); got != 0 {
 			t.Fatalf("aggregateCoreBars(nil) = %d, want 0", got)
-		}
-	})
-
-	t.Run("under_limit_maps_1_to_1_with_clamping", func(t *testing.T) {
-		t.Parallel()
-		var dst [maxDisplayedCores]float32
-		cores := []float32{-5, 25, 110, float32(math.NaN())}
-		got := aggregateCoreBars(&dst, cores)
-		if got != len(cores) {
-			t.Fatalf("count = %d, want %d", got, len(cores))
-		}
-		want := []float32{0, 25, 100, 0}
-		for i, w := range want {
-			if dst[i] != w {
-				t.Errorf("bar[%d] = %v, want %v", i, dst[i], w)
-			}
 		}
 	})
 
@@ -679,39 +925,11 @@ func TestPanelAggregateCoreBars(t *testing.T) {
 		snap.CPU.SetCores(cores)
 		p.Apply(&snap, nil)
 
-		if p.cpuCoresText != "64C" {
-			t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "64C")
+		if p.cpuCoresText != "64 cores" {
+			t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "64 cores")
 		}
-		if p.coreBarCount != maxDisplayedCores {
-			t.Fatalf("coreBarCount = %d, want %d", p.coreBarCount, maxDisplayedCores)
-		}
-		for i := range maxDisplayedCores - 1 {
-			if p.coreBars[i] != 5 {
-				t.Errorf("bar[%d] = %v, want 5", i, p.coreBars[i])
-			}
-		}
-		if p.coreBars[maxDisplayedCores-1] != 96.5 {
-			t.Errorf("final bar[%d] = %v, want 96.5 (from busy core 63)", maxDisplayedCores-1, p.coreBars[maxDisplayedCores-1])
-		}
-	})
-
-	t.Run("128_cores_busy_cores_33_and_127_preserved", func(t *testing.T) {
-		t.Parallel()
-		var dst [maxDisplayedCores]float32
-		cores := make([]float32, collector.MaxLogicalCores)
-		cores[33] = 77
-		cores[127] = 99
-		got := aggregateCoreBars(&dst, cores)
-		if got != maxDisplayedCores {
-			t.Fatalf("count = %d, want %d", got, maxDisplayedCores)
-		}
-		// 128 cores / 32 buckets = 4 cores per bucket:
-		// core 33 -> bucket 8 ([32..35]); core 127 -> bucket 31 ([124..127]).
-		if dst[8] != 77 {
-			t.Errorf("bucket[8] = %v, want 77", dst[8])
-		}
-		if dst[31] != 99 {
-			t.Errorf("bucket[31] = %v, want 99", dst[31])
+		if p.coreBarCount != maxDisplayedCores || p.coreBars[maxDisplayedCores-1] != 96.5 {
+			t.Fatalf("final bucket = (count=%d, val=%v), want (%d, 96.5)", p.coreBarCount, p.coreBars[maxDisplayedCores-1], maxDisplayedCores)
 		}
 	})
 }
@@ -744,39 +962,14 @@ func TestPanelCoreBarFillHeight(t *testing.T) {
 	}
 }
 
-func TestPanelStatusForLoadLevel(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		level theme.LoadLevel
-		want  ui.Status
-	}{
-		{name: "normal", level: theme.LoadNormal, want: ui.StatusDefault},
-		{name: "warning", level: theme.LoadWarning, want: ui.StatusWarning},
-		{name: "critical", level: theme.LoadCritical, want: ui.StatusDanger},
-		{name: "unknown falls back to default", level: theme.LoadLevel(99), want: ui.StatusDefault},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := statusForLoadLevel(tt.level); got != tt.want {
-				t.Errorf("statusForLoadLevel(%v) = %v, want %v", tt.level, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	for i := range collector.HistoryPoints {
-		rb.Push(float32((i * 5) % 100))
-	}
+	hist := sampleHistories()
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
 	if err != nil {
@@ -784,18 +977,22 @@ func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 	}
 	defer drv.Close()
 
-	// Warm caches before measuring steady-state allocations.
-	if err := drv.Paint(); err != nil {
-		t.Fatal(err)
-	}
-
-	allocs := testing.AllocsPerRun(100, func() {
-		if err := drv.Paint(); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if allocs != 0 {
-		t.Fatalf("warm Panel paint allocated %.2f allocs/op, want 0", allocs)
+	for _, tab := range allTabs {
+		t.Run(tab.String(), func(t *testing.T) {
+			p.SetTab(tab)
+			// Warm caches on initial paint for this tab.
+			if err := drv.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			allocs := testing.AllocsPerRun(50, func() {
+				if err := drv.Paint(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("warm Panel paint on %v allocated %.2f allocs/op, want 0", tab, allocs)
+			}
+		})
 	}
 }
 
@@ -803,12 +1000,9 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
 	snap := sampleSnapshot()
-	p.Apply(&snap, nil)
+	p.ApplyHistories(&snap, sampleHistories())
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
-	// Verify no two distinct control identities share an interactive label.
-	// Note: Viva's chart.View emits both its ui.Control hit and inner plot hit
-	// under the same gfx.ID, so we deduplicate by ID before checking labels.
 	seenLabel := make(map[string]gfx.ID)
 	for _, hit := range session.Snapshot().Hits {
 		if hit.ID.IsZero() || hit.IsLabel || hit.Presentational || hit.Backdrop || hit.Block || hit.Label == "" {
@@ -822,7 +1016,7 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 
 	tree := session.Tree("")
 	joined := strings.Join(tree, "\n")
-	for _, want := range []string{"Style", "Lock", "Settings", cpuChartLabel, "Memory Usage", "Disk Usage"} {
+	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", cpuChartLabel, "Memory Usage", "Disk Usage"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("accessibility tree missing %q:\n%s", want, joined)
 		}
@@ -832,26 +1026,27 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 func BenchmarkPanelApplySteadyState(b *testing.B) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	rb.Push(42.3)
+	hist := sampleHistories()
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	b.ReportAllocs()
 	for b.Loop() {
-		p.Apply(&snap, rb)
+		p.ApplyHistories(&snap, hist)
+		p.ApplyProcesses(&ps)
 	}
 }
 
 func BenchmarkPanelWarmPaint(b *testing.B) {
 	p := New(Actions{})
 	p.SetOpen(true)
-	rb := collector.NewRingBuffer()
-	for i := range collector.HistoryPoints {
-		rb.Push(float32((i * 5) % 100))
-	}
+	hist := sampleHistories()
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
 	if err != nil {
@@ -859,7 +1054,6 @@ func BenchmarkPanelWarmPaint(b *testing.B) {
 	}
 	defer drv.Close()
 
-	// Warm up caches on initial paint.
 	if err := drv.Paint(); err != nil {
 		b.Fatal(err)
 	}

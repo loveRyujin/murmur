@@ -20,21 +20,25 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 		panelWFlt float32 = theme.PanelWidth
 		panelHFlt float32 = theme.PanelHeight
 	)
-	if panelWInt != 340 || panelHInt != 480 {
-		t.Fatalf("panel size = %dx%d, want 340x480", panelWInt, panelHInt)
+	if panelWInt != 352 || panelHInt != 522 {
+		t.Fatalf("panel size = %dx%d, want 352x522", panelWInt, panelHInt)
 	}
-	if panelWFlt != 340 || panelHFlt != 480 {
-		t.Fatalf("panel float size = %vx%v, want 340x480", panelWFlt, panelHFlt)
+	if panelWFlt != 352 || panelHFlt != 522 {
+		t.Fatalf("panel float size = %vx%v, want 352x522", panelWFlt, panelHFlt)
 	}
-	if widgetW <= 0 || theme.WidgetHeight <= 0 {
-		t.Fatalf("widget size = %dx%d, want positive dimensions", widgetW, theme.WidgetHeight)
+	if widgetW != 232 || theme.WidgetHeight != 130 {
+		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
 	}
-	if theme.SettingsWidth <= 0 || theme.SettingsHeight <= 0 {
-		t.Fatalf("settings size = %dx%d, want positive dimensions", theme.SettingsWidth, theme.SettingsHeight)
+	if theme.SettingsWidth != 480 || theme.SettingsHeight != 548 {
+		t.Fatalf("settings size = %dx%d, want 480x548", theme.SettingsWidth, theme.SettingsHeight)
 	}
-	if theme.CardRadius <= 0 || theme.CardPadding <= 0 || theme.SectionGap <= 0 {
-		t.Fatalf("invalid geometry tokens: radius=%v padding=%v gap=%v",
-			theme.CardRadius, theme.CardPadding, theme.SectionGap)
+	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SettingsGroupRadius != 11 {
+		t.Fatalf("radii = (card=%v widget=%v settings=%v), want (13, 20, 11)",
+			theme.CardRadius, theme.WidgetRadius, theme.SettingsGroupRadius)
+	}
+	if theme.CardPadding <= 0 || theme.SectionGap <= 0 {
+		t.Fatalf("invalid geometry tokens: padding=%v gap=%v",
+			theme.CardPadding, theme.SectionGap)
 	}
 	if theme.ControlHeight <= 0 || theme.ControlPaddingX <= 0 {
 		t.Fatalf("invalid control tokens: height=%v padX=%v",
@@ -169,6 +173,8 @@ func TestColorForPercent_ZeroAllocs(t *testing.T) {
 			sink = theme.ColorForPercent(pct)
 			lvlSink = theme.LevelForDisplayed(pct, 0)
 			sink = theme.ColorForDisplayed(pct, 1)
+			sink = theme.HeroColorForDisplayed(pct, 0)
+			sink = theme.AccentColorForPercent(pct, theme.AccentMemory)
 		}
 	})
 	_, _ = sink, lvlSink
@@ -310,5 +316,23 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	}
 	if theme.LoadNormalColor == theme.LoadWarningColor || theme.LoadWarningColor == theme.LoadCriticalColor {
 		t.Fatal("load tier colors must be distinct")
+	}
+	if theme.HeroColorForDisplayed(38, 0) != theme.TextPrimary {
+		t.Fatalf("HeroColorForDisplayed(38) = %+v, want TextPrimary", theme.HeroColorForDisplayed(38, 0))
+	}
+	if theme.HeroColorForDisplayed(75, 0) != theme.LoadWarningColor {
+		t.Fatalf("HeroColorForDisplayed(75) = %+v, want LoadWarningColor", theme.HeroColorForDisplayed(75, 0))
+	}
+	if theme.HeroColorForDisplayed(90, 0) != theme.LoadCriticalColor {
+		t.Fatalf("HeroColorForDisplayed(90) = %+v, want LoadCriticalColor", theme.HeroColorForDisplayed(90, 0))
+	}
+	if theme.AccentColorForPercent(40, theme.AccentMemory) != theme.AccentMemory {
+		t.Fatalf("AccentColorForPercent(40, AccentMemory) != AccentMemory")
+	}
+	if theme.AccentColorForPercent(75, theme.AccentDisk) != theme.LoadWarningColor {
+		t.Fatalf("AccentColorForPercent(75, AccentDisk) != LoadWarningColor")
+	}
+	if theme.WidgetUnlockedBorder.Alpha <= 0 {
+		t.Fatalf("WidgetUnlockedBorder alpha = %v, want > 0", theme.WidgetUnlockedBorder.Alpha)
 	}
 }

@@ -37,6 +37,10 @@ func NewDiskCard() *DiskCard {
 		usedLevel:   theme.LoadNormal,
 	}
 	c.init()
+	// Tint this card's default Progress fill with Apple System Indigo (#5E5CE6)
+	// while keeping native gfx.RoleProgressBar accessibility and Warning/Danger
+	// escalation intact.
+	c.theme.Primary = theme.AccentDisk
 	return c
 }
 
@@ -147,33 +151,28 @@ func (c *DiskCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 // View declares the Disk widget card layout for the current Viva paint frame.
 func (c *DiskCard) View(ctx ui.C) {
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
-		// Header row: label + volume capacity percentage.
+		// Header row: sentence-case label + crisp white hero percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "DISK").
-				FontSize(theme.CaptionFontSize).
+			ui.Text(ctx, "Disk").
+				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextSecondary)
+				Color(theme.TextPrimary)
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(c.usedLevel.Color())
+				Color(heroColorForLevel(c.usedLevel))
 		})
 
-		// Middle section: Used/Total ratio + capacity bar.
+		// Middle section: Used/Total ratio + Apple System Indigo capacity bar.
 		ui.Column(ctx).FillWidth().Gap(theme.ItemGap).Children(func() {
-			ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-				ui.Text(ctx, "Used").
-					FontSize(theme.CaptionFontSize).
-					Color(theme.TextMuted)
-				ui.Text(ctx, c.ratioText).
-					FontSize(theme.BodyFontSize).
-					Mono().
-					Color(theme.TextPrimary).
-					Ellipsis()
-			})
+			ui.Text(ctx, c.ratioText).
+				FontSize(theme.BodyFontSize).
+				Mono().
+				Color(theme.TextSecondary).
+				Ellipsis()
 
-			progressBar(ctx, "Disk capacity", c.usedFraction, c.usedLevel)
+			diskCapacityBar(ctx, c.usedFraction, c.usedLevel)
 		})
 
 		// Footer row: live physical read / write throughput rates.
@@ -181,13 +180,28 @@ func (c *DiskCard) View(ctx ui.C) {
 			ui.Text(ctx, c.readText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.AccentDiskRead).
+				Color(theme.TextSecondary).
 				Ellipsis()
 			ui.Text(ctx, c.writeText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.AccentDiskWrite).
+				Color(theme.TextMuted).
 				Ellipsis()
 		})
 	})
+}
+
+func diskCapacityBar(ctx ui.C, fraction float32, level theme.LoadLevel) ui.Box {
+	bar := ui.Progress(ctx, fraction).
+		Label("Disk capacity").
+		FillWidth().
+		Height(theme.ProgressTrackHeight)
+	switch level {
+	case theme.LoadWarning:
+		return bar.Status(ui.StatusWarning)
+	case theme.LoadCritical:
+		return bar.Status(ui.StatusDanger)
+	default:
+		return bar.Status(ui.StatusDefault)
+	}
 }

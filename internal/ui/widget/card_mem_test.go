@@ -94,10 +94,13 @@ func TestMemoryCard_HeadlessLayoutAndLockToggle(t *testing.T) {
 	session := openCardHeadless(t, card.WindowConfig(config.WidgetPlacement{Enabled: true}), card.PageConfig())
 	assertLayoutCleanAndNamed(t, session)
 
-	for _, want := range []string{"MEM", "77%", "24.5 / 32.0 GB", "Swap", "88%"} {
+	for _, want := range []string{"Memory", "77%", "24.5 / 32.0 GB", "Swap", "88%"} {
 		if !session.HasText(want) {
 			t.Errorf("Memory card missing text %q; got %v", want, session.Texts())
 		}
+	}
+	if session.HasText("Used") {
+		t.Errorf("Memory card unexpectedly rendered redundant 'Used' label; got %v", session.Texts())
 	}
 
 	if got := session.PressAt(24, 16); got != app.PressMove {
