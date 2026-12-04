@@ -143,8 +143,8 @@ func (b *cardBase) syncSurface() {
 		b.theme.Card = theme.CardBackgroundSolid
 		return
 	}
-	// Transparent fill lets app.Config.ClearColor (theme.WidgetBackground) show
-	// cleanly over Windows 11 Acrylic/Mica without double-blending alpha.
+	// Transparent page fill keeps rounded card corners clean over DWM Acrylic/Mica
+	// while the card root paints translucent theme.WidgetBackground inside its radius.
 	b.pageBg = gfx.Color{}
 	b.theme.Background = gfx.Color{}
 	b.theme.Card = theme.CardBackground
@@ -154,7 +154,7 @@ func (b *cardBase) surfaceColor() gfx.Color {
 	if b.OpaqueFallback() {
 		return theme.PanelBackgroundSolid
 	}
-	return gfx.Color{}
+	return theme.WidgetBackground
 }
 
 func (b *cardBase) borderColor() gfx.Color {
@@ -188,15 +188,37 @@ func appColorFromGFX(c gfx.Color) app.Color {
 	}
 }
 
+func (b *cardBase) bindSurfaceCallbacks(cfg *app.Config, inv *app.Invalidator, isActive func() bool) {
+	cfg.OnTransparentChange = func(active bool) {
+		if isActive != nil && !isActive() {
+			return
+		}
+		if b.SetTransparent(active) && inv != nil {
+			inv.Invalidate()
+		}
+	}
+	cfg.OnBackdropChange = func(active bool) {
+		if isActive != nil && !isActive() {
+			return
+		}
+		if b.SetBackdropActive(active) && inv != nil {
+			inv.Invalidate()
+		}
+	}
+}
+
 func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlacement) app.Config {
 	cfg := app.Config{
-		Title:       title,
-		Width:       theme.WidgetWidth,
-		Height:      theme.WidgetHeight,
-		MinWidth:    theme.WidgetWidth,
-		MinHeight:   theme.WidgetHeight,
-		WindowMode:  app.WindowFrameless,
-		ClearColor:  appColorFromGFX(theme.WidgetBackground),
+		Title:      title,
+		Width:      theme.WidgetWidth,
+		Height:     theme.WidgetHeight,
+		MinWidth:   theme.WidgetWidth,
+		MinHeight:  theme.WidgetHeight,
+		WindowMode: app.WindowFrameless,
+		// Viva v0.6.10 WindowBackdrop contract: use an opaque ClearColor so OS
+		// fallback (high contrast, transparency disabled, battery saver) renders
+		// solid dark slate cleanly.
+		ClearColor:  appColorFromGFX(theme.PanelBackgroundSolid),
 		Transparent: true,
 		WindowBackdrop: func() app.BackdropStyle {
 			return app.BackdropStyle{
@@ -204,13 +226,8 @@ func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlaceme
 				Dark: true,
 			}
 		},
-		OnTransparentChange: func(active bool) {
-			b.SetTransparent(active)
-		},
-		OnBackdropChange: func(active bool) {
-			b.SetBackdropActive(active)
-		},
 	}
+	b.bindSurfaceCallbacks(&cfg, nil, nil)
 	if placement.HasPosition {
 		cfg.Origin = new(gfx.Point{
 			X: float32(placement.X),
@@ -218,6 +235,55 @@ func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlaceme
 		})
 	}
 	return cfg
+}
+
+// chartRingSync tracks up to two bound RingBuffer pointers and their latest
+// versions so Viva's AreaChart.Version stays synchronized with primary.Version()
+// in single-series mode and strictly advances whenever a buffer swaps (even onto
+// a colliding version) or a secondary buffer mutates.
+type chartRingSync struct {
+	primary    *collector.RingBuffer
+	primaryV   uint32
+	secondary  *collector.RingBuffer
+	secondaryV uint32
+	bias       uint32
+}
+
+func (s *chartRingSync) sync(primary, secondary *collector.RingBuffer, chartVer *uint32) bool {
+	var pV, sV uint32
+	if primary != nil {
+		pV = primary.Version()
+	}
+	if secondary != nil {
+		sV = secondary.Version()
+	}
+	if s.primary == primary && s.primaryV == pV && s.secondary == secondary && s.secondaryV == sV {
+		return false
+	}
+
+	prevVer := *chartVer
+	swapped := s.primary != primary || s.secondary != secondary
+	s.primary = primary
+	s.primaryV = pV
+	s.secondary = secondary
+	s.secondaryV = sV
+
+	var nextVer uint32
+	switch {
+	case primary != nil && secondary == nil:
+		nextVer = pV + s.bias
+		if swapped && nextVer == prevVer {
+			s.bias++
+			nextVer++
+		}
+	case primary == nil && secondary == nil:
+		s.bias++
+		nextVer = prevVer + 1
+	default:
+		nextVer = prevVer + 1
+	}
+	*chartVer = nextVer
+	return true
 }
 
 // CPUCard renders Murmur's frameless CPU desktop widget: aggregate utilization
@@ -234,13 +300,11 @@ type CPUCard struct {
 	coreBars     [maxCoreBars]float32
 	coreBarCount int
 
-	chart       chart.AreaChartView
-	series      [1]chart.Series
-	zeroValues  [collector.HistoryPoints]float32
-	zeroSeries  [1][]float32
-	boundBuf    *collector.RingBuffer
-	boundVer    uint32
-	versionBias uint32
+	chart      chart.AreaChartView
+	series     [1]chart.Series
+	zeroValues [collector.HistoryPoints]float32
+	zeroSeries [1][]float32
+	ringSync   chartRingSync
 
 	scratch theme.Scratch
 }
@@ -342,34 +406,10 @@ func (c *CPUCard) Apply(snap *collector.Snapshot, history HistoryViews) bool {
 func (c *CPUCard) syncChart(rb *collector.RingBuffer) bool {
 	if rb == nil {
 		c.chart.Chart.Values = c.zeroSeries[:]
-		if c.boundBuf == nil {
-			return false
-		}
-		c.boundBuf = nil
-		c.boundVer = 0
-		c.versionBias++
-		c.chart.Chart.Version++
-		return true
+	} else {
+		c.chart.Chart.Values = rb.Series()
 	}
-
-	c.chart.Chart.Values = rb.Series()
-	ver := rb.Version()
-	if c.boundBuf == rb && c.boundVer == ver {
-		return false
-	}
-
-	prevChartVer := c.chart.Chart.Version
-	bufSwapped := c.boundBuf != rb
-	c.boundBuf = rb
-	c.boundVer = ver
-
-	nextChartVer := ver + c.versionBias
-	if bufSwapped && nextChartVer == prevChartVer {
-		c.versionBias++
-		nextChartVer++
-	}
-	c.chart.Chart.Version = nextChartVer
-	return true
+	return c.ringSync.sync(rb, nil, &c.chart.Chart.Version)
 }
 
 func (c *CPUCard) applyCores(cpu *collector.CPUMetrics) bool {

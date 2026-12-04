@@ -88,13 +88,13 @@ func TestCPUCard_WindowConfigAndIdentity(t *testing.T) {
 		t.Error("Transparent = false, want true")
 	}
 	wantClear := app.Color{
-		Red:   float64(theme.WidgetBackground.Red),
-		Green: float64(theme.WidgetBackground.Green),
-		Blue:  float64(theme.WidgetBackground.Blue),
-		Alpha: float64(theme.WidgetBackground.Alpha),
+		Red:   float64(theme.PanelBackgroundSolid.Red),
+		Green: float64(theme.PanelBackgroundSolid.Green),
+		Blue:  float64(theme.PanelBackgroundSolid.Blue),
+		Alpha: float64(theme.PanelBackgroundSolid.Alpha),
 	}
 	if unpositioned.ClearColor != wantClear {
-		t.Errorf("ClearColor = %+v, want %+v", unpositioned.ClearColor, wantClear)
+		t.Errorf("ClearColor = %+v, want opaque fallback %+v", unpositioned.ClearColor, wantClear)
 	}
 	if unpositioned.WindowBackdrop == nil {
 		t.Fatal("WindowBackdrop is nil, want non-nil Acrylic/Mica provider")

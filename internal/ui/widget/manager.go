@@ -106,6 +106,7 @@ type widgetCard interface {
 	Apply(snap *collector.Snapshot, history HistoryViews) bool
 	PageConfig() ui.PageConfig
 	WindowConfig(placement config.WidgetPlacement) app.Config
+	bindSurfaceCallbacks(cfg *app.Config, inv *app.Invalidator, isActive func() bool)
 }
 
 type widgetSlot struct {
@@ -428,22 +429,9 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 
 	winCfg := slot.card.WindowConfig(placement)
 	winCfg.Invalidator = inv
-	winCfg.OnTransparentChange = func(active bool) {
-		if slot.openSeq != seq || !slot.open {
-			return
-		}
-		if slot.card.SetTransparent(active) {
-			inv.Invalidate()
-		}
-	}
-	winCfg.OnBackdropChange = func(active bool) {
-		if slot.openSeq != seq || !slot.open {
-			return
-		}
-		if slot.card.SetBackdropActive(active) {
-			inv.Invalidate()
-		}
-	}
+	slot.card.bindSurfaceCallbacks(&winCfg, inv, func() bool {
+		return slot.openSeq == seq && slot.open
+	})
 	winCfg.OnFrameChange = func(frame gfx.Rect) {
 		m.handleFrameChange(slot, seq, frame)
 	}

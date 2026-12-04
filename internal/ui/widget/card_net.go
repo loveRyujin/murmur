@@ -27,15 +27,11 @@ type NetworkCard struct {
 	ipText       string
 	online       bool
 
-	chart       chart.AreaChartView
-	series      [2]chart.Series
-	dualValues  [2][]float32
-	zeroValues  [collector.HistoryPoints]float32
-	boundDown   *collector.RingBuffer
-	boundDownV  uint32
-	boundUp     *collector.RingBuffer
-	boundUpV    uint32
-	versionBias uint32
+	chart      chart.AreaChartView
+	series     [2]chart.Series
+	dualValues [2][]float32
+	zeroValues [collector.HistoryPoints]float32
+	ringSync   chartRingSync
 
 	scratch   theme.Scratch
 	ipScratch [ipScratchSize]byte
@@ -169,17 +165,14 @@ func (c *NetworkCard) Apply(snap *collector.Snapshot, history HistoryViews) bool
 }
 
 func (c *NetworkCard) syncCharts(down, up *collector.RingBuffer) bool {
-	var downV, upV uint32
 	if down != nil {
 		c.dualValues[0] = down.Values()
-		downV = down.Version()
 	} else {
 		c.dualValues[0] = c.zeroValues[:]
 	}
 
 	if up != nil {
 		c.dualValues[1] = up.Values()
-		upV = up.Version()
 		c.chart.Chart.Series = c.series[:2]
 		c.chart.Chart.Values = c.dualValues[:2]
 	} else {
@@ -188,33 +181,7 @@ func (c *NetworkCard) syncCharts(down, up *collector.RingBuffer) bool {
 		c.chart.Chart.Values = c.dualValues[:1]
 	}
 
-	if c.boundDown == down && c.boundDownV == downV && c.boundUp == up && c.boundUpV == upV {
-		return false
-	}
-
-	prevChartVer := c.chart.Chart.Version
-	bufSwapped := c.boundDown != down || c.boundUp != up
-	c.boundDown = down
-	c.boundDownV = downV
-	c.boundUp = up
-	c.boundUpV = upV
-
-	var nextVer uint32
-	switch {
-	case down != nil && up == nil:
-		nextVer = downV + c.versionBias
-		if bufSwapped && nextVer == prevChartVer {
-			c.versionBias++
-			nextVer++
-		}
-	case down == nil && up == nil:
-		c.versionBias++
-		nextVer = prevChartVer + 1
-	default:
-		nextVer = prevChartVer + 1
-	}
-	c.chart.Chart.Version = nextVer
-	return true
+	return c.ringSync.sync(down, up, &c.chart.Chart.Version)
 }
 
 // PageConfig returns the Viva [ui.PageConfig] bound to this card's view and
