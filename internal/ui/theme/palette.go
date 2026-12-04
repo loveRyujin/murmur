@@ -4,8 +4,9 @@
 // UI.
 //
 // Package theme imports only pure-Go [github.com/vivaui/viva/gfx] types (which
-// [github.com/vivaui/viva/ui] re-exports via type aliases) so all theme helpers
-// remain testable and buildable with CGO_ENABLED=0 on every host platform.
+// [github.com/vivaui/viva/ui] re-exports via type aliases) and
+// [murmur/internal/collector] clamping contracts, so all theme helpers remain
+// testable and buildable with CGO_ENABLED=0 on every host platform.
 package theme
 
 import (
@@ -249,6 +250,10 @@ func ColorForDisplayed(pct float32, decimals int) gfx.Color {
 // DarkTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent dark
 // glass panel and floating widgets, binding Murmur's surface colors, three-tier
 // semantic status colors, chart series palette, and compact desktop metrics.
+//
+// Construct DarkTheme once per window or model initialization (storing it on
+// the model for ui.PageConfig{Theme: &m.theme}) rather than calling it per
+// paint frame.
 func DarkTheme() gfx.Theme {
 	t := gfx.DarkTheme()
 	t.Background = PanelBackground
@@ -299,6 +304,9 @@ func DarkTheme() gfx.Theme {
 // background and card surfaces for standard non-translucent windows (such as
 // Preferences/Settings or fallback rendering when window transparency is
 // unsupported).
+//
+// Construct OpaqueDarkTheme once per window or model initialization rather than
+// calling it on every paint frame.
 func OpaqueDarkTheme() gfx.Theme {
 	t := DarkTheme()
 	t.Background = PanelBackgroundSolid

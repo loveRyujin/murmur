@@ -46,7 +46,12 @@ func TestScratchAndStringIfChanged(t *testing.T) {
 
 	changed := theme.StringIfChanged(prev, s.Uptime(3*24*time.Hour+4*time.Hour+13*time.Minute))
 	if changed != "3d 04h 13m" {
-		t.Fatalf("StringIfChanged = %q, want %q", changed, "3d 04h 13m")
+		t.Fatalf("StringIfChanged same-len diff = %q, want %q", changed, "3d 04h 13m")
+	}
+
+	diffLen := theme.StringIfChanged(prev, s.Uptime(45*time.Minute))
+	if diffLen != "45m" {
+		t.Fatalf("StringIfChanged diff-len = %q, want %q", diffLen, "45m")
 	}
 
 	// Verify all Append* functions preserve existing prefix bytes and accept nil dst.
@@ -165,6 +170,7 @@ func TestAppendAndFormatByteRatio(t *testing.T) {
 		{name: "kilobytes ratio", used: 128 * kib, total: 512 * kib, want: "128 / 512 KB"},
 		{name: "architecture spec memory ratio", used: uint64(math.Round(14.2 * float64(gib))), total: 32 * gib, want: "14.2 / 32.0 GB"},
 		{name: "small used in total gb unit", used: 512 * mib, total: 16 * gib, want: "0.5 / 16.0 GB"},
+		{name: "tiny nonzero used rounds to 0.0 in gb unit", used: 40 * mib, total: 16 * gib, want: "0.0 / 16.0 GB"},
 		{name: "boundary promotion shared unit", used: 512 * kib, total: mib - 1, want: "0.5 / 1.0 MB"},
 		{name: "used exceeding total uses max scale", used: 2 * tib, total: 512 * gib, want: "2.0 / 0.5 TB"},
 		{name: "max uint64 ratio", used: 8 * eib, total: math.MaxUint64, want: "8.0 / 16.0 EB"},
@@ -209,6 +215,8 @@ func TestAppendAndFormatRate(t *testing.T) {
 		{name: "kb rollover to mb", rate: 1023.8 * float64(kib), want: "1.0 MB/s"},
 		{name: "megabytes per sec", rate: 12.4 * float64(mib), want: "12.4 MB/s"},
 		{name: "gigabytes per sec", rate: 1.1 * float64(gib), want: "1.1 GB/s"},
+		{name: "terabytes per sec", rate: 2.5 * float64(tib), want: "2.5 TB/s"},
+		{name: "petabytes per sec", rate: 1.2 * float64(pib), want: "1.2 PB/s"},
 		{name: "max float64 capped safely", rate: math.MaxFloat64, want: "9999.0 EB/s"},
 	}
 
@@ -335,12 +343,13 @@ func TestFormatters_ZeroAllocs(t *testing.T) {
 	t.Run("scratch and unchanged string deduplication zero allocs", func(t *testing.T) {
 		var sink string
 		allocs := testing.AllocsPerRun(1000, func() {
-			sink = theme.StringIfChanged(steadyUptime, s.Uptime(3*24*time.Hour+4*time.Hour+12*time.Minute+15*time.Second))
-			sink = theme.StringIfChanged(steadyMem, s.ByteRatio(used, 32*gib))
+			var local theme.Scratch
+			sink = theme.StringIfChanged(steadyUptime, local.Uptime(3*24*time.Hour+4*time.Hour+12*time.Minute+15*time.Second))
+			sink = theme.StringIfChanged(steadyMem, local.ByteRatio(used, 32*gib))
 		})
 		_ = sink
 		if allocs != 0 {
-			t.Fatalf("Scratch + StringIfChanged unchanged allocs = %v, want 0", allocs)
+			t.Fatalf("stack-local Scratch + StringIfChanged unchanged allocs = %v, want 0", allocs)
 		}
 	})
 }

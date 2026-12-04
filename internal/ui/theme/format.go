@@ -41,51 +41,61 @@ var (
 
 // Scratch is a stack-friendly fixed-size byte buffer for zero-allocation metric
 // formatting on 1 Hz UI wakeup paths.
+//
+// Every Scratch method returns a []byte slice backed by s itself; the returned
+// slice aliases s and remains valid only until the next call on s. Pass the
+// slice to [StringIfChanged] or convert via string(...) before reusing s.
 type Scratch [ScratchSize]byte
 
-// Percent formats pct into s[:0] via [AppendPercent] and returns the populated
-// slice backed by s.
+// Percent formats pct into s[:0] via [AppendPercent] and returns a slice
+// aliasing s (valid until the next call on s).
 func (s *Scratch) Percent(pct float32, decimals int) []byte {
 	return AppendPercent(s[:0], pct, decimals)
 }
 
-// Bytes formats bytes into s[:0] via [AppendBytes] and returns the populated
-// slice backed by s.
+// Bytes formats bytes into s[:0] via [AppendBytes] and returns a slice aliasing
+// s (valid until the next call on s).
 func (s *Scratch) Bytes(bytes uint64) []byte {
 	return AppendBytes(s[:0], bytes)
 }
 
 // ByteRatio formats used and total into s[:0] via [AppendByteRatio] and returns
-// the populated slice backed by s.
+// a slice aliasing s (valid until the next call on s).
 func (s *Scratch) ByteRatio(used, total uint64) []byte {
 	return AppendByteRatio(s[:0], used, total)
 }
 
-// Rate formats bytesPerSec into s[:0] via [AppendRate] and returns the
-// populated slice backed by s.
+// Rate formats bytesPerSec into s[:0] via [AppendRate] and returns a slice
+// aliasing s (valid until the next call on s).
 func (s *Scratch) Rate(bytesPerSec float64) []byte {
 	return AppendRate(s[:0], bytesPerSec)
 }
 
-// Uptime formats d into s[:0] via [AppendUptime] and returns the populated
-// slice backed by s.
+// Uptime formats d into s[:0] via [AppendUptime] and returns a slice aliasing s
+// (valid until the next call on s).
 func (s *Scratch) Uptime(d time.Duration) []byte {
 	return AppendUptime(s[:0], d)
 }
 
-// StringIfChanged returns prev without allocating when next contains the exact
-// same bytes as prev, and allocates a fresh immutable string copy only when the
-// formatted text changed.
+// StringIfChanged returns prev without allocating when len(prev) == len(next)
+// and every byte matches, and allocates a fresh immutable string copy only when
+// the formatted text changed.
 //
-// Viva immediate-mode text and memo nodes compare string values across frames;
-// returning immutable Go strings (rather than unsafe.String views over mutable
-// buffers) preserves Viva's cache invalidation guarantees while keeping steady
-// ticks allocation-free.
+// Explicit length and byte comparison guarantees zero heap allocations on
+// unchanged ticks regardless of compiler string-comparison peephole
+// optimizations, while returning immutable Go strings (never unsafe.String
+// views over mutable buffers) preserves Viva's immediate-mode text and memo
+// cache invalidation semantics.
 func StringIfChanged(prev string, next []byte) string {
-	if string(next) == prev {
-		return prev
+	if len(prev) != len(next) {
+		return string(next)
 	}
-	return string(next)
+	for i, b := range next {
+		if prev[i] != b {
+			return string(next)
+		}
+	}
+	return prev
 }
 
 // AppendPercent appends pct rounded half-away from zero at decimals fractional
