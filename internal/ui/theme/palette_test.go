@@ -1,0 +1,208 @@
+package theme_test
+
+import (
+	"math"
+	"testing"
+
+	"github.com/vivaui/viva/gfx"
+
+	"murmur/internal/ui/theme"
+)
+
+func TestLayoutAndTypographyTokens(t *testing.T) {
+	t.Parallel()
+
+	// Verify untyped window dimensions bind cleanly to both int and float32.
+	panelWInt := theme.PanelWidth
+	panelHInt := theme.PanelHeight
+	widgetW := theme.WidgetWidth
+	var (
+		panelWFlt float32 = theme.PanelWidth
+		panelHFlt float32 = theme.PanelHeight
+	)
+	if panelWInt != 340 || panelHInt != 480 {
+		t.Fatalf("panel size = %dx%d, want 340x480", panelWInt, panelHInt)
+	}
+	if panelWFlt != 340 || panelHFlt != 480 {
+		t.Fatalf("panel float size = %vx%v, want 340x480", panelWFlt, panelHFlt)
+	}
+	if widgetW <= 0 || theme.WidgetHeight <= 0 {
+		t.Fatalf("widget size = %dx%d, want positive dimensions", widgetW, theme.WidgetHeight)
+	}
+	if theme.SettingsWidth <= 0 || theme.SettingsHeight <= 0 {
+		t.Fatalf("settings size = %dx%d, want positive dimensions", theme.SettingsWidth, theme.SettingsHeight)
+	}
+	if theme.CardRadius <= 0 || theme.CardPadding <= 0 || theme.SectionGap <= 0 {
+		t.Fatalf("invalid geometry tokens: radius=%v padding=%v gap=%v",
+			theme.CardRadius, theme.CardPadding, theme.SectionGap)
+	}
+	if !(theme.CaptionFontSize < theme.BodyFontSize &&
+		theme.BodyFontSize <= theme.TitleFontSize &&
+		theme.TitleFontSize < theme.MetricFontSize) {
+		t.Fatalf("unexpected typography hierarchy: caption=%v body=%v title=%v metric=%v",
+			theme.CaptionFontSize, theme.BodyFontSize, theme.TitleFontSize, theme.MetricFontSize)
+	}
+}
+
+func TestLoadLevel_ValidStringAndColor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		level     theme.LoadLevel
+		wantValid bool
+		wantStr   string
+		wantColor gfx.Color
+	}{
+		{
+			name:      "zero value is normal",
+			level:     theme.LoadNormal,
+			wantValid: true,
+			wantStr:   "normal",
+			wantColor: theme.LoadNormalColor,
+		},
+		{
+			name:      "warning tier",
+			level:     theme.LoadWarning,
+			wantValid: true,
+			wantStr:   "warning",
+			wantColor: theme.LoadWarningColor,
+		},
+		{
+			name:      "critical tier",
+			level:     theme.LoadCritical,
+			wantValid: true,
+			wantStr:   "critical",
+			wantColor: theme.LoadCriticalColor,
+		},
+		{
+			name:      "out of range falls back safely",
+			level:     theme.LoadLevel(99),
+			wantValid: false,
+			wantStr:   "unknown",
+			wantColor: theme.LoadNormalColor,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.level.Valid(); got != tc.wantValid {
+				t.Fatalf("LoadLevel(%d).Valid() = %v, want %v", tc.level, got, tc.wantValid)
+			}
+			if got := tc.level.String(); got != tc.wantStr {
+				t.Fatalf("LoadLevel(%d).String() = %q, want %q", tc.level, got, tc.wantStr)
+			}
+			if got := tc.level.Color(); got != tc.wantColor {
+				t.Fatalf("LoadLevel(%d).Color() = %+v, want %+v", tc.level, got, tc.wantColor)
+			}
+		})
+	}
+}
+
+func TestLevelAndColorForPercent(t *testing.T) {
+	t.Parallel()
+
+	negZero := float32(math.Copysign(0, -1))
+	justBelowWarning := math.Nextafter32(theme.LoadWarningThreshold, 0)
+	justBelowCritical := math.Nextafter32(theme.LoadCriticalThreshold, 0)
+
+	tests := []struct {
+		name      string
+		pct       float32
+		wantLevel theme.LoadLevel
+		wantColor gfx.Color
+	}{
+		{name: "nan sanitized to normal", pct: float32(math.NaN()), wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "negative infinity sanitized to normal", pct: float32(math.Inf(-1)), wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "negative value sanitized to normal", pct: -15.5, wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "negative zero sanitized to normal", pct: negZero, wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "zero percent normal", pct: 0, wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "midrange normal", pct: 42.5, wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "just below warning threshold", pct: justBelowWarning, wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "exact warning threshold 70", pct: 70, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "mid warning range", pct: 78.2, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "just below critical threshold", pct: justBelowCritical, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "exact critical threshold 85", pct: 85, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "high critical 99.9", pct: 99.9, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "hundred percent critical", pct: 100, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "above hundred clamped to critical", pct: 145.0, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "positive infinity clamped to critical", pct: float32(math.Inf(1)), wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := theme.LevelForPercent(tc.pct); got != tc.wantLevel {
+				t.Fatalf("LevelForPercent(%v) = %v, want %v", tc.pct, got, tc.wantLevel)
+			}
+			if got := theme.ColorForPercent(tc.pct); got != tc.wantColor {
+				t.Fatalf("ColorForPercent(%v) = %+v, want %+v", tc.pct, got, tc.wantColor)
+			}
+		})
+	}
+}
+
+func TestColorForPercent_ZeroAllocs(t *testing.T) {
+	inputs := [...]float32{
+		float32(math.NaN()),
+		float32(math.Inf(-1)),
+		-10,
+		0,
+		42.5,
+		70,
+		84.9,
+		85,
+		100,
+		150,
+		float32(math.Inf(1)),
+	}
+	var sink gfx.Color
+	var lvlSink theme.LoadLevel
+	allocs := testing.AllocsPerRun(1000, func() {
+		for _, pct := range inputs {
+			lvlSink = theme.LevelForPercent(pct)
+			sink = theme.ColorForPercent(pct)
+		}
+	})
+	_, _ = sink, lvlSink
+	if allocs != 0 {
+		t.Fatalf("LevelForPercent/ColorForPercent allocs = %v, want 0", allocs)
+	}
+}
+
+func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
+	t.Parallel()
+
+	glass := theme.DarkTheme()
+	if glass.Background.Alpha <= 0 || glass.Background.Alpha >= 1 {
+		t.Fatalf("DarkTheme().Background.Alpha = %v, want translucent (0, 1)", glass.Background.Alpha)
+	}
+	if glass.Card.Alpha <= 0 || glass.Card.Alpha >= 1 {
+		t.Fatalf("DarkTheme().Card.Alpha = %v, want translucent (0, 1)", glass.Card.Alpha)
+	}
+	if got := glass.WarningColor(); got != theme.LoadWarningColor {
+		t.Fatalf("DarkTheme().WarningColor() = %+v, want %+v", got, theme.LoadWarningColor)
+	}
+	if glass.Danger != theme.LoadCriticalColor {
+		t.Fatalf("DarkTheme().Danger = %+v, want %+v", glass.Danger, theme.LoadCriticalColor)
+	}
+	if glass.Metrics.RadiusSurface != theme.CardRadius || glass.Metrics.PadSurface != theme.CardPadding {
+		t.Fatalf("DarkTheme().Metrics surface tokens = (%v, %v), want (%v, %v)",
+			glass.Metrics.RadiusSurface, glass.Metrics.PadSurface, theme.CardRadius, theme.CardPadding)
+	}
+
+	opaque := theme.OpaqueDarkTheme()
+	if opaque.Background.Alpha != 1 {
+		t.Fatalf("OpaqueDarkTheme().Background.Alpha = %v, want 1", opaque.Background.Alpha)
+	}
+	if opaque.Card.Alpha != 1 {
+		t.Fatalf("OpaqueDarkTheme().Card.Alpha = %v, want 1", opaque.Card.Alpha)
+	}
+	if theme.AccentUpload == theme.AccentDownload {
+		t.Fatal("AccentUpload and AccentDownload must be distinct colors")
+	}
+	if theme.LoadNormalColor == theme.LoadWarningColor || theme.LoadWarningColor == theme.LoadCriticalColor {
+		t.Fatal("load tier colors must be distinct")
+	}
+}
