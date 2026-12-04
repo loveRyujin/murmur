@@ -63,12 +63,13 @@ func (w *fakeWindow) triggerMove(x, y float32) {
 }
 
 type fakeOpener struct {
-	opened      map[string]*fakeWindow
-	openOrder   []string
-	failTitle   string
-	failErr     error
-	returnNil   bool
-	syncCloseOn bool
+	opened          map[string]*fakeWindow
+	openOrder       []string
+	failTitle       string
+	failErr         error
+	returnNil       bool
+	syncCloseOn     bool
+	closeDuringOpen bool
 }
 
 func newFakeOpener() *fakeOpener {
@@ -101,6 +102,9 @@ func (o *fakeOpener) OpenWindow(cfg app.Config, page ui.PageConfig) (widget.Wind
 	}
 	o.opened[cfg.Title] = w
 	o.openOrder = append(o.openOrder, cfg.Title)
+	if o.closeDuringOpen && cfg.OnClosed != nil {
+		cfg.OnClosed()
+	}
 	return w, nil
 }
 
@@ -812,5 +816,463 @@ func TestManager_HeadlessIntegrationAllFourWidgets(t *testing.T) {
 			t.Errorf("%s locked PressAt(20, 14) = PressMove, want disabled", title)
 		}
 		assertLayoutCleanAndNamed(t, h.session)
+	}
+}
+
+func TestWidgetCountMatchesModel(t *testing.T) {
+	t.Parallel()
+
+	ids := model.AllWidgetIDs()
+	if len(ids) != 4 {
+		t.Fatalf("len(model.AllWidgetIDs()) = %d, want 4", len(ids))
+	}
+
+	titles := make(map[string]struct{}, len(ids))
+	cfg := config.Default()
+	for _, id := range ids {
+		title, ok := widget.WindowTitle(id)
+		if !ok || title == "" {
+			t.Fatalf("WindowTitle(%q) = (%q, %v), want valid non-empty title", id, title, ok)
+		}
+		if _, dup := titles[title]; dup {
+			t.Fatalf("duplicate widget window title %q", title)
+		}
+		titles[title] = struct{}{}
+		cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
+	}
+
+	mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
+	defer mgr.CloseAll()
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(all) failed: %v", err)
+	}
+	if mgr.OpenCount() != len(ids) {
+		t.Errorf("OpenCount() = %d, want len(model.AllWidgetIDs()) = %d", mgr.OpenCount(), len(ids))
+	}
+}
+
+func TestManager_PerStepPlatformHintRecovery(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	plat := newFakePlatform()
+	plat.hintsErr = errors.New("transient hints error")
+	plat.clickThroughErr = errors.New("transient click-through error")
+	plat.bottomErr = errors.New("transient bottom error")
+
+	mgr := widget.NewManager(widget.Options{
+		Opener:   opener,
+		Platform: plat,
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	cpuWin := opener.opened[widget.TitleCPU]
+
+	// Wake 1: FindWidgetWindow succeeds, but all 3 required hints fail.
+	cpuWin.triggerWake()
+	h, ok := mgr.PlatformHandle(model.WidgetCPU)
+	if !ok || !h.Valid() {
+		t.Fatalf("PlatformHandle should be cached after FindWidgetWindow succeeded")
+	}
+
+	// Clear transient errors: wake 2 must retry ONLY the failed hints without
+	// calling FindWidgetWindow or AttachShellOwner again.
+	plat.hintsErr = nil
+	plat.clickThroughErr = nil
+	plat.bottomErr = nil
+	plat.calls = nil
+
+	cpuWin.triggerWake()
+	wantRetry := []platformCall{
+		{op: "hints", handle: h},
+		{op: "click_through", handle: h, enabled: false},
+		{op: "bottom", handle: h},
+	}
+	if !slices.Equal(plat.calls, wantRetry) {
+		t.Errorf("wake 2 retry calls = %+v, want %+v", plat.calls, wantRetry)
+	}
+
+	// Wake 3: fully synced, zero platform calls.
+	plat.calls = nil
+	cpuWin.triggerWake()
+	if len(plat.calls) != 0 {
+		t.Errorf("wake 3 made %d calls after recovery, want 0", len(plat.calls))
+	}
+}
+
+func TestManager_SetLockedRetriesFailedClickThrough(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	plat := newFakePlatform()
+	mgr := widget.NewManager(widget.Options{
+		Opener:   opener,
+		Platform: plat,
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+	opener.opened[widget.TitleCPU].triggerWake()
+	h, _ := mgr.PlatformHandle(model.WidgetCPU)
+
+	// Fail SetClickThrough during SetLocked(true).
+	plat.clickThroughErr = errors.New("click-through denied")
+	plat.calls = nil
+	if err := mgr.SetLocked(true); err == nil {
+		t.Fatal("SetLocked(true) = nil, want error when SetClickThrough fails")
+	}
+
+	// Even though mgr.Locked() is already true, re-calling SetLocked(true)
+	// (or SyncConfig with WidgetsLocked=true) must retry the failed widget.
+	plat.clickThroughErr = nil
+	plat.calls = nil
+	cfg.WidgetsLocked = true
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig retry failed: %v", err)
+	}
+	wantRetry := []platformCall{
+		{op: "click_through", handle: h, enabled: true},
+	}
+	if !slices.Equal(plat.calls, wantRetry) {
+		t.Errorf("SyncConfig click-through recovery calls = %+v, want %+v", plat.calls, wantRetry)
+	}
+
+	// Once synced, another SetLocked(true) is a no-op.
+	plat.calls = nil
+	if err := mgr.SetLocked(true); err != nil {
+		t.Fatalf("SetLocked(true) after recovery failed: %v", err)
+	}
+	if len(plat.calls) != 0 {
+		t.Errorf("redundant SetLocked(true) after sync made %d calls, want 0", len(plat.calls))
+	}
+}
+
+func TestManager_ReattachShellOwnersHealsUnboundWidgets(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	plat := newFakePlatform()
+	plat.findErrs[widget.TitleCPU] = []error{
+		platform.ErrWindowNotFound,
+		platform.ErrWindowNotFound,
+		platform.ErrWindowNotFound,
+	}
+
+	mgr := widget.NewManager(widget.Options{
+		Opener:   opener,
+		Platform: plat,
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	cpuWin := opener.opened[widget.TitleCPU]
+	for range 4 {
+		cpuWin.triggerWake()
+	}
+	if _, ok := mgr.PlatformHandle(model.WidgetCPU); ok {
+		t.Fatal("expected CPU handle to remain unbound after exhausting retries")
+	}
+
+	// Explorer restarts -> ReattachShellOwners resets retry budget and heals binding.
+	plat.calls = nil
+	if err := mgr.ReattachShellOwners(); err != nil {
+		t.Fatalf("ReattachShellOwners failed: %v", err)
+	}
+	h, ok := mgr.PlatformHandle(model.WidgetCPU)
+	if !ok || !h.Valid() {
+		t.Fatalf("PlatformHandle after ReattachShellOwners = (%#x, %v), want valid", h, ok)
+	}
+	wantHeal := []platformCall{
+		{op: "find", title: widget.TitleCPU},
+		{op: "hints", handle: h},
+		{op: "shell_owner", handle: h},
+		{op: "click_through", handle: h, enabled: false},
+		{op: "bottom", handle: h},
+	}
+	if !slices.Equal(plat.calls, wantHeal) {
+		t.Errorf("ReattachShellOwners heal calls = %+v, want %+v", plat.calls, wantHeal)
+	}
+}
+
+func TestManager_SyncCloseDuringOpenWindowClosesReturnedHandle(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	opener.closeDuringOpen = true
+	mgr := widget.NewManager(widget.Options{Opener: opener})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	cpuWin := opener.opened[widget.TitleCPU]
+	if cpuWin == nil {
+		t.Fatal("expected fakeOpener to record CPU window")
+	}
+	if !cpuWin.Closed() {
+		t.Error("returned WindowHandle was not closed after synchronous OnClosed during OpenWindow")
+	}
+	if mgr.IsOpen(model.WidgetCPU) || mgr.OpenCount() != 0 {
+		t.Errorf("manager state after sync close during open: open=%v count=%d", mgr.IsOpen(model.WidgetCPU), mgr.OpenCount())
+	}
+}
+
+func TestManager_DebouncedPostFlushViaHeadlessDriver(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		opener := &headlessOpener{
+			t:       t,
+			handles: make(map[string]*headlessWindowHandle),
+		}
+		type posEvent struct {
+			id   model.WidgetID
+			x, y int
+		}
+		var saved []posEvent
+
+		mgr := widget.NewManager(widget.Options{
+			Opener:           opener,
+			PositionDebounce: 150 * time.Millisecond,
+			OnPositionChanged: func(id model.WidgetID, x, y int) {
+				saved = append(saved, posEvent{id: id, x: x, y: y})
+			},
+		})
+		defer mgr.CloseAll()
+
+		cfg := config.Default()
+		cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+		if err := mgr.SyncConfig(cfg); err != nil {
+			t.Fatalf("SyncConfig failed: %v", err)
+		}
+
+		h := opener.handles[widget.TitleCPU]
+		// Fire OnFrameChange on the live headless Viva driver so Invalidator.Post
+		// queues flushWidgetPosition directly onto the Viva UI driver.
+		h.cfg.OnFrameChange(gfx.Rect{X: 310, Y: 420, Width: 220, Height: 124})
+
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+
+		// Frame() drains posted Invalidator.Post callbacks before painting.
+		if err := h.session.Frame(); err != nil {
+			t.Fatalf("headless session Frame(): %v", err)
+		}
+		if len(saved) != 1 || saved[0] != (posEvent{id: model.WidgetCPU, x: 310, y: 420}) {
+			t.Fatalf("Invalidator.Post flushed positions = %+v, want [{cpu 310 420}]", saved)
+		}
+	})
+}
+
+func TestManager_FlushDuePositionsDirect(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		opener := newFakeOpener()
+		type posEvent struct {
+			id   model.WidgetID
+			x, y int
+		}
+		var saved []posEvent
+
+		mgr := widget.NewManager(widget.Options{
+			Opener:           opener,
+			PositionDebounce: 300 * time.Millisecond,
+			OnPositionChanged: func(id model.WidgetID, x, y int) {
+				saved = append(saved, posEvent{id: id, x: x, y: y})
+			},
+		})
+		defer mgr.CloseAll()
+
+		if err := mgr.SyncConfig(config.Default()); err != nil {
+			t.Fatalf("SyncConfig failed: %v", err)
+		}
+
+		opener.opened[widget.TitleCPU].triggerMove(111, 222)
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		opener.opened[widget.TitleMemory].triggerMove(333, 444)
+
+		// At t=300ms, CPU is due while Memory still has 150ms left.
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		mgr.FlushDuePositions()
+
+		if len(saved) != 1 || saved[0] != (posEvent{id: model.WidgetCPU, x: 111, y: 222}) {
+			t.Fatalf("after 300ms FlushDuePositions saved = %+v, want CPU only", saved)
+		}
+
+		// At t=450ms, Memory becomes due too.
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		mgr.FlushDuePositions()
+
+		if len(saved) != 2 || saved[1] != (posEvent{id: model.WidgetMemory, x: 333, y: 444}) {
+			t.Fatalf("after 450ms FlushDuePositions saved = %+v, want CPU + Memory", saved)
+		}
+	})
+}
+
+func TestManager_ExternalWindowCloseFlushesStopsTimerAndReopens(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		opener := newFakeOpener()
+		plat := newFakePlatform()
+		var savedCount int
+		var lastX, lastY int
+
+		mgr := widget.NewManager(widget.Options{
+			Opener:           opener,
+			Platform:         plat,
+			PositionDebounce: 300 * time.Millisecond,
+			OnPositionChanged: func(_ model.WidgetID, x, y int) {
+				savedCount++
+				lastX, lastY = x, y
+			},
+		})
+		defer mgr.CloseAll()
+
+		cfg := config.Default()
+		cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+		if err := mgr.SyncConfig(cfg); err != nil {
+			t.Fatalf("SyncConfig failed: %v", err)
+		}
+
+		cpuWin := opener.opened[widget.TitleCPU]
+		cpuWin.triggerWake()
+		cpuWin.triggerMove(512, 384)
+
+		// External OS close while openSeq matches must flush pending move, stop
+		// debounce timer, clear platform handle, and decrement OpenCount.
+		cpuWin.cfg.OnClosed()
+
+		if savedCount != 1 || lastX != 512 || lastY != 384 {
+			t.Fatalf("external OnClosed flush = (%d, %d, %d), want (1, 512, 384)", savedCount, lastX, lastY)
+		}
+		if mgr.IsOpen(model.WidgetCPU) || mgr.OpenCount() != 0 {
+			t.Fatalf("after external OnClosed: open=%v count=%d", mgr.IsOpen(model.WidgetCPU), mgr.OpenCount())
+		}
+		if _, ok := mgr.PlatformHandle(model.WidgetCPU); ok {
+			t.Error("PlatformHandle should be cleared after external OnClosed")
+		}
+
+		// Advancing past debounce must NOT trigger a duplicate position save.
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if savedCount != 1 {
+			t.Errorf("savedCount after debounce elapsed = %d, want 1", savedCount)
+		}
+
+		// SyncConfig can cleanly reopen the widget afterward.
+		if err := mgr.SyncConfig(cfg); err != nil {
+			t.Fatalf("SyncConfig reopen failed: %v", err)
+		}
+		if !mgr.IsOpen(model.WidgetCPU) || mgr.OpenCount() != 1 {
+			t.Fatalf("after reopen: open=%v count=%d", mgr.IsOpen(model.WidgetCPU), mgr.OpenCount())
+		}
+	})
+}
+
+func TestManager_SyncConfigPositionResetAndResetPositions(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	var savedCount int
+	mgr := widget.NewManager(widget.Options{
+		Opener:           opener,
+		PositionDebounce: 300 * time.Millisecond,
+		OnPositionChanged: func(_ model.WidgetID, _, _ int) {
+			savedCount++
+		},
+	})
+	defer mgr.CloseAll()
+
+	// Open CPU without saved position and Memory with explicit saved position.
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{
+		Enabled:     true,
+		HasPosition: true,
+		X:           200,
+		Y:           300,
+	}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(initial) failed: %v", err)
+	}
+	initialOpens := len(opener.openOrder)
+	if initialOpens != 2 {
+		t.Fatalf("initial open count = %d, want 2", initialOpens)
+	}
+
+	// Re-syncing identical config must NOT flicker/reopen CPU even though HasPosition is false.
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(idempotent) failed: %v", err)
+	}
+	if len(opener.openOrder) != initialOpens {
+		t.Fatalf("idempotent SyncConfig reopened windows: openOrder=%v", opener.openOrder)
+	}
+
+	// Drag CPU (gives it an explicit position + pending unsaved drag).
+	firstCPU := opener.opened[widget.TitleCPU]
+	firstMem := opener.opened[widget.TitleMemory]
+	firstCPU.triggerMove(640, 220)
+
+	// Settings "Reset Widget Positions" sets HasPosition=false for both widgets.
+	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(reset) failed: %v", err)
+	}
+
+	if !firstCPU.Closed() || !firstMem.Closed() {
+		t.Error("expected old positioned windows to be closed during position reset")
+	}
+	if savedCount != 0 {
+		t.Errorf("position reset should discard pending unsaved drag, got %d saves", savedCount)
+	}
+	if opener.opened[widget.TitleCPU].cfg.Origin != nil || opener.opened[widget.TitleMemory].cfg.Origin != nil {
+		t.Error("reopened windows after position reset must have nil Origin")
+	}
+	if mgr.OpenCount() != 2 {
+		t.Errorf("OpenCount() after reset = %d, want 2", mgr.OpenCount())
+	}
+
+	// Explicit ResetPositions reopens all open widgets with nil Origin and leaves
+	// closed widgets closed.
+	secondCPU := opener.opened[widget.TitleCPU]
+	secondCPU.triggerMove(700, 120)
+	if err := mgr.ResetPositions(); err != nil {
+		t.Fatalf("ResetPositions() failed: %v", err)
+	}
+	if !secondCPU.Closed() {
+		t.Error("ResetPositions() did not close previous CPU window")
+	}
+	if opener.opened[widget.TitleCPU].cfg.Origin != nil {
+		t.Error("ResetPositions() must reopen with nil Origin")
+	}
+	if mgr.IsOpen(model.WidgetNetwork) || mgr.IsOpen(model.WidgetDisk) {
+		t.Error("ResetPositions() must not open disabled widgets")
+	}
+	if savedCount != 0 {
+		t.Errorf("ResetPositions() should discard pending drags, got %d saves", savedCount)
 	}
 }

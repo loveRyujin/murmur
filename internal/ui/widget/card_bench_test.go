@@ -141,3 +141,134 @@ func BenchmarkCardsWarmPaint(b *testing.B) {
 		benchPaint(b, card.PageConfig())
 	})
 }
+
+func TestCards_ZeroAllocSteadyStateApply(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	snap, hist := benchmarkSnapshot()
+
+	cards := []struct {
+		name  string
+		apply func()
+	}{
+		{
+			name: "CPU",
+			apply: func() {
+				c := widget.NewCPUCard()
+				c.Apply(snap, hist)
+				allocs := testing.AllocsPerRun(50, func() {
+					_ = c.Apply(snap, hist)
+				})
+				if allocs != 0 {
+					t.Errorf("CPUCard steady-state Apply allocs = %v, want 0", allocs)
+				}
+				rollingAllocs := testing.AllocsPerRun(50, func() {
+					hist.CPU.Push(42.4)
+					_ = c.Apply(snap, hist)
+				})
+				if rollingAllocs != 0 {
+					t.Errorf("CPUCard rolling-tick Apply allocs = %v, want 0", rollingAllocs)
+				}
+			},
+		},
+		{
+			name: "Memory",
+			apply: func() {
+				c := widget.NewMemoryCard()
+				c.Apply(snap, hist)
+				allocs := testing.AllocsPerRun(50, func() {
+					_ = c.Apply(snap, hist)
+				})
+				if allocs != 0 {
+					t.Errorf("MemoryCard steady-state Apply allocs = %v, want 0", allocs)
+				}
+			},
+		},
+		{
+			name: "Network",
+			apply: func() {
+				c := widget.NewNetworkCard()
+				c.Apply(snap, hist)
+				allocs := testing.AllocsPerRun(50, func() {
+					_ = c.Apply(snap, hist)
+				})
+				if allocs != 0 {
+					t.Errorf("NetworkCard steady-state Apply allocs = %v, want 0", allocs)
+				}
+				rollingAllocs := testing.AllocsPerRun(50, func() {
+					hist.Download.Push(12 * 1024)
+					hist.Upload.Push(2 * 1024)
+					_ = c.Apply(snap, hist)
+				})
+				if rollingAllocs != 0 {
+					t.Errorf("NetworkCard rolling-tick Apply allocs = %v, want 0", rollingAllocs)
+				}
+			},
+		},
+		{
+			name: "Disk",
+			apply: func() {
+				c := widget.NewDiskCard()
+				c.Apply(snap, hist)
+				allocs := testing.AllocsPerRun(50, func() {
+					_ = c.Apply(snap, hist)
+				})
+				if allocs != 0 {
+					t.Errorf("DiskCard steady-state Apply allocs = %v, want 0", allocs)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cards {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.apply()
+		})
+	}
+}
+
+func TestCards_ZeroAllocWarmPaint(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	snap, hist := benchmarkSnapshot()
+	size := gfx.Size{Width: theme.WidgetWidth, Height: theme.WidgetHeight}
+
+	checkWarmPaint := func(t *testing.T, pageCfg ui.PageConfig) {
+		t.Helper()
+		page := ui.NewPage(pageCfg)
+		defer page.Close()
+		canvas := new(gfx.Canvas)
+
+		for range 3 {
+			canvas.Reset()
+			page.Paint(canvas, size)
+		}
+
+		allocs := testing.AllocsPerRun(20, func() {
+			canvas.Reset()
+			page.Paint(canvas, size)
+		})
+		if allocs != 0 {
+			t.Errorf("warm Paint allocs = %v, want 0", allocs)
+		}
+	}
+
+	t.Run("CPU", func(t *testing.T) {
+		c := widget.NewCPUCard()
+		c.Apply(snap, hist)
+		checkWarmPaint(t, c.PageConfig())
+	})
+	t.Run("Memory", func(t *testing.T) {
+		c := widget.NewMemoryCard()
+		c.Apply(snap, hist)
+		checkWarmPaint(t, c.PageConfig())
+	})
+	t.Run("Network", func(t *testing.T) {
+		c := widget.NewNetworkCard()
+		c.Apply(snap, hist)
+		checkWarmPaint(t, c.PageConfig())
+	})
+	t.Run("Disk", func(t *testing.T) {
+		c := widget.NewDiskCard()
+		c.Apply(snap, hist)
+		checkWarmPaint(t, c.PageConfig())
+	})
+}
