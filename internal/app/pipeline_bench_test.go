@@ -3,6 +3,7 @@ package app
 import (
 	"net/netip"
 	"runtime"
+	"runtime/metrics"
 	"testing"
 	"time"
 
@@ -124,10 +125,17 @@ func startPipelineHarness(tb testing.TB, mode pipelineMode) (*Coordinator, *fake
 	return coord, rt
 }
 
-// BenchmarkPipeline1HzTick measures the full end-to-end 1 Hz dataflow from
+// BenchmarkPipeline1HzTick measures Murmur's end-to-end 1 Hz UI dataflow
+// pipeline (excluding OS probe syscalls) on steady-state cached-text ticks:
 // SnapshotMailbox.Publish -> keeper Invalidator.Invalidate / OnWake ->
 // MetricsStore.Ingest -> tray.Controller.Update -> panel.Panel.Apply ->
-// widget.Manager.Apply across tray-only, default-two-widget, and all-open modes.
+// widget.Manager.Apply across tray-only, default-two-widget, and all-open
+// modes.
+//
+// Steady-state cached-text ticks execute with 0 allocs/op; when displayed
+// strings change, theme.StringIfChanged and the tray tooltip cache allocate
+// short-lived Go strings that are reclaimed with ~0 net heap growth (verified
+// by [TestPipelineSustainedHeapStability]).
 func BenchmarkPipeline1HzTick(b *testing.B) {
 	snap := realisticPipelineSnapshot(0)
 
@@ -152,12 +160,16 @@ func BenchmarkPipeline1HzTick(b *testing.B) {
 	}
 }
 
-// TestPipeline1HzZeroAllocs enforces the 0 allocs/op red-line across the full
-// end-to-end 1 Hz tick pipeline (Publish -> keeper Wake/OnWake -> Ingest ->
-// tray Update -> panel Apply -> widget Manager Apply).
+// TestPipeline1HzZeroAllocs enforces the 0 allocs/op red-line across Murmur's
+// end-to-end 1 Hz UI dataflow pipeline (excluding OS probe syscalls) on
+// steady-state cached-text ticks (Publish -> keeper Wake/OnWake -> Ingest ->
+// tray Update -> panel Apply -> widget Manager Apply). Changing-text ticks
+// allocate short-lived Go strings via theme.StringIfChanged and the tray
+// tooltip cache and are verified for ~0 net live heap growth by
+// [TestPipelineSustainedHeapStability].
 //
 // Intentionally non-parallel because testing.AllocsPerRun requires exclusive
-// execution.
+// execution; enforced without -race instrumentation via `make test-allocs`.
 func TestPipeline1HzZeroAllocs(t *testing.T) {
 	snap := realisticPipelineSnapshot(0)
 
@@ -202,16 +214,43 @@ func TestPipeline1HzZeroAllocs(t *testing.T) {
 	}
 }
 
+type liveHeapSnapshot struct {
+	liveBytes   uint64
+	liveObjects uint64
+}
+
+func readLiveHeapSnapshot() liveHeapSnapshot {
+	runtime.GC()
+	runtime.GC()
+
+	samples := [2]metrics.Sample{
+		{Name: "/gc/heap/live:bytes"},
+		{Name: "/gc/heap/objects:objects"},
+	}
+	metrics.Read(samples[:])
+
+	return liveHeapSnapshot{
+		liveBytes:   samples[0].Value.Uint64(),
+		liveObjects: samples[1].Value.Uint64(),
+	}
+}
+
 // TestPipelineSustainedHeapStability exercises 600 simulated 1 Hz ticks (10
-// simulated minutes) in both steady-state and continuously varying workloads to
-// verify ~0 net live heap growth with no retained per-tick leaks.
+// simulated minutes) in steady-state and continuously varying workloads across
+// tray-only, default-two-widget, and all-open modes.
 //
-// Intentionally non-parallel so runtime.ReadMemStats reflects only this test.
+// In steady-state cases it asserts zero tray SetIcon / SetTooltip IPC calls
+// after warmup (verifying pixel-signature and tooltip dirty-gating). When run
+// without -race (enforced by `make test-allocs`), it reads live heap bytes and
+// live object counts from runtime/metrics after double GC to verify ~0 net
+// live heap growth with no retained per-tick leaks.
+//
+// Intentionally non-parallel so runtime/metrics reflects only this test.
 func TestPipelineSustainedHeapStability(t *testing.T) {
 	const (
 		warmupTicks     = collector.HistoryPoints // Fill all 60-point ring buffers.
 		sustainedTicks  = 600                     // 10 simulated minutes at 1 Hz.
-		maxNetHeapBytes = 64 << 10                // 64 KiB ceiling for GC/runtime jitter.
+		maxNetHeapBytes = 64 << 10                // 64 KiB ceiling for runtime/GC jitter.
 		maxNetObjects   = 128                     // Well below 1 object/tick over 600 ticks.
 	)
 
@@ -226,6 +265,11 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 			varying: false,
 		},
 		{
+			name:    "SteadyState_DefaultTwoWidgets",
+			mode:    pipelineModes[1],
+			varying: false,
+		},
+		{
 			name:    "SteadyState_AllSurfacesOpen",
 			mode:    pipelineModes[2],
 			varying: false,
@@ -233,6 +277,11 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 		{
 			name:    "VaryingLoad_TrayOnlyClosed",
 			mode:    pipelineModes[0],
+			varying: true,
+		},
+		{
+			name:    "VaryingLoad_DefaultTwoWidgets",
+			mode:    pipelineModes[1],
 			varying: true,
 		},
 		{
@@ -261,12 +310,8 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 
 			beforeSamples := coord.Store().SampleCount()
 			beforeWakes := rt.wakeCount.Load()
-			beforeIcons := statusItemIconUpdates(rt)
-
-			runtime.GC()
-			runtime.GC()
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
+			beforeIcons, beforeTooltips := statusItemCounts(rt)
+			before := readLiveHeapSnapshot()
 
 			for i := range sustainedTicks {
 				snap := steadySnap
@@ -279,10 +324,7 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 				}
 			}
 
-			runtime.GC()
-			runtime.GC()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
+			after := readLiveHeapSnapshot()
 
 			if got := coord.Store().SampleCount() - beforeSamples; got != sustainedTicks {
 				t.Errorf("SampleCount delta = %d, want %d", got, sustainedTicks)
@@ -290,27 +332,47 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 			if got := rt.wakeCount.Load() - beforeWakes; got != sustainedTicks {
 				t.Errorf("wakeCount delta = %d, want %d", got, sustainedTicks)
 			}
+
+			afterIcons, afterTooltips := statusItemCounts(rt)
+			iconDelta := afterIcons - beforeIcons
+			tooltipDelta := afterTooltips - beforeTooltips
 			if tc.varying {
-				if iconDelta := statusItemIconUpdates(rt) - beforeIcons; iconDelta == 0 {
-					t.Errorf("varying workload produced 0 tray icon updates over %d ticks", sustainedTicks)
+				if iconDelta == 0 {
+					t.Errorf("varying workload produced 0 tray SetIcon updates over %d ticks", sustainedTicks)
+				}
+				if tooltipDelta == 0 {
+					t.Errorf("varying workload produced 0 tray SetTooltip updates over %d ticks", sustainedTicks)
+				}
+			} else {
+				if iconDelta != 0 {
+					t.Errorf("steady-state workload produced %d tray SetIcon updates after warmup, want 0", iconDelta)
+				}
+				if tooltipDelta != 0 {
+					t.Errorf("steady-state workload produced %d tray SetTooltip updates after warmup, want 0", tooltipDelta)
 				}
 			}
 
 			var netHeapGrowth uint64
-			if after.HeapAlloc > before.HeapAlloc {
-				netHeapGrowth = after.HeapAlloc - before.HeapAlloc
+			if after.liveBytes > before.liveBytes {
+				netHeapGrowth = after.liveBytes - before.liveBytes
 			}
 			var netObjectGrowth uint64
-			if after.HeapObjects > before.HeapObjects {
-				netObjectGrowth = after.HeapObjects - before.HeapObjects
+			if after.liveObjects > before.liveObjects {
+				netObjectGrowth = after.liveObjects - before.liveObjects
 			}
-			t.Logf("%s (%d ticks): heap=%d->%d B (growth +%d B), objects=%d->%d (growth +%d), sys=%d KiB",
-				tc.name, sustainedTicks,
-				before.HeapAlloc, after.HeapAlloc, netHeapGrowth,
-				before.HeapObjects, after.HeapObjects, netObjectGrowth,
-				after.Sys/1024,
+			t.Logf("%s (%d ticks, race=%v): live_bytes=%d->%d B (growth +%d B), live_objects=%d->%d (growth +%d), tray_icons=%+d, tray_tooltips=%+d",
+				tc.name, sustainedTicks, raceEnabled,
+				before.liveBytes, after.liveBytes, netHeapGrowth,
+				before.liveObjects, after.liveObjects, netObjectGrowth,
+				iconDelta, tooltipDelta,
 			)
 
+			// Under -race, shadow/instrumentation metadata can perturb live-heap
+			// counters; tight byte/object gates are enforced without -race by
+			// `make test-allocs`.
+			if raceEnabled {
+				return
+			}
 			if netHeapGrowth > maxNetHeapBytes {
 				t.Errorf("net live heap grew by %d bytes over %d ticks (limit %d bytes)",
 					netHeapGrowth, sustainedTicks, maxNetHeapBytes)
@@ -323,7 +385,7 @@ func TestPipelineSustainedHeapStability(t *testing.T) {
 	}
 }
 
-func statusItemIconUpdates(rt *fakeRuntime) int {
+func statusItemCounts(rt *fakeRuntime) (iconUpdates, tooltipCalls int) {
 	rt.mu.Lock()
 	var item *fakeStatusItem
 	if len(rt.statusItems) > 0 {
@@ -331,9 +393,9 @@ func statusItemIconUpdates(rt *fakeRuntime) int {
 	}
 	rt.mu.Unlock()
 	if item == nil {
-		return 0
+		return 0, 0
 	}
 	item.mu.Lock()
 	defer item.mu.Unlock()
-	return item.iconUpdates
+	return item.iconUpdates, item.tooltipCalls
 }
