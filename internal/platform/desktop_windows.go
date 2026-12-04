@@ -59,6 +59,7 @@ var (
 	procGetWindowLongW             = user32DLL.NewProc("GetWindowLongW")
 	procSetWindowLongW             = user32DLL.NewProc("SetWindowLongW")
 	procSetWindowPos               = user32DLL.NewProc("SetWindowPos")
+	procShowWindow                 = user32DLL.NewProc("ShowWindow")
 	procSetLayeredWindowAttributes = user32DLL.NewProc("SetLayeredWindowAttributes")
 
 	procSetLastError = kernel32DLL.NewProc("SetLastError")
@@ -132,6 +133,13 @@ func findProcessWindowByClassAndTitle(classPtr, titlePtr *uint16, currentPID uin
 // ApplyWidgetFrameHints suppresses taskbar and Alt+Tab visibility via
 // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (clearing WS_EX_APPWINDOW).
 //
+// Because Viva shows WindowFrameless windows before the first OnWake callback
+// fires, Explorer has already created a taskbar button if WS_EX_TOOLWINDOW was
+// absent at show time. When GWL_EXSTYLE changes on a currently visible window,
+// ApplyWidgetFrameHints hides the window (SW_HIDE), applies the new style +
+// SWP_FRAMECHANGED, and re-shows it via SW_SHOWNOACTIVATE so Explorer removes
+// the taskbar button immediately without stealing focus.
+//
 // Windows 11 24H2 DWM note: this method deliberately NEVER calls SetParent to
 // Progman or WorkerW. Reparenting converts a popup into a child window and
 // disables Direct3D 11 + DirectComposition system Acrylic/Mica backdrops.
@@ -147,11 +155,8 @@ func (m *DesktopManager) ApplyWidgetFrameHints(h WindowHandle) error {
 
 	nextExStyle := ApplyToolWindowExStyle(exStyle)
 	if nextExStyle != exStyle {
-		if _, err := setWindowLongPtr(h, gwlExStyle, nextExStyle); err != nil {
-			return fmt.Errorf("platform: set toolwindow exstyle: %w", err)
-		}
-		if err := flushWindowFrame(h); err != nil {
-			return fmt.Errorf("platform: flush toolwindow frame: %w", err)
+		if err := applyExStyleWithVisibilityRefresh(h, nextExStyle); err != nil {
+			return err
 		}
 	}
 
@@ -300,6 +305,29 @@ func flushWindowFrame(h WindowHandle) error {
 		return errors.New("setwindowpos frame flush returned zero")
 	}
 	return nil
+}
+
+func applyExStyleWithVisibilityRefresh(h WindowHandle, nextExStyle uintptr) error {
+	if windows.IsWindowVisible(windows.HWND(h)) {
+		showWindow(h, windows.SW_HIDE)
+		defer showWindow(h, windows.SW_SHOWNOACTIVATE)
+	}
+	if _, err := setWindowLongPtr(h, gwlExStyle, nextExStyle); err != nil {
+		return fmt.Errorf("platform: set toolwindow exstyle: %w", err)
+	}
+	if err := flushWindowFrame(h); err != nil {
+		return fmt.Errorf("platform: flush toolwindow frame: %w", err)
+	}
+	return nil
+}
+
+// showWindow dispatches Win32 ShowWindow. Note that ShowWindow's BOOL return
+// value reports the window's previous visibility state rather than call failure.
+func showWindow(h WindowHandle, cmdShow uintptr) {
+	if procShowWindow.Find() != nil {
+		return
+	}
+	_, _, _ = syscall.SyscallN(procShowWindow.Addr(), uintptr(h), cmdShow)
 }
 
 func ensureLayeredOpaqueFallback(h WindowHandle) {

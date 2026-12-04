@@ -55,7 +55,10 @@ type WidgetWindowManager interface {
 	// for all windows in the process.
 	FindWidgetWindow(title string) (WindowHandle, error)
 
-	// ApplyWidgetFrameHints hides h from the taskbar and Alt+Tab switcher.
+	// ApplyWidgetFrameHints hides h from the taskbar and Alt+Tab switcher. On
+	// Windows, if h is already visible when its extended style changes, the
+	// window is briefly hidden and re-shown without activation so Explorer
+	// removes any taskbar button immediately.
 	ApplyWidgetFrameHints(h WindowHandle) error
 
 	// SetClickThrough toggles mouse hit-test pass-through on h. When enabled is
