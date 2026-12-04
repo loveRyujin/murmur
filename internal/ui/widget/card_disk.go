@@ -37,6 +37,10 @@ func NewDiskCard() *DiskCard {
 		usedLevel:   theme.LoadNormal,
 	}
 	c.init()
+	// Tint this card's default Progress fill with Apple System Indigo (#5E5CE6)
+	// while keeping native gfx.RoleProgressBar accessibility and Warning/Danger
+	// escalation intact.
+	c.theme.Primary = theme.AccentDisk
 	return c
 }
 
@@ -168,7 +172,7 @@ func (c *DiskCard) View(ctx ui.C) {
 				Color(theme.TextSecondary).
 				Ellipsis()
 
-			diskCapacityBar(ctx, c.usedFraction*100, c.usedLevel)
+			diskCapacityBar(ctx, c.usedFraction, c.usedLevel)
 		})
 
 		// Footer row: live physical read / write throughput rates.
@@ -187,27 +191,17 @@ func (c *DiskCard) View(ctx ui.C) {
 	})
 }
 
-func diskCapacityBar(ctx ui.C, pct float32, level theme.LoadLevel) {
-	fillCol := theme.AccentDisk
+func diskCapacityBar(ctx ui.C, fraction float32, level theme.LoadLevel) ui.Box {
+	bar := ui.Progress(ctx, fraction).
+		Label("Disk capacity").
+		FillWidth().
+		Height(theme.ProgressTrackHeight)
 	switch level {
 	case theme.LoadWarning:
-		fillCol = theme.LoadWarningColor
+		return bar.Status(ui.StatusWarning)
 	case theme.LoadCritical:
-		fillCol = theme.LoadCriticalColor
+		return bar.Status(ui.StatusDanger)
+	default:
+		return bar.Status(ui.StatusDefault)
 	}
-	ui.Row(ctx).
-		FillWidth().
-		Height(theme.ProgressTrackHeight).
-		Radius(999).
-		Background(theme.TrackBackground).
-		Clip().
-		Children(func() {
-			if pct > 0 {
-				ui.Container(ctx).
-					FillHeight().
-					WidthPercent(pct).
-					Radius(999).
-					Background(fillCol)
-			}
-		})
 }
