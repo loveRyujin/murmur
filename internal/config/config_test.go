@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -432,4 +434,302 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 			t.Fatal("Load followed symlink escaping os.Root, want error")
 		}
 	})
+}
+
+func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "sub", "Murmur")
+	callerWidgets := map[model.WidgetID]config.WidgetPlacement{
+		model.WidgetCPU:       {Enabled: false, X: -50000, Y: 50000, HasPosition: true},
+		model.WidgetDisk:      {Enabled: true, X: 320, Y: 640, HasPosition: true},
+		model.WidgetID("gpu"): {Enabled: true, X: 10, Y: 20, HasPosition: true},
+	}
+	rawCfg := config.Config{
+		SampleIntervalMS: 999999,
+		TrayStyle:        0, // invalid zero value -> fallback to StyleBars
+		WidgetsLocked:    true,
+		AutoStart:        true,
+		Widgets:          callerWidgets,
+	}
+
+	if err := config.Save(dir, rawCfg); err != nil {
+		t.Fatalf("first Save(%q): %v", dir, err)
+	}
+
+	// Save must not mutate the caller's map in place.
+	if _, exists := callerWidgets[model.WidgetID("gpu")]; !exists {
+		t.Fatal("Save mutated caller's Widgets map by deleting unknown key")
+	}
+	if callerWidgets[model.WidgetCPU].X != -50000 {
+		t.Fatalf("Save mutated caller's CPU X = %d, want -50000", callerWidgets[model.WidgetCPU].X)
+	}
+
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("Stat(%q): %v", dir, err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("dir perm = %#o, want 0o700", perm)
+		}
+	}
+
+	cfgPath := filepath.Join(dir, config.FileName)
+	firstBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q): %v", cfgPath, err)
+	}
+	if len(firstBytes) == 0 || firstBytes[len(firstBytes)-1] != '\n' {
+		t.Fatalf("%s does not end with trailing newline: %q", config.FileName, firstBytes)
+	}
+	if !bytes.Contains(firstBytes, []byte("\n  \"sample_interval_ms\": 10000,")) {
+		t.Fatalf("%s is not 2-space indented as expected:\n%s", config.FileName, firstBytes)
+	}
+	if bytes.Contains(firstBytes, []byte(`"gpu"`)) {
+		t.Fatalf("%s persisted pruned unknown widget key 'gpu':\n%s", config.FileName, firstBytes)
+	}
+
+	loaded, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("Load(%q): %v", dir, err)
+	}
+
+	want := rawCfg.Clone()
+	want.Normalize()
+	if !loaded.Equal(want) {
+		t.Fatalf("Load(%q) = %+v, want %+v", dir, loaded, want)
+	}
+
+	// Second Save with identical logical config must overwrite atomically and
+	// produce byte-for-byte identical output with zero leftover temp files.
+	if err := config.Save(dir, loaded); err != nil {
+		t.Fatalf("second Save(%q): %v", dir, err)
+	}
+	secondBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) after second Save: %v", cfgPath, err)
+	}
+	if !bytes.Equal(firstBytes, secondBytes) {
+		t.Fatalf("Save is not byte-idempotent:\nfirst:\n%s\nsecond:\n%s", firstBytes, secondBytes)
+	}
+
+	assertNoTempFiles(t, dir)
+
+	// Third Save with distinct settings must atomically replace previous values.
+	updated := config.Default()
+	updated.SampleIntervalMS = 500
+	updated.TrayStyle = model.StyleTextLoad
+	if err := config.Save(dir, updated); err != nil {
+		t.Fatalf("third Save(%q): %v", dir, err)
+	}
+	reloaded, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("Load(%q) after overwrite: %v", dir, err)
+	}
+	if !reloaded.Equal(updated) {
+		t.Fatalf("Load(%q) after overwrite = %+v, want %+v", dir, reloaded, updated)
+	}
+	assertNoTempFiles(t, dir)
+}
+
+func TestSave_AtomicConcurrentReadersAndWriters(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	styles := model.AllTrayStyles()
+
+	var wg sync.WaitGroup
+	for writerID := range 3 {
+		wg.Go(func() {
+			for i := range 20 {
+				cfg := config.Default()
+				cfg.SampleIntervalMS = 250 + ((writerID*20 + i) * 100)
+				cfg.TrayStyle = styles[(writerID+i)%len(styles)]
+				cfg.WidgetsLocked = i%2 == 0
+				if err := config.Save(dir, cfg); err != nil {
+					t.Errorf("concurrent Save failed: %v", err)
+					return
+				}
+			}
+		})
+	}
+	for range 3 {
+		wg.Go(func() {
+			for range 25 {
+				cfg, err := config.Load(dir)
+				if err != nil {
+					t.Errorf("concurrent Load observed torn or invalid config: %v", err)
+					return
+				}
+				if !cfg.TrayStyle.Valid() {
+					t.Errorf("concurrent Load returned invalid TrayStyle: %v", cfg.TrayStyle)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	assertNoTempFiles(t, dir)
+}
+
+func TestSave_ErrorPathsAndTempCleanup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty dir returns ErrEmptyDir", func(t *testing.T) {
+		t.Parallel()
+		if err := config.Save("", config.Default()); !errors.Is(err, config.ErrEmptyDir) {
+			t.Fatalf("Save(\"\", Default()) error = %v, want ErrEmptyDir", err)
+		}
+	})
+
+	t.Run("dir path obstructed by regular file", func(t *testing.T) {
+		t.Parallel()
+		blocker := filepath.Join(t.TempDir(), "file-blocker")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := config.Save(blocker, config.Default()); err == nil {
+			t.Fatalf("Save(%q) succeeded when target dir is a regular file, want error", blocker)
+		}
+	})
+
+	t.Run("failed atomic rename cleans up temporary file", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		// Create a non-empty directory named config.json so Rename fails on all platforms.
+		blockingDir := filepath.Join(dir, config.FileName)
+		if err := os.MkdirAll(blockingDir, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(blockingDir, "keep"), []byte("1"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		if err := config.Save(dir, config.Default()); err == nil {
+			t.Fatalf("Save(%q) succeeded over non-empty directory %s, want error", dir, config.FileName)
+		}
+		assertNoTempFiles(t, dir)
+	})
+
+	t.Run("read-only directory rejects Save", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX directory write-bit enforcement does not apply on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses 0o500 directory write permissions")
+		}
+
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(dir, 0o700)
+		})
+
+		if err := config.Save(dir, config.Default()); err == nil {
+			t.Fatalf("Save(%q) succeeded in read-only 0o500 directory, want error", dir)
+		}
+	})
+
+	t.Run("Save never overwrites target of escaping symlink", func(t *testing.T) {
+		t.Parallel()
+		outer := t.TempDir()
+		outsideFile := filepath.Join(outer, "outside.json")
+		const sentinel = `{"sentinel": true}`
+		if err := os.WriteFile(outsideFile, []byte(sentinel), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		cfgDir := filepath.Join(outer, "Murmur")
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.Symlink(filepath.Join("..", "outside.json"), filepath.Join(cfgDir, config.FileName)); err != nil {
+			t.Skipf("symlink creation unsupported in test environment: %v", err)
+		}
+
+		_ = config.Save(cfgDir, config.Default())
+
+		gotOutside, err := os.ReadFile(outsideFile)
+		if err != nil {
+			t.Fatalf("ReadFile(outsideFile): %v", err)
+		}
+		if string(gotOutside) != sentinel {
+			t.Fatalf("Save modified file outside os.Root: got %q, want %q", gotOutside, sentinel)
+		}
+	})
+}
+
+func TestDefaultDir_AndDefaultWrappers(t *testing.T) {
+	// Intentionally sequential (no t.Parallel) because t.Setenv mutates process env.
+	fakeRoot := t.TempDir()
+	t.Setenv("HOME", fakeRoot)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fakeRoot, ".config"))
+	t.Setenv("APPDATA", filepath.Join(fakeRoot, "AppData", "Roaming"))
+
+	dir, err := config.DefaultDir()
+	if err != nil {
+		t.Fatalf("DefaultDir() unexpected error: %v", err)
+	}
+	if filepath.Base(dir) != config.AppDirName {
+		t.Fatalf("filepath.Base(DefaultDir()) = %q, want %q", filepath.Base(dir), config.AppDirName)
+	}
+	if !strings.HasPrefix(dir, fakeRoot) {
+		t.Fatalf("DefaultDir() = %q, want prefix %q", dir, fakeRoot)
+	}
+
+	initial, err := config.LoadDefault()
+	if err != nil {
+		t.Fatalf("LoadDefault() on missing dir unexpected error: %v", err)
+	}
+	if !initial.Equal(config.Default()) {
+		t.Fatalf("LoadDefault() = %+v, want Default()", initial)
+	}
+
+	custom := config.Default()
+	custom.SampleIntervalMS = 2000
+	custom.TrayStyle = model.StyleRing
+	custom.AutoStart = true
+	if err := config.SaveDefault(custom); err != nil {
+		t.Fatalf("SaveDefault() unexpected error: %v", err)
+	}
+
+	reloaded, err := config.LoadDefault()
+	if err != nil {
+		t.Fatalf("LoadDefault() after SaveDefault unexpected error: %v", err)
+	}
+	if !reloaded.Equal(custom) {
+		t.Fatalf("LoadDefault() = %+v, want %+v", reloaded, custom)
+	}
+
+	// Verify error propagation when os.UserConfigDir cannot determine a home/config directory.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPDATA", "")
+	if _, err := config.DefaultDir(); err == nil {
+		t.Fatal("DefaultDir() succeeded with cleared user config env vars, want error")
+	}
+	if _, err := config.LoadDefault(); err == nil {
+		t.Fatal("LoadDefault() succeeded with cleared user config env vars, want error")
+	}
+	if err := config.SaveDefault(custom); err == nil {
+		t.Fatal("SaveDefault() succeeded with cleared user config env vars, want error")
+	}
+}
+
+func assertNoTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", dir, err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temporary file %q found in %q", entry.Name(), dir)
+		}
+	}
 }

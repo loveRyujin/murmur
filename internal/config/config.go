@@ -3,6 +3,9 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -207,6 +210,27 @@ func Load(dir string) (Config, error) {
 		_ = root.Close()
 	}()
 
+	info, err := root.Stat(FileName)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Default(), nil
+		}
+		return Config{}, fmt.Errorf("config: stat %s in %q: %w", FileName, dir, err)
+	}
+	if !info.Mode().IsRegular() {
+		return Config{}, fmt.Errorf("config: %s in %q is not a regular file", FileName, dir)
+	}
+	if info.Size() > MaxConfigBytes {
+		return Config{}, fmt.Errorf(
+			"%w: %s in %q has size %d bytes (max %d)",
+			ErrConfigTooLarge,
+			FileName,
+			dir,
+			info.Size(),
+			MaxConfigBytes,
+		)
+	}
+
 	f, err := root.Open(FileName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -247,4 +271,104 @@ func LoadDefault() (Config, error) {
 		return Config{}, err
 	}
 	return Load(dir)
+}
+
+// Save normalizes a clone of cfg, ensures dir exists with mode 0o700, and
+// atomically persists indented JSON (terminated with a trailing newline) to
+// config.json inside dir using [os.Root].
+//
+// Save writes to an exclusive temporary file inside dir, flushes it via
+// [os.File.Sync], closes the file handle (required before rename on Windows),
+// and atomically renames it over config.json. Any failure cleans up the
+// temporary file before returning.
+func Save(dir string, cfg Config) error {
+	if dir == "" {
+		return ErrEmptyDir
+	}
+
+	normalized := cfg.Clone()
+	normalized.Normalize()
+
+	data, err := json.Marshal(
+		normalized,
+		json.Deterministic(true),
+		jsontext.WithIndent("  "),
+	)
+	if err != nil {
+		return fmt.Errorf("config: marshal %s: %w", FileName, err)
+	}
+	data = append(data, '\n')
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("config: create config dir %q: %w", dir, err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("config: open config root %q: %w", dir, err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+
+	tmpFile, tmpName, err := createTempInRoot(root)
+	if err != nil {
+		return fmt.Errorf("config: create temp file in %q: %w", dir, err)
+	}
+
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !committed {
+			_ = root.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		return fmt.Errorf("config: write temp file in %q: %w", dir, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return fmt.Errorf("config: sync temp file in %q: %w", dir, err)
+	}
+	closed = true
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("config: close temp file in %q: %w", dir, err)
+	}
+	if err := root.Rename(tmpName, FileName); err != nil {
+		return fmt.Errorf("config: commit %s in %q: %w", FileName, dir, err)
+	}
+	committed = true
+	return nil
+}
+
+// SaveDefault atomically persists cfg to [DefaultDir].
+func SaveDefault(cfg Config) error {
+	dir, err := DefaultDir()
+	if err != nil {
+		return err
+	}
+	return Save(dir, cfg)
+}
+
+func createTempInRoot(root *os.Root) (*os.File, string, error) {
+	const maxAttempts = 16
+	var randBuf [8]byte
+	for range maxAttempts {
+		if _, err := rand.Read(randBuf[:]); err != nil {
+			return nil, "", fmt.Errorf("generate temp suffix: %w", err)
+		}
+		name := "." + FileName + "." + hex.EncodeToString(randBuf[:]) + ".tmp"
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return f, name, nil
+		}
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return nil, "", err
+	}
+	return nil, "", errors.New("exhausted temporary file name attempts")
 }
