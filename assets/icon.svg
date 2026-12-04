@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.9 -0.6 27.2 27.2" width="512" height="512" fill="none"><defs><linearGradient id="ki-murmur-loS-i66" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7AB5FF"></stop><stop offset="1" stop-color="#61A7FF"></stop></linearGradient><linearGradient id="ki-murmur-upS-i66" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#C0DCFF"></stop><stop offset="1" stop-color="#9AC7FF"></stop></linearGradient>
+  <filter id="ki-murmur-sh-i66" x="-22" y="-22" width="66" height="66" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+    <feGaussianBlur in="SourceAlpha" stdDeviation="2"></feGaussianBlur><feOffset dy="2" result="o"></feOffset>
+    <feColorMatrix in="o" type="matrix" values="0 0 0 0 0.435 0 0 0 0 0.69 0 0 0 0 1 0 0 0 0.21 0"></feColorMatrix>
+    <feMerge><feMergeNode></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
+  </filter>
+  <filter id="ki-murmur-hi-i66" x="-22" y="-22" width="66" height="66" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+    <feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="a"></feColorMatrix>
+    <feOffset in="a" dy="0.7"></feOffset><feGaussianBlur stdDeviation="0.35"></feGaussianBlur>
+    <feComposite in2="a" operator="arithmetic" k2="-1" k3="1"></feComposite>
+    <feColorMatrix type="matrix" values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.5 0"></feColorMatrix>
+    <feBlend in2="SourceGraphic" mode="overlay"></feBlend>
+  </filter><mask id="ki-murmur-ol-i66-0" maskUnits="userSpaceOnUse" x="-40" y="-40" width="111" height="109"><rect x="-40" y="-40" width="111" height="109" fill="#fff"></rect><path fill="#000" fill-rule="nonzero" d="M5.2 4.4Q5.2 2.2 7.4 2.2L23.6 2.2Q25.8 2.2 25.8 4.4L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z"></path></mask><mask id="ki-murmur-ol-i66-1" maskUnits="userSpaceOnUse" x="-40" y="-40" width="111" height="109"><rect x="-40" y="-40" width="111" height="109" fill="#fff"></rect><path fill="#000" fill-rule="nonzero" d="M5.2 18.6Q5.2 16.8 7 16.8L24 16.8Q25.8 16.8 25.8 18.6L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z"></path></mask></defs>
+      <g filter="url(#ki-murmur-sh-i66)"><g filter="url(#ki-murmur-hi-i66)"><path d="M5.2 4.4Q5.2 2.2 7.4 2.2L23.6 2.2Q25.8 2.2 25.8 4.4L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z" fill="url(#ki-murmur-loS-i66)"></path></g></g>
+      <path d="M5.2 4.4Q5.2 2.2 7.4 2.2L23.6 2.2Q25.8 2.2 25.8 4.4L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z" mask="url(#ki-murmur-ol-i66-0)" stroke="#2B8AFF" fill="none" stroke-width="2"></path>
+      <path d="M7.3 5.5Q7.3 4.3 8.5 4.3L22.5 4.3Q23.7 4.3 23.7 5.5L23.7 17.5Q23.7 18.7 22.5 18.7L8.5 18.7Q7.3 18.7 7.3 17.5Z" fill="#fff"></path>
+      <path stroke-linejoin="round" d="M9.5 10.7L11.9 10.7L13.6 7.6L15.9 13.6L17.8 9.2L19.2 10.7L21.5 10.7" stroke="#225CCA" fill="none" stroke-width="1.6" stroke-linecap="round"></path>
+      <g filter="url(#ki-murmur-hi-i66)"><path fill="url(#ki-murmur-upS-i66)" d="M5.2 18.6Q5.2 16.8 7 16.8L24 16.8Q25.8 16.8 25.8 18.6L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z"></path></g>
+      <path mask="url(#ki-murmur-ol-i66-1)" d="M5.2 18.6Q5.2 16.8 7 16.8L24 16.8Q25.8 16.8 25.8 18.6L25.8 20.6Q25.8 22.8 23.6 22.8L7.4 22.8Q5.2 22.8 5.2 20.6Z" stroke="#2B8AFF" fill="none" stroke-width="2"></path></svg>
