@@ -13,7 +13,7 @@
 
 ## 架构总览
 
-Murmur 严格遵守 Viva 主线程渲染纪律与 1 Hz 热路径零分配原则：
+Murmur 严格遵守 Viva 主线程渲染纪律与 1 Hz UI 热路径零分配原则：
 
 ```text
 后台 1 Hz Sampler (internal/collector)
@@ -31,13 +31,14 @@ Murmur 严格遵守 Viva 主线程渲染纪律与 1 Hz 热路径零分配原则�
 - [`internal/app`](internal/app) — `Coordinator` 生命周期编排、`MetricsStore` 主线程历史缓冲与异步合并 `ConfigSaver`。
 - [`internal/model`](internal/model) — 跨模块零依赖枚举契约（`TrayStyle`、`WidgetID`）。
 - [`internal/config`](internal/config) — 默认配置、范围校验与 `os.Root` 原子 JSON 读写。
-- [`internal/collector`](internal/collector) — CPU/内存/网络/磁盘探针（`gopsutil/v4` + Windows 原生 `kernel32!GetTickCount64`）、值类型 `Snapshot`、`SnapshotMailbox` 与 `RingBuffer`。
+- [`internal/collector`](internal/collector) — CPU/内存/网络/磁盘探针（`gopsutil/v4`，Windows Uptime 委托 `internal/platform.HostUptime`）、值类型 `Snapshot`、`SnapshotMailbox` 与 `RingBuffer`。
 - [`internal/tray`](internal/tray) — 4×7 像素点阵字模、32×32 四模像素画笔与 Viva `StatusItem` 控制器。
 - [`internal/ui/theme`](internal/ui/theme) — 负载分级色板、深色毛玻璃主题与零分配格式化工具。
 - [`internal/ui/panel`](internal/ui/panel) — 锚定托盘详情浮窗（`WindowPanel`）。
 - [`internal/ui/widget`](internal/ui/widget) — 4 张无边框毛玻璃桌面组件及管理器。
 - [`internal/ui/settings`](internal/ui/settings) — 原生偏好设置窗口。
-- [`internal/platform`](internal/platform) — 按 Build Tags 隔离的 Win32 窗口补丁、HKCU 自启及 macOS 预览适配。
+- [`internal/platform`](internal/platform) — 按 Build Tags 隔离的 Win32 窗口补丁、原生 `kernel32!GetTickCount64` Uptime、HKCU 自启及 macOS 预览适配。
+- [`assets/icon.png`](assets/icon.png) — 512×512 极简深色遥测柱状应用图标（由 `viva.toml` 在发布构建时自动生成多分辨率 Windows `.ico` 并嵌入 `.rsrc`）。
 
 ## 构建、开发与验证
 
@@ -50,17 +51,20 @@ make dev-mac
 # 使用 Viva dev 模式启动
 make dev
 
-# 交叉编译 Windows 单文件 GUI 程序 (build/murmur.exe)
+# 官方 Windows 单文件发布构建（遵循 viva.toml，嵌入多分辨率图标与 PE 版本信息）
 make release-win
 
-# 或通过 Viva CLI 构建并嵌入 Windows PE 版本资源（遵循 viva.toml）
-go tool viva build --target windows --arch amd64
+# 快速校验 Windows 纯 Go 交叉编译（CGO_ENABLED=0 go build ./...）
+make build-win
 
-# 输出 Windows 二进制体积与主要包构成报告
+# 输出 Windows 发布包体积与主要包构成报告
 make size-report
 
-# 完整质量门禁（vet / fix / viva vet / test -race / test-purego / macOS & Windows 构建）
+# 完整质量门禁（vet / fix / viva vet / test -race / test-purego / test-allocs / 双端构建）
 make check
+
+# 单独运行无 -race 干扰的零分配与长时堆稳定门禁
+make test-allocs
 
 # 本机与 Windows 目标静态检查（golangci-lint + viva vet）
 make lint
@@ -73,19 +77,27 @@ make bench
 make clean
 ```
 
-## 性能与体积实测（MVP 验收基线）
+## 资源预算与实测数据（MVP 验收基线）
 
-### 1. Windows 单文件二进制体积（`windows/amd64`, `CGO_ENABLED=0`）
+### 1. 架构资源红线与验证状态
 
-构建参数：`-trimpath -ldflags="-s -w -buildid= -H=windowsgui"`（不使用 UPX 等易触发 Windows Defender 误报的外部加壳工具）。
+| 维度 | 架构目标预算 | 当前验证状态 |
+| :--- | :--- | :--- |
+| **常驻物理内存（RSS）** | 托盘单图标 + 2 个常驻桌面挂件 `< 30 MB` | Go 侧 600 周期（模拟 10 分钟）持续变化负载经 `runtime/metrics` 验证净存活堆增长 **`~0 B`**；**Windows 11 24H2 实机 RSS 与 DWM 显存/工作集验收待物理 Windows 主机实测** |
+| **空闲后台 CPU** | 1 Hz 采样下静止平均 CPU 趋近 `0%`（`< 0.2%`） | UI 管线稳态单帧耗时 `< 0.5 µs` 且浮窗关闭时 0 重绘、托盘像素未变时 0 IPC；**Windows 11 24H2 实机空闲 CPU 采样待物理 Windows 主机实测** |
+| **安全与权限边界** | 纯用户态、零 UAC 弹窗、零内核驱动、零 WebView | 已验证全链路 `CGO_ENABLED=0` 纯 Go 用户态 API（`HKCU` 自启 + 顶层 `HWND_BOTTOM` 置底 + `viva.toml` `scope = "user"`） |
+
+### 2. Windows 单文件二进制体积（`windows/amd64`, `CGO_ENABLED=0`）
+
+不使用 UPX 等易触发 Windows Defender 误报的外部加壳工具。
 
 | 构建项 | 体积 | 说明 |
 | :--- | :--- | :--- |
-| 优化前基线 (`murmur.exe`) | `8,024,576 B` (`7.65 MiB`) | 含 `gopsutil/v4/host` 传递引入的 `process` / `regexp` |
-| 优化后发布版 (`murmur.exe`) | **`7,817,728 B` (`7.46 MiB`)** | Windows 改用原生 `kernel32!GetTickCount64`，净减 `206,848 B` (`-2.58%`) |
-| `go tool viva build` 版本 | `7,818,752 B` (`7.46 MiB`) | 附加 `1,024 B` Windows PE 版本资源（`viva.toml`） |
+| 优化前基线（裸 `go build` strip） | `8,024,576 B` (`7.65 MiB`) | 含 `gopsutil/v4/host` 传递引入的 `process` / `regexp` |
+| 优化后裸 `go build` strip（`-trimpath -ldflags="-s -w -buildid= -H=windowsgui"`） | `7,817,728 B` (`7.46 MiB`) | Windows 改用 `internal/platform.HostUptime`（`kernel32!GetTickCount64`），净减 `206,848 B`（`-2.58%`） |
+| **官方发布版 `make release-win`（`go tool viva build --target windows --arch amd64`）** | **`7,862,784 B` (`7.50 MiB`)** | 含 `45,056 B` `.rsrc`（14 档 16–256px Windows `.ico` 图标 + PE 版本元数据） |
 
-按未 strip `go tool nm -size` 落盘段（`T`/`R`/`D`）统计的体积构成：
+按未 strip `go tool nm -size`（`-trimpath -ldflags="-buildid= -H=windowsgui"`）落盘段（`T`/`R`/`D`）统计的体积构成：
 
 | 构成部分 | 大小 | 占比 |
 | :--- | :--- | :--- |
@@ -94,21 +106,27 @@ make clean
 | Go 标准库与 `gopsutil/v4` / `x/sys` / `go-winio` | `1.44 MiB` | `19.4%` |
 | **Murmur 应用代码（`murmur/*`）** | **`194.3 KiB`** | **`2.6%`** |
 
-> 说明：早期 `< 5 MB` 预估未计入 Go 1.27 运行时（含 `pclntab`/类型表 `4.26 MiB`）与纯 Go GPU 渲染栈（`1.53 MiB`）的固有基线；当前 `7.46 MiB` 为零外部依赖、零 WebView、无加壳条件下的真实单文件体积。
+> 说明：早期 `< 5 MB` 预估未计入 Go 1.27 运行时（含 `pclntab`/类型表 `4.26 MiB`）与纯 Go GPU 渲染栈（`1.53 MiB`）的固有基线；当前 `7.50 MiB` 为零外部依赖、零 WebView、无加壳且自带多分辨率图标与版本资源的真实单文件发布体积。
 
-### 2. 热路径零分配与长时堆稳定性
+### 3. 1 Hz UI 数据流零分配与长时堆稳定性
 
-测试环境：`Apple M5 Pro`（`darwin/arm64`），`go1.27.3`，全部 1 Hz 稳态路径通过 `testing.AllocsPerRun == 0` 门禁验证：
+测试环境：`Apple M5 Pro`（`darwin/arm64`），`go1.27.3`（下方 `ns/op` 为单次运行参考值；`0 allocs/op` 由无 `-race` 的 `make test-allocs` 强制门禁校验）。
 
-| 基准项 | 耗时 | 堆分配 |
+> 说明：`BenchmarkPipeline1HzTick` 与 `TestPipeline1HzZeroAllocs` 覆盖 **UI 数据流闭环（不含 OS 探针系统调用）在稳态缓存文本帧下的 0 分配表现**；当展示文本实际变化时，`theme.StringIfChanged` 与托盘 Tooltip 缓存会按需分配短生命周期 Go 字符串，并由 `TestPipelineSustainedHeapStability` 验证在 600 个持续变化周期后经 GC 回收且净存活堆增长趋近 `0 B`。
+
+| 基准 / 门禁项 | 单次参考耗时 | 堆分配 / 稳定性 |
 | :--- | :--- | :--- |
-| `BenchmarkPipeline1HzTick/TrayOnlyClosed`（端到端 1 Hz 闭环，仅托盘） | `126.4 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkPipeline1HzTick/DefaultTwoWidgets`（默认 2 个桌面挂件） | `192.2 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkPipeline1HzTick/AllSurfacesOpen`（浮窗 + 4 个挂件全开） | `418.5 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkSnapshotMailbox_PublishAndConsume` | `20.4 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkRingBuffer_Push` | `4.0 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkPainter_RenderCacheHit/*`（托盘签名命中短路） | `23–32 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkPainter_RenderPNGDirty/*`（托盘 32×32 重绘 + PNG 编码） | `13–38 µs/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkPanelApplySteadyState` / `BenchmarkPanelWarmPaint` | `128 ns/op` / `38.3 µs/op` | **`0 B/op`, `0 allocs/op`** |
-| `BenchmarkManagerApply/AllFourOpenRollingTick` | `174.2 ns/op` | **`0 B/op`, `0 allocs/op`** |
-| `TestPipelineSustainedHeapStability`（600 模拟 1 Hz 周期 = 10 分钟） | 稳态 & 持续变化负载 | **双 GC 后净存活堆增长 `~0 B`** |
+| `BenchmarkPipeline1HzTick/TrayOnlyClosed`（仅托盘，浮窗与挂件全关） | `~126 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkPipeline1HzTick/DefaultTwoWidgets`（默认 CPU + 内存 2 挂件） | `~192 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkPipeline1HzTick/AllSurfacesOpen`（浮窗 + 4 挂件全开） | `~419 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkSnapshotMailbox_PublishAndConsume` | `~20 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkRingBuffer_Push` | `~4 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkPainter_RenderCacheHit/*`（托盘签名命中短路） | `~23–32 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkPainter_RenderPNGDirty/*`（托盘 32×32 重绘 + PNG 编码） | `~13–38 µs/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkPanelApplySteadyState` / `BenchmarkPanelWarmPaint` | `~137 ns/op` / `~39.5 µs/op` | **`0 B/op`, `0 allocs/op`** |
+| `BenchmarkManagerApply/AllFourOpenRollingTick` | `~183 ns/op` | **`0 B/op`, `0 allocs/op`** |
+| `TestPipelineSustainedHeapStability`（600 模拟 1 Hz 周期 = 10 分钟，覆盖三模式稳态与持续变化负载） | `runtime/metrics` 双 GC 采样 | **稳态 0 次托盘 IPC；持续变化负载净存活堆增长 `~0 B`** |
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
