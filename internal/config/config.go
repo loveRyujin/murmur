@@ -1,8 +1,16 @@
 // Package config manages Murmur's persistent user configuration, schema
 // defaults, bounds normalization, and atomic JSON file storage.
+//
+// Concurrency & UI-thread discipline: [Save] and [SaveDefault] perform
+// synchronous filesystem I/O (including [os.File.Sync]) and MUST NOT be called
+// on a steady-state hot path. When persisting changes asynchronously from the
+// Viva UI main thread, call [Config.Clone] on the UI thread before handing the
+// snapshot to a single background saver goroutine so the UI thread never races
+// on the Widgets map.
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -59,6 +67,49 @@ var (
 
 	// ErrConfigTooLarge indicates that config.json exceeds [MaxConfigBytes].
 	ErrConfigTooLarge = errors.New("config: configuration file exceeds maximum size")
+
+	// ErrCorrupt indicates that config.json contains malformed JSON syntax, a
+	// non-object root value (such as top-level null), or an invalid field type.
+	ErrCorrupt = errors.New("config: configuration file is corrupt")
+)
+
+var loadUnmarshalers = json.JoinUnmarshalers(
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *model.TrayStyle) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*dst = model.StyleBars
+			return nil
+		case '"':
+			var raw string
+			if err := json.UnmarshalDecode(dec, &raw); err != nil {
+				return err
+			}
+			parsed, err := model.ParseTrayStyle(raw)
+			if err != nil {
+				// Unknown style token (e.g. downgraded from a newer Murmur
+				// release): fall back to StyleBars without discarding other user
+				// settings.
+				*dst = model.StyleBars
+				return nil
+			}
+			*dst = parsed
+			return nil
+		default:
+			return errors.ErrUnsupported
+		}
+	}),
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPlacement) error {
+		if dec.PeekKind() == 'n' {
+			// Preserve existing default placement when a widget entry is null
+			// (matching top-level field null semantics).
+			_, err := dec.ReadToken()
+			return err
+		}
+		return errors.ErrUnsupported
+	}),
 )
 
 // WidgetPlacement stores the visibility and desktop screen coordinates of a
@@ -110,25 +161,30 @@ func defaultWidgetPlacement(id model.WidgetID) WidgetPlacement {
 	}
 }
 
-// SampleInterval returns the sampling period as a [time.Duration], clamped to
+// SampleInterval returns the sampling period as a [time.Duration]. Non-positive
+// SampleIntervalMS values resolve to [DefaultSampleIntervalMS] (1000 ms), while
+// positive out-of-range values are clamped to
 // [[MinSampleIntervalMS], [MaxSampleIntervalMS]] so callers passing the result
 // to [time.NewTicker] never observe a non-positive or unbounded duration even
 // on an unnormalized [Config].
 func (c Config) SampleInterval() time.Duration {
-	ms := clampInt(c.SampleIntervalMS, MinSampleIntervalMS, MaxSampleIntervalMS)
+	ms := normalizeIntervalMS(c.SampleIntervalMS)
 	return time.Duration(ms) * time.Millisecond
 }
 
-// Normalize clamps out-of-range fields, resets an invalid [model.TrayStyle] to
-// [model.StyleBars], prunes unrecognized widget identifiers, ensures all four
-// canonical [model.WidgetID] entries exist in Widgets, and clamps widget
-// coordinates to [[MinWidgetCoord], [MaxWidgetCoord]].
+// Normalize defaults non-positive SampleIntervalMS values to
+// [DefaultSampleIntervalMS] and clamps positive values into
+// [[MinSampleIntervalMS], [MaxSampleIntervalMS]], resets an invalid
+// [model.TrayStyle] to [model.StyleBars], prunes unrecognized widget
+// identifiers, ensures all four canonical [model.WidgetID] entries exist in
+// Widgets, and clamps widget coordinates to
+// [[MinWidgetCoord], [MaxWidgetCoord]].
 func (c *Config) Normalize() {
 	if c == nil {
 		return
 	}
 
-	c.SampleIntervalMS = clampInt(c.SampleIntervalMS, MinSampleIntervalMS, MaxSampleIntervalMS)
+	c.SampleIntervalMS = normalizeIntervalMS(c.SampleIntervalMS)
 	if !c.TrayStyle.Valid() {
 		c.TrayStyle = model.StyleBars
 	}
@@ -164,12 +220,21 @@ func (c Config) Clone() Config {
 }
 
 // Equal reports whether c and other contain identical configuration values.
+// Note that a nil Widgets map and an empty Widgets map compare equal under
+// [maps.Equal]; all normalized [Config] values carry a non-nil four-entry map.
 func (c Config) Equal(other Config) bool {
 	return c.SampleIntervalMS == other.SampleIntervalMS &&
 		c.TrayStyle == other.TrayStyle &&
 		c.WidgetsLocked == other.WidgetsLocked &&
 		c.AutoStart == other.AutoStart &&
 		maps.Equal(c.Widgets, other.Widgets)
+}
+
+func normalizeIntervalMS(ms int) int {
+	if ms <= 0 {
+		return DefaultSampleIntervalMS
+	}
+	return clampInt(ms, MinSampleIntervalMS, MaxSampleIntervalMS)
 }
 
 func clampInt(v, low, high int) int {
@@ -187,16 +252,24 @@ func DefaultDir() (string, error) {
 }
 
 // Load reads and normalizes config.json inside dir using [os.Root] to confine
-// file access to dir.
+// file access to dir. Load is strictly read-only and never modifies or renames
+// files on disk.
 //
-// When dir or config.json does not exist, Load returns ([Default], nil) without
-// creating directories or files. On valid JSON, Load unmarshals onto [Default]
-// and calls [Config.Normalize] so omitted fields receive default values and
-// out-of-bounds values are clamped. Corrupt or invalid JSON returns a wrapped
-// descriptive error.
+// Missing directory or config.json returns ([Default], nil). On valid JSON
+// objects, Load unmarshals onto [Default] and calls [Config.Normalize]:
+//   - Omitted or null fields (including per-widget null entries) retain their
+//     [Default] values.
+//   - Unrecognized string tray_style values fall back to [model.StyleBars] so
+//     downgrading from a newer Murmur version preserves other settings.
+//   - Malformed JSON, non-object root values (such as top-level null or []),
+//     or wrong JSON field types fail with an error wrapping [ErrCorrupt].
+//
+// On ANY non-nil error, Load returns ([Default], err) rather than a zero
+// [Config] so callers that log the error and continue startup always receive a
+// safe, normalized configuration.
 func Load(dir string) (Config, error) {
 	if dir == "" {
-		return Config{}, ErrEmptyDir
+		return Default(), ErrEmptyDir
 	}
 
 	root, err := os.OpenRoot(dir)
@@ -204,7 +277,7 @@ func Load(dir string) (Config, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Default(), nil
 		}
-		return Config{}, fmt.Errorf("config: open config root %q: %w", dir, err)
+		return Default(), fmt.Errorf("config: open config root %q: %w", dir, err)
 	}
 	defer func() {
 		_ = root.Close()
@@ -215,13 +288,13 @@ func Load(dir string) (Config, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Default(), nil
 		}
-		return Config{}, fmt.Errorf("config: stat %s in %q: %w", FileName, dir, err)
+		return Default(), fmt.Errorf("config: stat %s in %q: %w", FileName, dir, err)
 	}
 	if !info.Mode().IsRegular() {
-		return Config{}, fmt.Errorf("config: %s in %q is not a regular file", FileName, dir)
+		return Default(), fmt.Errorf("config: %s in %q is not a regular file", FileName, dir)
 	}
 	if info.Size() > MaxConfigBytes {
-		return Config{}, fmt.Errorf(
+		return Default(), fmt.Errorf(
 			"%w: %s in %q has size %d bytes (max %d)",
 			ErrConfigTooLarge,
 			FileName,
@@ -236,7 +309,7 @@ func Load(dir string) (Config, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Default(), nil
 		}
-		return Config{}, fmt.Errorf("config: open %s in %q: %w", FileName, dir, err)
+		return Default(), fmt.Errorf("config: open %s in %q: %w", FileName, dir, err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -244,10 +317,10 @@ func Load(dir string) (Config, error) {
 
 	data, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
 	if err != nil {
-		return Config{}, fmt.Errorf("config: read %s in %q: %w", FileName, dir, err)
+		return Default(), fmt.Errorf("config: read %s in %q: %w", FileName, dir, err)
 	}
 	if len(data) > MaxConfigBytes {
-		return Config{}, fmt.Errorf(
+		return Default(), fmt.Errorf(
 			"%w: %s in %q exceeds %d bytes",
 			ErrConfigTooLarge,
 			FileName,
@@ -256,19 +329,30 @@ func Load(dir string) (Config, error) {
 		)
 	}
 
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return Default(), fmt.Errorf(
+			"%w: parse %s in %q: top-level JSON value must be an object",
+			ErrCorrupt,
+			FileName,
+			dir,
+		)
+	}
+
 	cfg := Default()
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("config: parse %s in %q: %w", FileName, dir, err)
+	if err := json.Unmarshal(data, &cfg, json.WithUnmarshalers(loadUnmarshalers)); err != nil {
+		return Default(), fmt.Errorf("%w: parse %s in %q: %w", ErrCorrupt, FileName, dir, err)
 	}
 	cfg.Normalize()
 	return cfg, nil
 }
 
-// LoadDefault loads Murmur's configuration from [DefaultDir].
+// LoadDefault loads Murmur's configuration from [DefaultDir]. Like [Load], on
+// any non-nil error LoadDefault returns ([Default], err).
 func LoadDefault() (Config, error) {
 	dir, err := DefaultDir()
 	if err != nil {
-		return Config{}, err
+		return Default(), err
 	}
 	return Load(dir)
 }

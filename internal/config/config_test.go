@@ -79,9 +79,10 @@ func TestConfig_SampleInterval(t *testing.T) {
 		ms   int
 		want time.Duration
 	}{
-		{name: "negative clamped to min", ms: -500, want: 250 * time.Millisecond},
-		{name: "zero clamped to min", ms: 0, want: 250 * time.Millisecond},
-		{name: "below min clamped", ms: 100, want: 250 * time.Millisecond},
+		{name: "negative defaults to 1000ms", ms: -5, want: time.Second},
+		{name: "zero defaults to 1000ms", ms: 0, want: time.Second},
+		{name: "positive 1ms clamped to min 250ms", ms: 1, want: 250 * time.Millisecond},
+		{name: "positive 100ms clamped to min 250ms", ms: 100, want: 250 * time.Millisecond},
 		{name: "exact min", ms: 250, want: 250 * time.Millisecond},
 		{name: "default 1000ms", ms: 1000, want: time.Second},
 		{name: "exact max", ms: 10000, want: 10 * time.Second},
@@ -114,20 +115,23 @@ func TestConfig_Normalize(t *testing.T) {
 		want config.Config
 	}{
 		{
-			name: "zero value config populates defaults and clamps interval to min",
+			name: "zero value config populates defaults including 1000ms interval",
 			in:   config.Config{},
-			want: config.Config{
-				SampleIntervalMS: config.MinSampleIntervalMS,
-				TrayStyle:        model.StyleBars,
-				WidgetsLocked:    false,
-				AutoStart:        false,
-				Widgets: map[model.WidgetID]config.WidgetPlacement{
-					model.WidgetCPU:     {Enabled: true},
-					model.WidgetMemory:  {Enabled: true},
-					model.WidgetNetwork: {Enabled: false},
-					model.WidgetDisk:    {Enabled: false},
-				},
-			},
+			want: config.Default(),
+		},
+		{
+			name: "negative sample interval defaults to 1000ms",
+			in:   config.Config{SampleIntervalMS: -5},
+			want: config.Default(),
+		},
+		{
+			name: "positive sub-minimum sample interval clamps to 250ms",
+			in:   config.Config{SampleIntervalMS: 100},
+			want: func() config.Config {
+				cfg := config.Default()
+				cfg.SampleIntervalMS = config.MinSampleIntervalMS
+				return cfg
+			}(),
 		},
 		{
 			name: "clamps high interval and resets out-of-range TrayStyle",
@@ -234,11 +238,14 @@ func TestLoad_MissingDirOrFile(t *testing.T) {
 		}
 	})
 
-	t.Run("empty directory argument returns ErrEmptyDir", func(t *testing.T) {
+	t.Run("empty directory argument returns Default and ErrEmptyDir", func(t *testing.T) {
 		t.Parallel()
-		_, err := config.Load("")
+		got, err := config.Load("")
 		if !errors.Is(err, config.ErrEmptyDir) {
 			t.Fatalf("Load(\"\") error = %v, want ErrEmptyDir", err)
+		}
+		if !got.Equal(config.Default()) {
+			t.Fatalf("Load(\"\") fallback config = %+v, want Default()", got)
 		}
 	})
 }
@@ -297,14 +304,62 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "null widgets and null tray_style restore canonical defaults",
-			raw:  `{"tray_style": null, "widgets": null}`,
+			name: "null widgets, null sample_interval_ms, and null tray_style restore canonical defaults",
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "widgets": null}`,
 			want: config.Default(),
 		},
 		{
-			name: "clamps out-of-bounds values, prunes unknown widgets, and ignores unknown JSON fields",
+			name: "zero and negative sample_interval_ms fall back to 1000ms default",
+			raw:  `{"sample_interval_ms": 0}`,
+			want: config.Default(),
+		},
+		{
+			name: "negative sample_interval_ms falls back to 1000ms while positive 100 clamps to 250ms",
+			raw:  `{"sample_interval_ms": -5, "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.AutoStart = true
+			}),
+		},
+		{
+			name: "unknown string tray_style downgrades to StyleBars while preserving other fields",
+			raw:  `{"sample_interval_ms": 2500, "tray_style": "sparkline_v2", "auto_start": true, "widgets_locked": true, "widgets": {"disk": {"enabled": true, "x": 144, "y": 288, "has_position": true}}}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.SampleIntervalMS = 2500
+				c.TrayStyle = model.StyleBars
+				c.AutoStart = true
+				c.WidgetsLocked = true
+				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
+					Enabled:     true,
+					X:           144,
+					Y:           288,
+					HasPosition: true,
+				}
+			}),
+		},
+		{
+			name: "empty string tray_style downgrades to StyleBars",
+			raw:  `{"tray_style": "", "widgets_locked": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.TrayStyle = model.StyleBars
+				c.WidgetsLocked = true
+			}),
+		},
+		{
+			name: "null per-widget entry preserves default placement for that widget",
+			raw:  `{"widgets": {"cpu": null, "disk": {"enabled": true, "x": 40, "y": 80, "has_position": true}}}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
+					Enabled:     true,
+					X:           40,
+					Y:           80,
+					HasPosition: true,
+				}
+			}),
+		},
+		{
+			name: "clamps positive sub-min interval to 250ms, prunes unknown widgets, and ignores unknown JSON fields",
 			raw: `{
-				"sample_interval_ms": 50,
+				"sample_interval_ms": 100,
 				"tray_style": "text_net",
 				"future_unknown_field": "ignored",
 				"widgets": {
@@ -353,16 +408,21 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		payload   []byte
 		wantErrIs error
 	}{
-		{name: "empty file", payload: []byte{}},
-		{name: "truncated object", payload: []byte(`{"sample_interval_ms":`)},
-		{name: "wrong type for interval", payload: []byte(`{"sample_interval_ms": "fast"}`)},
-		{name: "trailing garbage", payload: []byte(`{"auto_start": true} trailing`)},
-		{name: "duplicate JSON keys", payload: []byte(`{"auto_start": true, "auto_start": false}`)},
-		{
-			name:      "unrecognized tray_style token",
-			payload:   []byte(`{"tray_style": "sparkline"}`),
-			wantErrIs: model.ErrInvalidTrayStyle,
-		},
+		{name: "empty file", payload: []byte{}, wantErrIs: config.ErrCorrupt},
+		{name: "whitespace only", payload: []byte("   \n\t "), wantErrIs: config.ErrCorrupt},
+		{name: "top-level null", payload: []byte("null"), wantErrIs: config.ErrCorrupt},
+		{name: "top-level array", payload: []byte("[]"), wantErrIs: config.ErrCorrupt},
+		{name: "top-level number", payload: []byte("42"), wantErrIs: config.ErrCorrupt},
+		{name: "top-level string", payload: []byte(`"bars"`), wantErrIs: config.ErrCorrupt},
+		{name: "truncated object", payload: []byte(`{"sample_interval_ms":`), wantErrIs: config.ErrCorrupt},
+		{name: "wrong type for interval", payload: []byte(`{"sample_interval_ms": "fast"}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric tray_style rejected", payload: []byte(`{"tray_style": 2}`), wantErrIs: config.ErrCorrupt},
+		{name: "array tray_style rejected", payload: []byte(`{"tray_style": []}`), wantErrIs: config.ErrCorrupt},
+		{name: "object tray_style rejected", payload: []byte(`{"tray_style": {}}`), wantErrIs: config.ErrCorrupt},
+		{name: "boolean tray_style rejected", payload: []byte(`{"tray_style": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "non-object widget placement rejected", payload: []byte(`{"widgets": {"cpu": 123}}`), wantErrIs: config.ErrCorrupt},
+		{name: "trailing garbage", payload: []byte(`{"auto_start": true} trailing`), wantErrIs: config.ErrCorrupt},
+		{name: "duplicate JSON keys", payload: []byte(`{"auto_start": true, "auto_start": false}`), wantErrIs: config.ErrCorrupt},
 		{
 			name:      "oversized config file",
 			payload:   bytes.Repeat([]byte(" "), config.MaxConfigBytes+1),
@@ -379,9 +439,12 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 				t.Fatalf("WriteFile(%q): %v", path, err)
 			}
 
-			_, err := config.Load(dir)
+			got, err := config.Load(dir)
 			if err == nil {
 				t.Fatalf("Load(%q) succeeded on corrupt input %q, want error", dir, tc.name)
+			}
+			if !got.Equal(config.Default()) {
+				t.Fatalf("Load(%q) on error returned %+v, want safe Default()", dir, got)
 			}
 			if !strings.Contains(err.Error(), "config:") {
 				t.Fatalf("Load(%q) error = %q, want descriptive 'config:' context", dir, err.Error())
@@ -389,32 +452,48 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
 				t.Fatalf("Load(%q) error = %v, want errors.Is(_, %v)", dir, err, tc.wantErrIs)
 			}
+			// Read-only invariant: Load must never rename or delete the corrupt file.
+			diskBytes, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatalf("corrupt %s was removed or renamed by Load: %v", config.FileName, readErr)
+			}
+			if !bytes.Equal(diskBytes, tc.payload) {
+				t.Fatalf("Load mutated corrupt %s on disk", config.FileName)
+			}
 		})
 	}
 
-	t.Run("dir is a regular file", func(t *testing.T) {
+	t.Run("dir is a regular file returns Default and error", func(t *testing.T) {
 		t.Parallel()
 		filePath := filepath.Join(t.TempDir(), "not-a-dir")
 		if err := os.WriteFile(filePath, []byte("{}"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		if _, err := config.Load(filePath); err == nil {
+		got, err := config.Load(filePath)
+		if err == nil {
 			t.Fatalf("Load(%q) succeeded when dir is a regular file, want error", filePath)
+		}
+		if !got.Equal(config.Default()) {
+			t.Fatalf("Load(%q) on error = %+v, want Default()", filePath, got)
 		}
 	})
 
-	t.Run("config.json is a subdirectory", func(t *testing.T) {
+	t.Run("config.json is a subdirectory returns Default and error", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, config.FileName), 0o700); err != nil {
 			t.Fatalf("Mkdir: %v", err)
 		}
-		if _, err := config.Load(dir); err == nil {
+		got, err := config.Load(dir)
+		if err == nil {
 			t.Fatalf("Load(%q) succeeded when %s is a directory, want error", dir, config.FileName)
+		}
+		if !got.Equal(config.Default()) {
+			t.Fatalf("Load(%q) on error = %+v, want Default()", dir, got)
 		}
 	})
 
-	t.Run("os.Root blocks symlink escaping config directory", func(t *testing.T) {
+	t.Run("os.Root blocks symlink escaping config directory and returns Default", func(t *testing.T) {
 		t.Parallel()
 		outer := t.TempDir()
 		outsideFile := filepath.Join(outer, "outside.json")
@@ -430,8 +509,12 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 			t.Skipf("symlink creation unsupported in test environment: %v", err)
 		}
 
-		if _, err := config.Load(cfgDir); err == nil {
+		got, err := config.Load(cfgDir)
+		if err == nil {
 			t.Fatal("Load followed symlink escaping os.Root, want error")
+		}
+		if !got.Equal(config.Default()) {
+			t.Fatalf("Load(%q) on error = %+v, want Default()", cfgDir, got)
 		}
 	})
 }
@@ -713,8 +796,10 @@ func TestDefaultDir_AndDefaultWrappers(t *testing.T) {
 	if _, err := config.DefaultDir(); err == nil {
 		t.Fatal("DefaultDir() succeeded with cleared user config env vars, want error")
 	}
-	if _, err := config.LoadDefault(); err == nil {
+	if got, err := config.LoadDefault(); err == nil {
 		t.Fatal("LoadDefault() succeeded with cleared user config env vars, want error")
+	} else if !got.Equal(config.Default()) {
+		t.Fatalf("LoadDefault() on error = %+v, want Default()", got)
 	}
 	if err := config.SaveDefault(custom); err == nil {
 		t.Fatal("SaveDefault() succeeded with cleared user config env vars, want error")
