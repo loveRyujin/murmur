@@ -32,10 +32,10 @@ Code is **not** considered implemented until static checks, modernizer checks, l
    go tool viva vet ./...
    make lint
    ```
-2. Run unit tests with the race detector enabled (and verify `CGO_ENABLED=0` pure-Go packages):
+2. Run unit tests with the race detector enabled (and verify `CGO_ENABLED=0` pure-Go non-Cocoa packages on macOS; note Viva's macOS Cocoa backend requires CGO for packages importing `viva/app` or `viva/ui`, while Windows targets remain 100% `CGO_ENABLED=0`):
    ```bash
    go test -race -v ./...
-   CGO_ENABLED=0 go test ./internal/...
+   CGO_ENABLED=0 go test ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
    ```
 3. Run allocation/performance benchmarks for hot-path packages (e.g., `SnapshotMailbox`, `RingBuffer`, tray painter) when modified:
    ```bash
@@ -95,9 +95,13 @@ Whenever writing, refactoring, or reviewing Go code, consult the following autho
      main
    herdr-app do space.new \
      --folder ~/.herdr/worktrees/murmur/<type>-<short-slug> \
-     --argv '["agy"]' \
-     --task "<scoped assignment; do not spawn subagents; report via herdr-core send <coordinator-id>>" \
      --focus false
+   herdr-core run --bg \
+     --name <worker-name> \
+     --cwd ~/.herdr/worktrees/murmur/<type>-<short-slug> \
+     --label herdr.space=<space-id> \
+     agy --model gemini-4-neon-high --mode auto --dangerously-skip-permissions \
+       -i="<scoped assignment; do not spawn subagents; report via herdr-core send <coordinator-id>>"
    ```
    Monitor and steer interactive worker/reviewer terminals via `herdr-core`:
    ```bash
@@ -112,7 +116,26 @@ Whenever writing, refactoring, or reviewing Go code, consult the following autho
    - `perf/<slug>` — Memory, CPU, or zero-allocation optimizations
    - `docs/<slug>` / `chore/<slug>` — Documentation, build tooling, or configuration
 4. **Scoped Execution**: Perform all file edits, builds, test runs, commits, and code reviews strictly inside the assigned worktree directory.
-5. **Post-Merge Cleanup**: Only after tests pass, multi-model code review is resolved, and the branch is merged into `main`, close the Herdr space (`herdr-app do space.close --id <space-id> --confirmed true`) and remove the worktree (`git -C <repo-root> worktree remove ~/.herdr/worktrees/murmur/<type>-<short-slug>`).
+5. **Remote GitHub PR Merge & Post-Merge Cleanup (NEVER Merge Locally to `main`)**:
+   All merges into `main` MUST go through a GitHub Pull Request so every change has an auditable remote review and merge record:
+   ```bash
+   # 1. Push the verified branch from the worktree:
+   git -C ~/.herdr/worktrees/murmur/<type>-<short-slug> push -u origin <type>/<short-slug>
+
+   # 2. Open a Pull Request summarizing scope, test/bench gates, and 3-model review resolution:
+   gh pr create --base main --head <type>/<short-slug> --title "<type>(<scope>): <summary>" --body "..."
+
+   # 3. Merge remotely on GitHub preserving atomic commits and deleting the remote branch:
+   gh pr merge --merge --delete-branch
+
+   # 4. Fast-forward local main (never local merge + push to main):
+   git -C <repo-root> pull --ff-only origin main
+
+   # 5. Reclaim the Herdr space, worker/reviewer terminals, worktree, and local branch:
+   herdr-app do space.close --id <space-id> --confirmed true
+   git -C <repo-root> worktree remove ~/.herdr/worktrees/murmur/<type>-<short-slug>
+   git -C <repo-root> branch -d <type>/<short-slug>
+   ```
 
 ---
 
@@ -146,32 +169,37 @@ Every commit message MUST follow the [Conventional Commits](https://www.conventi
 
 Single-model self-review is insufficient. Before finalizing or merging any code change, the root coordinator MUST orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles.
 
-### Required Review Panel
+### Required Review Panel (Visible In-Workspace Split Panes)
 
-Dispatch the following three reviewers in parallel within the active worktree directory (either as interactive read-only reviewer panes in the Herdr worktree space or via these exact non-mutating CLI invocations):
+Dispatch the following three heterogeneous reviewers in parallel inside **split panes of the active Herdr worktree space** (`herdr-app do pane.split` beside the worker pane so all reviewers are live and watchable without floating overlays):
 
-1. **OpenAI Codex (`codex`) — Correctness, Concurrency & Edge Cases**
-   Focus: Logic bugs, data races, slice/buffer bounds, error handling, modern Go idioms, and regressions.
+1. **OpenAI Codex (`codex/gpt-6.2-sol`, `high`) — Correctness, Concurrency & Edge Cases**
+   Focus: Logic bugs, data races, slice/buffer bounds, error handling, modern Go idioms, and regressions. Always use **`codex/gpt-6.2-sol`** with `high` reasoning (do NOT use `astra`). If ChatGPT quota is exhausted, fall back to `grok-build agent -p --trust --mode ask --model gpt-5.3-codex-high`.
    ```bash
    # Against base branch (for committed changes in the worktree):
-   codex review --base main
+   codex review --base main -c model="codex/gpt-6.2-sol" -c model_reasoning_effort="high"
 
-   # Or for uncommitted working-tree changes:
-   codex review --uncommitted
+   # Fallback if Codex CLI quota is temporarily reached:
+   grok-build agent -p --trust --mode ask --model gpt-5.3-codex-high \
+     "Review git diff main...HEAD in this worktree for logic bugs, concurrency/race issues, edge cases, and regressions. Report by severity (P0/P1/P2) without modifying files."
    ```
 
-2. **Grok Build (`grok-build`) — Systems Performance & Platform Engineering**
+2. **Grok Build (`grok-4.7-high`) — Systems Performance & Platform Engineering**
    Focus: Zero-allocation discipline, CPU/memory footprint (`< 30 MB` RSS, `0 allocs/frame`), Windows Win32/DWM (`24H2`) & macOS platform semantics, and build hygiene.
    ```bash
-   grok-build agent -p --trust --mode ask \
+   grok-build agent -p --trust --mode ask --model grok-4.7-high \
      "Review git diff main...HEAD (and any uncommitted changes) in this worktree. Audit zero-allocation hot paths, memory footprint, Viva main-thread safety, modern Go stdlib usage, and Windows/macOS platform edge cases. Report findings ranked by severity without modifying files."
    ```
 
-3. **Antigravity with Claude Opus 5.5 (`agy`) — Architecture, Invariants & Maintainability**
+3. **Claude Opus (`claude-opus-5-5-high` via `agy`, fallback `claude-opus-5-thinking-high` via `grok-build`) — Architecture, Invariants & Maintainability**
    Focus: Architectural coherence, API boundaries, subtle state-lifecycle bugs, modern Go style compliance, security/user-mode constraints, and test completeness.
    ```bash
    agy --mode plan --model claude-opus-5-5-high \
      -p="Perform an independent architectural and code quality review of all changes relative to main. Check adherence to AGENTS.md (including modern Go standards) and docs/architecture.md, verify test adequacy, and list concrete issues by severity (P0/P1/P2)."
+
+   # Fallback if agy third-party Opus quota is exhausted:
+   grok-build agent -p --trust --mode ask --model claude-opus-5-thinking-high \
+     "Perform an independent architectural and code quality review of git diff main...HEAD. Check adherence to AGENTS.md and docs/architecture.md, verify test adequacy, and list concrete issues by severity (P0/P1/P2) without modifying files."
    ```
 
 ### Review Triage & Resolution Protocol
@@ -194,4 +222,5 @@ Before declaring any development task complete, verify every item below:
 - [ ] **Modern Go & Architecture**: Implementation follows modern Go conventions (`go fix -diff ./...` is clean) and honors main-thread UI rules, `0 allocs` hot paths, and `CGO_ENABLED=0` user-mode constraints.
 - [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass.
 - [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, bisect-safe commits (`go mod tidy -diff` clean on every commit) with Conventional Commit messages (`<type>(<scope>): <summary>`).
-- [ ] **Multi-Model Review**: Cross-reviews via `codex`, `grok-build`, and `agy` (`claude-opus-5-5-high`) were executed in Herdr worktree panes, and all `P0`/`P1` issues are resolved.
+- [ ] **Multi-Model Review**: Cross-reviews across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus were executed in Herdr worktree split panes, and all `P0`/`P1` issues are resolved.
+- [ ] **Remote GitHub PR Merge**: Branch was pushed to `origin`, merged remotely via GitHub PR (`gh pr create` + `gh pr merge --merge --delete-branch`), local `main` fast-forwarded via `git pull --ff-only`, and the worktree + Herdr space cleaned up.
