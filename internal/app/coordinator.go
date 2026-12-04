@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,8 +27,17 @@ const (
 	// viva.toml) used for per-user single-instance coordination.
 	AppID = "io.github.loveryujin.murmur"
 
-	keeperWindowTitle = "MurmurHost"
+	// keeperWindowTitle is used for the hidden 1x1 event-loop keep-alive window
+	// so macOS Viva's generated application menu displays "Hide Murmur" and
+	// "Quit Murmur" while remaining distinct from widget titles
+	// ("MurmurWidget_*") and the Preferences window ("Murmur Preferences").
+	keeperWindowTitle = "Murmur"
 )
+
+type wakeTarget struct {
+	rt  Runtime
+	inv *vivaapp.Invalidator
+}
 
 // Options configures a Murmur application [Coordinator].
 type Options struct {
@@ -75,10 +85,23 @@ type Options struct {
 //
 // Threading model:
 //   - [Coordinator.Start], UI interaction methods, and [Coordinator.Shutdown]
-//     run on Viva's UI main thread (or after RunApplication returns).
+//     run on Viva's UI main thread.
+//   - [Coordinator.ShutdownBackground] performs safe non-UI teardown (stopping
+//     the sampler and flushing/closing [ConfigSaver]) after Viva's event loop
+//     has already exited.
 //   - [Coordinator.HandleSecondLaunch] and [Coordinator.PublishSnapshot] are
-//     safe to invoke from any background goroutine and wake the UI thread via
-//     [Runtime.Post].
+//     safe to invoke from any background goroutine.
+//
+// 1 Hz wake mechanism (Viva v0.6.10):
+//   - [Coordinator.PublishSnapshot] / Sampler ticks publish into
+//     [collector.SnapshotMailbox] and wake the UI thread via the hidden keeper
+//     window's [vivaapp.Invalidator.Invalidate] + OnWake callback rather than
+//     [vivaapp.Application.Post] (whose internal posts = posts[1:] queue
+//     reallocates on steady-state single-item drains).
+//   - Verified in Viva v0.6.10 on both Windows (hiddenByShow triggers OnRedraw
+//     -> OnWake with visibilityGate.skipPaint()) and macOS (occluded hidden
+//     window runs OnWake and skips Metal rendering on empty frames), achieving
+//     0 allocs/tick and 0 GPU submissions while hidden.
 //
 // Do not copy a Coordinator after construction.
 type Coordinator struct {
@@ -89,9 +112,10 @@ type Coordinator struct {
 	cfg   config.Config
 	saver *ConfigSaver
 
-	runtime     Runtime
-	platformMgr platform.WidgetWindowManager
-	autoStart   platform.AutoStartManager
+	runtime       Runtime
+	platformMgr   platform.WidgetWindowManager
+	autoStart     platform.AutoStartManager
+	hasStatusItem bool
 
 	store         *MetricsStore
 	mailbox       *collector.SnapshotMailbox
@@ -113,9 +137,13 @@ type Coordinator struct {
 	settingsSeq  uint64
 
 	keeperWin Window
+	keeperInv *vivaapp.Invalidator
 
-	// Coalesced zero-allocation wake state. drainFn is bound once in
-	// NewCoordinator so background ticks never allocate a per-tick closure.
+	// Coalesced zero-allocation wake state. wake is published atomically so
+	// PublishSnapshot / onSample are race-free from any goroutine without
+	// locking. drainFn is bound once in NewCoordinator to avoid per-tick
+	// closure allocations.
+	wake           atomic.Pointer[wakeTarget]
 	wakePending    atomic.Bool
 	drainFn        func()
 	secondLaunchFn func()
@@ -175,6 +203,8 @@ func (c *Coordinator) Start(rt Runtime) error {
 	// A 1x1 transparent, immediately hidden WindowNotification keeps the native
 	// loop alive with zero taskbar/Alt+Tab presence, zero focus theft, and zero
 	// steady-state GPU redraws even when all desktop widgets are disabled.
+	// Its Invalidator + OnWake also provides the 0-alloc 1 Hz wake path.
+	keeperInv := new(vivaapp.Invalidator)
 	keeper, err := rt.OpenWindow(vivaapp.Config{
 		Title:       keeperWindowTitle,
 		Width:       1,
@@ -184,19 +214,25 @@ func (c *Coordinator) Start(rt Runtime) error {
 		WindowMode:  vivaapp.WindowNotification,
 		Transparent: true,
 		ClearColor:  vivaapp.Color{},
+		Invalidator: keeperInv,
+		OnWake:      c.drainFn,
 		OnCloseRequest: func(allow func()) {
-			if c.quitting.Load() {
-				allow()
-			}
+			// The keeper is a hidden 1x1 tool window, so WM_CLOSE only arrives
+			// from OS logoff/shutdown or an explicit system close. Trigger
+			// graceful teardown and allow close so OS shutdown is never blocked.
+			c.RequestQuit()
+			allow()
 		},
 	}, nil)
 	if err != nil {
-		c.started.Store(false)
 		c.runtime = nil
+		c.started.Store(false)
 		return fmt.Errorf("app: open keep-alive window: %w", err)
 	}
 	keeper.Hide()
 	c.keeperWin = keeper
+	c.keeperInv = keeperInv
+	c.wake.Store(&wakeTarget{rt: rt, inv: keeperInv})
 
 	c.saver = c.newConfigSaver()
 
@@ -233,14 +269,14 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnQuit:         c.RequestQuit,
 	})
 
-	hasStatusItem := false
+	c.hasStatusItem = false
 	statusCfg := c.trayCtrl.StatusItemConfig(c.cfg.TrayStyle, collector.Snapshot{})
 	sink, statusErr := rt.AddStatusItem(statusCfg)
 	if statusErr != nil {
 		c.logWarn("status item unavailable", slog.Any("err", statusErr))
 	} else if sink != nil {
 		c.trayCtrl.Attach(sink)
-		hasStatusItem = true
+		c.hasStatusItem = true
 	}
 
 	if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
@@ -250,7 +286,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 
 	// If no status area is available and no desktop widgets are visible, open
 	// Preferences so the user has an interactive window.
-	if !hasStatusItem && c.widgetMgr.OpenCount() == 0 {
+	if !c.hasStatusItem && c.widgetMgr.OpenCount() == 0 {
 		c.OpenSettings()
 	}
 
@@ -326,7 +362,7 @@ func (c *Coordinator) Sampler() *collector.Sampler {
 
 // PublishSnapshot publishes snap into the coordinator's mailbox and schedules
 // a coalesced UI-thread wakeup without allocating per-tick closures. Safe to
-// call from any goroutine after [Coordinator.Start].
+// call concurrently from any goroutine at any point in the lifecycle.
 func (c *Coordinator) PublishSnapshot(snap *collector.Snapshot) {
 	if snap == nil || c.quitting.Load() {
 		return
@@ -361,7 +397,7 @@ func (c *Coordinator) TogglePanel(anchor vivaapp.StatusAnchor) {
 	if c.quitting.Load() || c.runtime == nil || c.panelView == nil {
 		return
 	}
-	if c.panelView.Open() || (c.panelWin != nil && !c.panelWin.Closed()) {
+	if c.panelOpen() {
 		c.closePanel()
 		return
 	}
@@ -378,7 +414,7 @@ func (c *Coordinator) OpenSettings() {
 
 	c.reconcileAutoStart()
 
-	if c.settingsWin != nil && !c.settingsWin.Closed() {
+	if c.settingsOpen() {
 		c.settingsWin.Show()
 		return
 	}
@@ -423,20 +459,24 @@ func (c *Coordinator) OpenSettings() {
 
 // ResetWidgetPositions clears saved widget coordinates across configuration,
 // preferences, and open desktop widgets, reopening active widgets at OS default
-// placement and persisting the change asynchronously. Must run on Viva's UI
-// main thread.
+// placement and persisting any config changes asynchronously. Must run on
+// Viva's UI main thread.
 func (c *Coordinator) ResetWidgetPositions() error {
 	if c.quitting.Load() {
 		return nil
 	}
+	clearedAny := false
 	for _, id := range model.AllWidgetIDs() {
 		placement := c.cfg.Widgets[id]
-		placement.X = 0
-		placement.Y = 0
-		placement.HasPosition = false
-		c.cfg.Widgets[id] = placement
+		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
+			placement.X = 0
+			placement.Y = 0
+			placement.HasPosition = false
+			c.cfg.Widgets[id] = placement
+			clearedAny = true
+		}
 	}
-	if c.settingsView != nil {
+	if clearedAny && c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
 	}
 	var err error
@@ -444,7 +484,9 @@ func (c *Coordinator) ResetWidgetPositions() error {
 		err = c.widgetMgr.ResetPositions()
 		c.hydrateOpenWidgets()
 	}
-	c.persistConfig()
+	if clearedAny {
+		c.persistConfig()
+	}
 	return err
 }
 
@@ -475,11 +517,13 @@ func (c *Coordinator) RequestQuit() {
 
 // Shutdown stops the background sampler, flushes pending widget positions,
 // closes all open windows, removes the status item, flushes and closes the
-// async config saver, and signals Viva's event loop to exit. Shutdown is
-// idempotent.
+// async config saver, and signals Viva's event loop to exit. Must run on Viva's
+// UI main thread (while the event loop is active) or before [Coordinator.Start].
+// Shutdown is idempotent.
 func (c *Coordinator) Shutdown() error {
 	c.shutdownOnce.Do(func() {
 		c.quitting.Store(true)
+		c.wake.Store(nil)
 
 		c.launchMu.Lock()
 		rt := c.launchRuntime
@@ -521,6 +565,33 @@ func (c *Coordinator) Shutdown() error {
 		}
 		if rt != nil {
 			rt.Quit()
+		}
+	})
+	return c.shutdownErr
+}
+
+// ShutdownBackground performs safe non-UI teardown after Viva's native event
+// loop has already exited (stopping the background sampler and flushing/closing
+// [ConfigSaver] without touching native windows or status items). If
+// [Coordinator.Shutdown] already ran during the event loop, ShutdownBackground
+// is a no-op returning the prior shutdown error.
+func (c *Coordinator) ShutdownBackground() error {
+	c.shutdownOnce.Do(func() {
+		c.quitting.Store(true)
+		c.wake.Store(nil)
+
+		c.launchMu.Lock()
+		c.launchRuntime = nil
+		c.pendingSecondLaunch = false
+		c.launchMu.Unlock()
+
+		if c.samplerCancel != nil {
+			c.samplerCancel()
+		}
+		c.samplerWG.Wait()
+
+		if c.saver != nil {
+			c.shutdownErr = c.saver.Close()
 		}
 	})
 	return c.shutdownErr
@@ -597,16 +668,17 @@ func (c *Coordinator) onSample(_ *collector.Snapshot) {
 	if !c.wakePending.CompareAndSwap(false, true) {
 		return
 	}
-	if c.runtime == nil {
+	target := c.wake.Load()
+	if target == nil {
 		c.wakePending.Store(false)
 		return
 	}
-	c.runtime.Post(c.drainFn)
+	target.rt.Wake(target.inv)
 }
 
 func (c *Coordinator) drainMailbox() {
 	// Clear wakePending BEFORE Consume so any concurrent Publish racing with
-	// Consume either is observed by this Consume or triggers a fresh Post.
+	// Consume either is observed by this Consume or triggers a fresh Wake.
 	c.wakePending.Store(false)
 	if c.quitting.Load() {
 		return
@@ -635,6 +707,29 @@ func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
 	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
 		c.widgetMgr.Apply(snap, c.store.HistoryViews())
 	}
+}
+
+func (c *Coordinator) panelOpen() bool {
+	return (c.panelView != nil && c.panelView.Open()) || (c.panelWin != nil && !c.panelWin.Closed())
+}
+
+func (c *Coordinator) settingsOpen() bool {
+	return c.settingsWin != nil && !c.settingsWin.Closed()
+}
+
+func (c *Coordinator) quitIfNoVisibleSurfaceWithoutTray() {
+	if c.hasStatusItem || c.quitting.Load() {
+		return
+	}
+	if c.settingsOpen() || c.panelOpen() {
+		return
+	}
+	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
+		return
+	}
+	// Without a status area icon, closing the last visible window would leave
+	// an unreachable hidden keeper process alive; exit cleanly instead.
+	c.RequestQuit()
 }
 
 func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
@@ -700,6 +795,7 @@ func (c *Coordinator) handlePanelClosed(seq uint64) {
 	if c.panelView != nil {
 		c.panelView.SetOpen(false)
 	}
+	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
 func (c *Coordinator) closeSettings() {
@@ -717,11 +813,13 @@ func (c *Coordinator) handleSettingsClosed(seq uint64) {
 	}
 	c.settingsSeq++
 	c.settingsWin = nil
+	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
 func (c *Coordinator) closeKeeper() {
 	win := c.keeperWin
 	c.keeperWin = nil
+	c.keeperInv = nil
 	if win != nil && !win.Closed() {
 		win.Close()
 	}
@@ -740,7 +838,7 @@ func (c *Coordinator) handleSecondLaunchUI() {
 	if c.quitting.Load() || c.runtime == nil {
 		return
 	}
-	if c.settingsWin != nil && !c.settingsWin.Closed() {
+	if c.settingsOpen() {
 		c.settingsWin.Show()
 		return
 	}
@@ -786,16 +884,15 @@ func (c *Coordinator) cycleTrayStyle() {
 }
 
 func nextTrayStyle(cur model.TrayStyle) model.TrayStyle {
-	switch cur {
-	case model.StyleBars:
-		return model.StyleRing
-	case model.StyleRing:
-		return model.StyleTextLoad
-	case model.StyleTextLoad:
-		return model.StyleTextNet
-	default:
+	styles := model.AllTrayStyles()
+	if len(styles) == 0 {
 		return model.StyleBars
 	}
+	idx := slices.Index(styles, cur)
+	if idx < 0 {
+		return styles[0]
+	}
+	return styles[(idx+1)%len(styles)]
 }
 
 func (c *Coordinator) onTrayToggleLock(locked bool) {
@@ -813,6 +910,9 @@ func (c *Coordinator) toggleWidgetsLockFromPanel() {
 }
 
 func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
+	if c.cfg.WidgetsLocked == locked {
+		return
+	}
 	c.cfg.WidgetsLocked = locked
 	if syncTray && c.trayCtrl != nil {
 		c.trayCtrl.SetWidgetsLocked(locked)
@@ -842,6 +942,10 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	next.Normalize()
 
 	prev := c.cfg
+	if next.Equal(prev) {
+		return
+	}
+
 	styleChanged := next.TrayStyle != prev.TrayStyle
 	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
 	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
@@ -873,7 +977,7 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	// Settings.resetWidgetPositions emits OnChange (clearing HasPosition only)
 	// immediately followed by OnResetWidgetPositions. Skip SyncConfig here when
 	// only saved coordinates were cleared so widgets do not close and reopen
-	// twice before onSettingsResetWidgetPositions calls widgetMgr.ResetPositions.
+	// twice before onSettingsResetWidgetPositions calls ResetWidgetPositions.
 	onlyPositionsCleared := widgetsChanged && !enablementChanged && !lockChanged && allPositionsClearedOnly(prev.Widgets, next.Widgets)
 	if c.widgetMgr != nil && (lockChanged || (widgetsChanged && !onlyPositionsCleared)) {
 		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
@@ -886,13 +990,9 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 }
 
 func (c *Coordinator) onSettingsResetWidgetPositions() {
-	if c.quitting.Load() || c.widgetMgr == nil {
-		return
-	}
-	if err := c.widgetMgr.ResetPositions(); err != nil {
+	if err := c.ResetWidgetPositions(); err != nil {
 		c.logWarn("reset widget positions failed", slog.Any("err", err))
 	}
-	c.hydrateOpenWidgets()
 }
 
 func (c *Coordinator) onSettingsToggleAutoStart(enabled bool) error {
@@ -916,8 +1016,8 @@ func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
 	c.cfg.Widgets[id] = placement
 
 	// Keep Settings in sync so "Reset Widget Positions" observes dragged
-	// coordinates immediately without requiring a reopen.
-	if !c.quitting.Load() && c.settingsView != nil {
+	// coordinates immediately without wiping an active auto-start error banner.
+	if !c.quitting.Load() && c.settingsView != nil && c.settingsView.AutoStartError() == "" {
 		c.settingsView.SetConfig(c.cfg)
 	}
 	c.persistConfig()

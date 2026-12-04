@@ -65,7 +65,7 @@ func BenchmarkDrainMailboxOpenPanelAndWidgets(b *testing.B) {
 }
 
 func BenchmarkPublishAndDrainMailbox(b *testing.B) {
-	rt := &fakeRuntime{posts: make([]func(), 0, 8)}
+	rt := &fakeRuntime{}
 	coord := NewCoordinator(Options{
 		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
 		SaveConfig:     func(config.Config) error { return nil },
@@ -78,13 +78,11 @@ func BenchmarkPublishAndDrainMailbox(b *testing.B) {
 
 	snap := sampleSnapshot(38, 62, 512_000, 128_000)
 	coord.PublishSnapshot(&snap)
-	rt.drainPosts()
+	rt.drainWakes()
 
 	b.ReportAllocs()
 	for b.Loop() {
 		coord.PublishSnapshot(&snap)
-		fn := rt.posts[0]
-		rt.posts = rt.posts[:0]
-		fn()
+		rt.drainWakes()
 	}
 }

@@ -137,19 +137,31 @@ func (s *fakeStatusItem) Remove() {
 	s.mu.Unlock()
 }
 
-// fakeRuntime implements Runtime with an explicit Post queue so tests can
-// verify coalesced wakeups and UI-thread execution deterministically.
+// fakeRuntime implements Runtime with realistic Viva semantics:
+//   - Wake(inv) coalesces a zero-allocation OnWake flag for the window owning
+//     inv (matching Viva's platform.Waker + Invalidator.Invalidate).
+//   - Post(fn) queues closures with posts = posts[1:] (matching Viva's
+//     Application.Post) so benchmarks never mask Post slice allocations.
 type fakeRuntime struct {
 	mu          sync.Mutex
 	windows     []*fakeWindow
 	statusItems []*fakeStatusItem
+	openWinErr  error
 	statusErr   error
 	posts       []func()
 	postCount   atomic.Int64
+	wakeCount   atomic.Int64
+	wakeInv     atomic.Pointer[vivaapp.Invalidator]
 	quitCalled  atomic.Int32
 }
 
 func (r *fakeRuntime) OpenWindow(cfg vivaapp.Config, _ *gfx.Canvas) (Window, error) {
+	r.mu.Lock()
+	err := r.openWinErr
+	r.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	w := &fakeWindow{cfg: cfg}
 	r.mu.Lock()
 	r.windows = append(r.windows, w)
@@ -180,7 +192,8 @@ func (r *fakeRuntime) Wake(inv *vivaapp.Invalidator) {
 	if inv == nil {
 		return
 	}
-	inv.Invalidate()
+	r.wakeCount.Add(1)
+	r.wakeInv.Store(inv)
 }
 
 func (r *fakeRuntime) Post(fn func()) {
@@ -195,6 +208,27 @@ func (r *fakeRuntime) Post(fn func()) {
 
 func (r *fakeRuntime) Quit() {
 	r.quitCalled.Add(1)
+}
+
+func (r *fakeRuntime) drainWakes() int {
+	inv := r.wakeInv.Swap(nil)
+	if inv == nil {
+		return 0
+	}
+	r.mu.Lock()
+	var target *fakeWindow
+	for _, w := range slices.Backward(r.windows) {
+		if w.cfg.Invalidator == inv && !w.Closed() {
+			target = w
+			break
+		}
+	}
+	r.mu.Unlock()
+	if target == nil {
+		return 0
+	}
+	target.triggerWake()
+	return 1
 }
 
 func (r *fakeRuntime) drainPosts() int {
@@ -218,6 +252,17 @@ func (r *fakeRuntime) findWindowByTitle(title string) *fakeWindow {
 	defer r.mu.Unlock()
 	for _, w := range slices.Backward(r.windows) {
 		if w.cfg.Title == title {
+			return w
+		}
+	}
+	return nil
+}
+
+func (r *fakeRuntime) findWindow(title string, mode vivaapp.WindowMode) *fakeWindow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, w := range slices.Backward(r.windows) {
+		if w.cfg.Title == title && w.cfg.WindowMode == mode {
 			return w
 		}
 	}
@@ -357,7 +402,50 @@ func sampleSnapshot(cpu float32, mem float32, down, up float64) collector.Snapsh
 	return snap
 }
 
-func TestCoordinatorCorruptConfigFallbackAndKeeperWindow(t *testing.T) {
+func TestCoordinatorStartFailurePathsAndShutdownBeforeStart(t *testing.T) {
+	t.Parallel()
+
+	// Shutdown and ShutdownBackground before Start must be safe no-ops.
+	unstarted1 := NewCoordinator(Options{DisableSampler: true})
+	if err := unstarted1.Shutdown(); err != nil {
+		t.Fatalf("Shutdown before Start error = %v", err)
+	}
+	unstarted2 := NewCoordinator(Options{DisableSampler: true})
+	if err := unstarted2.ShutdownBackground(); err != nil {
+		t.Fatalf("ShutdownBackground before Start error = %v", err)
+	}
+
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+
+	// Nil runtime fails with ErrNilRuntime.
+	if err := coord.Start(nil); !errors.Is(err, ErrNilRuntime) {
+		t.Fatalf("Start(nil) error = %v, want %v", err, ErrNilRuntime)
+	}
+
+	// Keeper OpenWindow failure must roll back started state so a retry succeeds.
+	wantErr := errors.New("graphics unavailable")
+	failRT := &fakeRuntime{openWinErr: wantErr}
+	if err := coord.Start(failRT); !errors.Is(err, wantErr) {
+		t.Fatalf("Start(failing keeper) error = %v, want %v", err, wantErr)
+	}
+
+	okRT := &fakeRuntime{}
+	if err := coord.Start(okRT); err != nil {
+		t.Fatalf("retry Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Duplicate Start fails with ErrAlreadyStarted.
+	if err := coord.Start(okRT); !errors.Is(err, ErrAlreadyStarted) {
+		t.Fatalf("second Start() error = %v, want %v", err, ErrAlreadyStarted)
+	}
+}
+
+func TestCoordinatorCorruptConfigFallbackAndKeeperCloseRequest(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -373,30 +461,36 @@ func TestCoordinatorCorruptConfigFallbackAndKeeperWindow(t *testing.T) {
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
-	t.Cleanup(func() { _ = coord.Shutdown() })
 
 	want := config.Default()
 	if got := coord.Config(); !got.Equal(want) {
 		t.Fatalf("Config() after corrupt file = %+v, want default %+v", got, want)
 	}
 
-	// Hidden keeper window keeps Viva's native loop alive even if all widgets are off.
-	keeper := rt.findWindowByTitle(keeperWindowTitle)
+	// Hidden keeper window uses "Murmur" title (for macOS app menu),
+	// WindowNotification mode, and starts immediately hidden.
+	keeper := rt.findWindow(keeperWindowTitle, vivaapp.WindowNotification)
 	if keeper == nil {
 		t.Fatal("keep-alive window was not opened")
 	}
-	if keeper.cfg.WindowMode != vivaapp.WindowNotification {
-		t.Errorf("keeper WindowMode = %v, want WindowNotification", keeper.cfg.WindowMode)
+	if keeper.cfg.Title != "Murmur" {
+		t.Errorf("keeper Title = %q, want %q", keeper.cfg.Title, "Murmur")
 	}
 	if !keeper.hidden {
 		t.Error("keeper window was not immediately hidden")
 	}
 
-	// Stray OnCloseRequest must be blocked until Shutdown.
+	// OS logoff / WM_CLOSE on keeper must trigger graceful Shutdown and call allow().
 	allowed := false
 	keeper.cfg.OnCloseRequest(func() { allowed = true })
-	if allowed {
-		t.Fatal("keeper OnCloseRequest allowed close while not quitting")
+	if !allowed {
+		t.Fatal("keeper OnCloseRequest did not call allow() (would block OS logoff)")
+	}
+	if rt.quitCalled.Load() != 1 {
+		t.Errorf("keeper OnCloseRequest quit count = %d, want 1", rt.quitCalled.Load())
+	}
+	if !rt.statusItems[0].removed {
+		t.Error("keeper OnCloseRequest did not remove status item during graceful shutdown")
 	}
 }
 
@@ -426,18 +520,21 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 		t.Fatal("Panel should start closed")
 	}
 
-	// Publish 5 rapid snapshots before UI drains the Post queue: must coalesce
-	// into a single Post wakeup carrying the newest snapshot.
+	// Publish 5 rapid snapshots before UI drains the keeper wake: must coalesce
+	// into a single keeper Wake(inv) carrying the newest snapshot and 0 Post calls.
 	for i := range 5 {
 		snap := sampleSnapshot(float32(10+i*10), 40, float64(1000*(i+1)), float64(500*(i+1)))
 		coord.PublishSnapshot(&snap)
 	}
-	if got := rt.postCount.Load(); got != 1 {
-		t.Fatalf("coalesced Post count = %d, want 1", got)
+	if got := rt.wakeCount.Load(); got != 1 {
+		t.Fatalf("coalesced Wake count = %d, want 1", got)
+	}
+	if got := rt.postCount.Load(); got != 0 {
+		t.Fatalf("1 Hz wake unexpectedly called Application.Post %d times", got)
 	}
 
-	// Drain on UI thread.
-	rt.drainPosts()
+	// Drain keeper OnWake on UI thread.
+	rt.drainWakes()
 
 	if coord.Store().SampleCount() != 1 {
 		t.Fatalf("Store.SampleCount() = %d, want 1 coalesced sample", coord.Store().SampleCount())
@@ -457,7 +554,7 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 	if !coord.Panel().Open() {
 		t.Fatal("Panel did not open on status item click")
 	}
-	panelWin := rt.findWindowByTitle("Murmur")
+	panelWin := rt.findWindow("Murmur", vivaapp.WindowPanel)
 	if panelWin == nil || panelWin.Closed() {
 		t.Fatal("Panel window not found")
 	}
@@ -498,7 +595,6 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	desktop := newFakeDesktopPlatform()
 	rt := &fakeRuntime{}
 
-	// Real sampler with nil-fast probes (interval verified via SetInterval).
 	coord := NewCoordinator(Options{
 		ConfigDir:        dir,
 		Platform:         desktop,
@@ -621,6 +717,16 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 		t.Fatalf("CPU widget reopen count on reset = %d, want +1 (no double reopen)", afterResetCount-beforeResetCount)
 	}
 
+	// Direct ResetWidgetPositions clears dragged positions and reopens once.
+	cpuWin = rt.findWindowByTitle(widget.TitleCPU)
+	cpuWin.triggerFrameChange(gfx.Rect{X: 500, Y: 220, Width: 220, Height: 120})
+	if err := coord.ResetWidgetPositions(); err != nil {
+		t.Fatalf("ResetWidgetPositions() error = %v", err)
+	}
+	if p := coord.Config().Widgets[model.WidgetCPU]; p.HasPosition || p.X != 0 || p.Y != 0 {
+		t.Fatalf("CPU placement after direct ResetWidgetPositions = %+v, want cleared", p)
+	}
+
 	// 6. AutoStart toggle error propagation.
 	autoStart.mu.Lock()
 	autoStart.setErr = errors.New("registry denied")
@@ -651,6 +757,35 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	}
 }
 
+func TestCoordinatorNoopConfigMutationsSkipRedundantSaves(t *testing.T) {
+	t.Parallel()
+
+	var saveCalls atomic.Int32
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig: func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig: func(config.Config) error {
+			saveCalls.Add(1)
+			return nil
+		},
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// No-op lock toggle and no-op Settings OnChange must not persist.
+	coord.applyWidgetsLocked(false, true)
+	coord.onSettingsChange(coord.Config())
+	if err := coord.FlushConfig(t.Context()); err != nil {
+		t.Fatalf("FlushConfig() error = %v", err)
+	}
+	if got := saveCalls.Load(); got != 0 {
+		t.Fatalf("saveCalls after no-op updates = %d, want 0", got)
+	}
+}
+
 func TestCoordinatorSecondInstanceWakeup(t *testing.T) {
 	t.Parallel()
 
@@ -675,7 +810,7 @@ func TestCoordinatorSecondInstanceWakeup(t *testing.T) {
 	if !coord.Panel().Open() {
 		t.Fatal("second launch did not open Details Panel")
 	}
-	panelWin := rt.findWindowByTitle("Murmur")
+	panelWin := rt.findWindow("Murmur", vivaapp.WindowPanel)
 	if panelWin == nil {
 		t.Fatal("Panel window missing after second launch")
 	}
@@ -732,6 +867,9 @@ func TestCoordinatorShutdownFlushesPendingWidgetPositionAndClosesAll(t *testing.
 	if err := coord.Shutdown(); err != nil {
 		t.Fatalf("second Shutdown() error = %v", err)
 	}
+	if err := coord.ShutdownBackground(); err != nil {
+		t.Fatalf("ShutdownBackground after Shutdown error = %v", err)
+	}
 
 	if rt.quitCalled.Load() != 1 {
 		t.Errorf("Runtime.Quit() count = %d, want 1", rt.quitCalled.Load())
@@ -762,6 +900,45 @@ func TestCoordinatorShutdownFlushesPendingWidgetPositionAndClosesAll(t *testing.
 	}
 }
 
+func TestCoordinatorShutdownBackgroundStopsSamplerAndFlushesWithoutUI(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		ConfigDir: dir,
+		SamplerConfig: collector.SamplerConfig{
+			Host: staticHostProvider{},
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	// Queue a config change, then run ShutdownBackground (simulating post-loop teardown).
+	coord.cycleTrayStyle()
+	if err := coord.ShutdownBackground(); err != nil {
+		t.Fatalf("ShutdownBackground() error = %v", err)
+	}
+
+	// Post-loop teardown must NOT call UI-thread Quit or Remove on dead loop.
+	if rt.quitCalled.Load() != 0 {
+		t.Errorf("ShutdownBackground called Runtime.Quit() %d times, want 0", rt.quitCalled.Load())
+	}
+	if rt.statusItems[0].removed {
+		t.Error("ShutdownBackground unexpectedly called StatusItem.Remove() after loop exit")
+	}
+
+	// Config change must still have been flushed to disk.
+	persisted, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if persisted.TrayStyle != model.StyleRing {
+		t.Fatalf("persisted TrayStyle = %v, want StyleRing", persisted.TrayStyle)
+	}
+}
+
 func TestCoordinatorPreviewAutoStartPreservesConfig(t *testing.T) {
 	t.Parallel()
 
@@ -789,7 +966,7 @@ func TestCoordinatorPreviewAutoStartPreservesConfig(t *testing.T) {
 	}
 }
 
-func TestCoordinatorPanelHeaderActionsAndNoStatusAreaFallback(t *testing.T) {
+func TestCoordinatorPanelHeaderActionsAndNoStatusAreaQuitOnClose(t *testing.T) {
 	t.Parallel()
 
 	allDisabled := config.Default()
@@ -808,9 +985,9 @@ func TestCoordinatorPanelHeaderActionsAndNoStatusAreaFallback(t *testing.T) {
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start() with ErrNoStatusArea error = %v", err)
 	}
-	t.Cleanup(func() { _ = coord.Shutdown() })
 
-	if rt.findWindowByTitle(settings.WindowTitle) == nil {
+	settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+	if settingsWin == nil {
 		t.Fatal("expected Preferences window fallback when status area unavailable and 0 widgets open")
 	}
 
@@ -827,10 +1004,86 @@ func TestCoordinatorPanelHeaderActionsAndNoStatusAreaFallback(t *testing.T) {
 	if rt.drainPosts() != 1 {
 		t.Error("postOpenSettings did not defer OpenSettings via Runtime.Post")
 	}
+
+	// Closing Preferences when !hasStatusItem and 0 widgets are open MUST quit
+	// cleanly instead of leaving an unreachable hidden keeper process alive.
+	settingsWin.Close()
+	if rt.quitCalled.Load() != 1 {
+		t.Fatalf("closing last visible window without status area quit count = %d, want 1", rt.quitCalled.Load())
+	}
+}
+
+func TestCoordinatorNoStatusAreaKeepsRunningWhenWidgetsOpen(t *testing.T) {
+	t.Parallel()
+
+	rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Default config has CPU + Memory widgets open, so opening and closing
+	// Settings without a status item must NOT quit the application.
+	coord.OpenSettings()
+	settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+	if settingsWin == nil {
+		t.Fatal("Preferences window did not open")
+	}
+	settingsWin.Close()
+	if rt.quitCalled.Load() != 0 {
+		t.Fatalf("closing Settings with open desktop widgets unexpectedly quit (%d)", rt.quitCalled.Load())
+	}
+}
+
+func TestCoordinatorConcurrentPublishSnapshotRaceFree(t *testing.T) {
+	t.Parallel()
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+
+	// Publish concurrently before Start, across Start, and into Shutdown.
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 3 {
+		wg.Go(func() {
+			snap := sampleSnapshot(25, 50, 1024, 512)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					coord.PublishSnapshot(&snap)
+				}
+			}
+		})
+	}
+
+	if err := coord.Start(rt); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("Start() error = %v", err)
+	}
+	rt.drainWakes()
+	if err := coord.Shutdown(); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	close(stop)
+	wg.Wait()
 }
 
 // Non-parallel zero-allocation regression gate for the steady-state 1 Hz
-// mailbox drain and coalesced wake handoff.
+// mailbox drain and hidden-keeper Invalidator.Invalidate() + OnWake handoff.
 func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
 	rt := &fakeRuntime{}
 	coord := NewCoordinator(Options{
@@ -850,11 +1103,11 @@ func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
 	snap := sampleSnapshot(38, 62, 512_000, 128_000)
 	// Warm up cached strings, ring buffers, and quantized tray icon/tooltip.
 	coord.PublishSnapshot(&snap)
-	rt.drainPosts()
+	rt.drainWakes()
 	coord.PublishSnapshot(&snap)
-	rt.drainPosts()
+	rt.drainWakes()
 
-	// Verify steady-state drainMailbox (with already-published snapshot) does 0 allocs/op.
+	// Verify steady-state drainMailbox does 0 allocs/op.
 	allocsDrain := testing.AllocsPerRun(200, func() {
 		coord.mailbox.Publish(&snap)
 		coord.drainMailbox()
@@ -863,16 +1116,13 @@ func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
 		t.Fatalf("steady-state drainMailbox allocated %.2f allocs/op, want 0", allocsDrain)
 	}
 
-	// Verify full coalesced PublishSnapshot -> Post(pre-bound drainFn) -> drainMailbox
-	// also allocates 0 allocs/op once Post queue backing slice is warmed.
-	rt.posts = make([]func(), 0, 8)
+	// Verify full coalesced PublishSnapshot -> Wake(keeperInv) -> keeper OnWake
+	// (drainMailbox) allocates 0 allocs/op end-to-end without touching Application.Post.
 	allocsEndToEnd := testing.AllocsPerRun(200, func() {
 		coord.PublishSnapshot(&snap)
-		fn := rt.posts[0]
-		rt.posts = rt.posts[:0]
-		fn()
+		rt.drainWakes()
 	})
 	if allocsEndToEnd != 0 {
-		t.Fatalf("steady-state PublishSnapshot+Post+drainMailbox allocated %.2f allocs/op, want 0", allocsEndToEnd)
+		t.Fatalf("steady-state PublishSnapshot+Wake+OnWake allocated %.2f allocs/op, want 0", allocsEndToEnd)
 	}
 }
