@@ -401,8 +401,8 @@ func TestSampler_SynctestPartialProbeErrorResilience(t *testing.T) {
 		if got := sampleCount.Load(); got != 2 {
 			t.Fatalf("sampleCount = %d, want 2 surviving publications", got)
 		}
-		if got := errCount.Load(); got != 2 {
-			t.Fatalf("errCount = %d, want 2 error callbacks", got)
+		if got := errCount.Load(); got != 1 {
+			t.Fatalf("errCount = %d, want 1 deduplicated error callback", got)
 		}
 
 		recordedErr, _ := lastErr.Load().(error)
@@ -417,9 +417,195 @@ func TestSampler_SynctestPartialProbeErrorResilience(t *testing.T) {
 		if dst.CPU.TotalPercent != 28.5 || dst.Memory.TotalBytes != 16<<30 || dst.Disk.TotalBytes != 512<<30 {
 			t.Fatalf("surviving metrics missing from partial Snapshot: %+v", dst)
 		}
-		if !strings.Contains(logBuf.String(), "collector sample incomplete") {
-			t.Fatalf("expected structured warning log, got %q", logBuf.String())
+		if !strings.Contains(logBuf.String(), "collector sample incomplete") || !strings.Contains(logBuf.String(), "streak=1") {
+			t.Fatalf("expected structured warning log with streak=1, got %q", logBuf.String())
 		}
+	})
+}
+
+type syncedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSampler_SynctestErrorDeduplicationReminderAndRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newMockRig()
+		errA := errors.New("pdh swap counter unavailable")
+		errB := errors.New("disk ioctl failed")
+		rig.disk.mu.Lock()
+		rig.disk.ioErr = errA
+		rig.disk.mu.Unlock()
+
+		var logBuf syncedBuffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+		var errCount atomic.Int32
+		var lastErr atomic.Value
+
+		cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+		cfg.Interval = time.Second
+		cfg.Logger = logger
+		cfg.OnError = func(err error) {
+			lastErr.Store(err)
+			errCount.Add(1)
+		}
+		sampler := collector.NewSampler(cfg)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			sampler.Run(ctx)
+		})
+
+		// Tick 1: initial failure transition fires OnError and logs streak=1.
+		synctest.Wait()
+		if got := errCount.Load(); got != 1 {
+			t.Fatalf("tick 1 errCount = %d, want 1", got)
+		}
+		if got := logBuf.String(); !strings.Contains(got, "streak=1") {
+			t.Fatalf("tick 1 log missing streak=1: %q", got)
+		}
+
+		// Ticks 2..(DefaultErrorReminderTicks-1): identical error stays suppressed.
+		for range collector.DefaultErrorReminderTicks - 2 {
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		if got := errCount.Load(); got != 1 {
+			t.Fatalf("before reminder boundary errCount = %d, want 1", got)
+		}
+
+		// Tick DefaultErrorReminderTicks (300): reminder fires with streak=300.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := errCount.Load(); got != 2 {
+			t.Fatalf("at reminder tick errCount = %d, want 2", got)
+		}
+		if got := logBuf.String(); !strings.Contains(got, "streak=300") {
+			t.Fatalf("reminder log missing streak=300: %q", got)
+		}
+
+		// Tick 301: identical error is suppressed again.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := errCount.Load(); got != 2 {
+			t.Fatalf("after reminder tick errCount = %d, want 2", got)
+		}
+
+		// Tick 302: error changes from errA -> errB -> reports transition immediately with streak=1.
+		rig.disk.mu.Lock()
+		rig.disk.ioErr = errB
+		rig.disk.mu.Unlock()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := errCount.Load(); got != 3 {
+			t.Fatalf("after error transition errCount = %d, want 3", got)
+		}
+		if got, _ := lastErr.Load().(error); !errors.Is(got, errB) {
+			t.Fatalf("transition lastErr = %v, want errors.Is(_, %v)", got, errB)
+		}
+
+		// Tick 303: clear error -> logs recovery once with previous_streak=1.
+		rig.disk.mu.Lock()
+		rig.disk.ioErr = nil
+		rig.disk.mu.Unlock()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := errCount.Load(); got != 3 {
+			t.Fatalf("on recovery errCount = %d, want 3", got)
+		}
+		if got := logBuf.String(); strings.Count(got, "collector recovered") != 1 || !strings.Contains(got, "previous_streak=1") {
+			t.Fatalf("expected single recovery log with previous_streak=1, got %q", got)
+		}
+
+		// Tick 304: continued healthy ticks do not re-log recovery.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := strings.Count(logBuf.String(), "collector recovered"); got != 1 {
+			t.Fatalf("recovery log count = %d, want 1", got)
+		}
+
+		// Tick 305: error recurs after recovery -> reported again immediately.
+		rig.disk.mu.Lock()
+		rig.disk.ioErr = errA
+		rig.disk.mu.Unlock()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := errCount.Load(); got != 4 {
+			t.Fatalf("post-recovery recurrence errCount = %d, want 4", got)
+		}
+
+		cancel()
+		wg.Wait()
+	})
+}
+
+func TestSampler_SynctestConcurrentRunIgnoredAndRestartable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newMockRig()
+		var sampleCount atomic.Int32
+		cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+		cfg.Interval = time.Second
+		cfg.OnSample = func(_ *collector.Snapshot) {
+			sampleCount.Add(1)
+		}
+		sampler := collector.NewSampler(cfg)
+
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		defer cancel1()
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			sampler.Run(ctx1)
+		})
+		synctest.Wait()
+		if got := sampleCount.Load(); got != 1 {
+			t.Fatalf("first Run startup sampleCount = %d, want 1", got)
+		}
+
+		// Second concurrent Run must return immediately without sampling.
+		sampler.Run(ctx1)
+		if got := sampleCount.Load(); got != 1 {
+			t.Fatalf("after duplicate Run sampleCount = %d, want 1", got)
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := sampleCount.Load(); got != 2 {
+			t.Fatalf("after 1s sampleCount = %d, want 2", got)
+		}
+
+		cancel1()
+		wg.Wait()
+
+		// After first Run exits, a subsequent Run succeeds normally.
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		defer cancel2()
+		wg.Go(func() {
+			sampler.Run(ctx2)
+		})
+		synctest.Wait()
+		if got := sampleCount.Load(); got != 3 {
+			t.Fatalf("restarted Run startup sampleCount = %d, want 3", got)
+		}
+
+		cancel2()
+		wg.Wait()
 	})
 }
 

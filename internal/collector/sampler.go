@@ -21,6 +21,11 @@ const (
 	// background syscall overhead.
 	MinSampleInterval = 100 * time.Millisecond
 
+	// DefaultErrorReminderTicks is the number of consecutive identical failing
+	// ticks between periodic reminder reports in [Sampler.Run]. At the default
+	// 1 Hz cadence this emits one reminder every 5 minutes.
+	DefaultErrorReminderTicks = 300
+
 	maxUptimeSeconds = uint64(math.MaxInt64 / int64(time.Second))
 )
 
@@ -63,11 +68,14 @@ type SamplerConfig struct {
 	OnSample func(*Snapshot)
 
 	// OnError is an optional callback invoked when one or more probes fail
-	// during a background Run tick (excluding context cancellation).
+	// during a background Run tick (excluding context cancellation). Identical
+	// consecutive errors are deduplicated: reported on error transition and
+	// again every [DefaultErrorReminderTicks] ticks while the streak persists.
 	OnError func(error)
 
-	// Logger is an optional structured logger used to record non-cancellation
-	// probe errors during background Run ticks.
+	// Logger is an optional structured logger used to record deduplicated
+	// non-cancellation probe errors (Warn) and recovery transitions (Info)
+	// during background Run ticks.
 	Logger *slog.Logger
 
 	// Optional custom probes/providers. Nil fields default to pure-Go
@@ -87,6 +95,7 @@ type SamplerConfig struct {
 type Sampler struct {
 	noCopy     noCopy
 	initOnce   sync.Once
+	running    atomic.Bool
 	sampleMu   sync.Mutex
 	intervalNs atomic.Int64
 	intervalCh chan struct{}
@@ -103,6 +112,10 @@ type Sampler struct {
 	host    HostProvider
 
 	scratch Snapshot
+
+	// Error deduplication state; accessed exclusively by the active Run goroutine.
+	lastErrMsg string
+	errStreak  uint64
 }
 
 // NewSampler constructs a ready-to-run [Sampler] from cfg.
@@ -162,9 +175,10 @@ func (s *Sampler) Interval() time.Duration {
 	return time.Duration(s.intervalNs.Load())
 }
 
-// SetInterval dynamically updates the sampling interval (clamped to at least
-// [MinSampleInterval]) in a thread-safe, non-blocking manner. If [Sampler.Run]
-// is active, its ticker is reset immediately.
+// SetInterval dynamically updates the sampling interval (clamping any value
+// <= [MinSampleInterval], including 0, to [MinSampleInterval]) in a
+// thread-safe, non-blocking manner. If [Sampler.Run] is active, its ticker is
+// reset immediately.
 func (s *Sampler) SetInterval(d time.Duration) {
 	s.ensureInit()
 	clamped := max(d, MinSampleInterval)
@@ -202,17 +216,28 @@ func (s *Sampler) CollectOnce(ctx context.Context) (Snapshot, error) {
 	return s.scratch, err
 }
 
-// Run performs an immediate initial sample on startup before entering a
-// periodic [time.Ticker] loop, sampling until ctx is canceled. Probe errors on
+// Run blocks until ctx is canceled and should be executed in its own goroutine.
+// It performs an immediate initial sample on startup before entering a periodic
+// [time.Ticker] loop. If ctx is nil or already canceled, or if another Run call
+// is already active on s, Run returns immediately without sampling.
+//
+// Shutdown latency is bounded by any in-flight OS probe call (some platform
+// syscalls cannot be interrupted mid-call by ctx cancellation). Probe errors on
 // individual ticks do not halt the loop; surviving metrics are still published
-// and errors are forwarded to OnError and Logger when configured.
+// and consecutive identical errors are deduplicated before invoking OnError or
+// Logger.
 func (s *Sampler) Run(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
+	if ctx == nil || ctx.Err() != nil {
 		return
 	}
+	if !s.running.CompareAndSwap(false, true) {
+		return
+	}
+	defer func() {
+		s.lastErrMsg = ""
+		s.errStreak = 0
+		s.running.Store(false)
+	}()
 	s.ensureInit()
 
 	// Drain any stale interval-change signal queued prior to Run startup so the
@@ -267,8 +292,13 @@ func (s *Sampler) runTick(ctx context.Context) {
 	}
 	s.sampleMu.Unlock()
 
-	if err != nil && !canceled {
+	if canceled {
+		return
+	}
+	if err != nil {
 		s.reportError(ctx, err)
+	} else {
+		s.reportRecovery(ctx)
 	}
 }
 
@@ -307,10 +337,44 @@ func (s *Sampler) publishLocked() {
 }
 
 func (s *Sampler) reportError(ctx context.Context, err error) {
+	msg := err.Error()
+	if msg == s.lastErrMsg {
+		s.errStreak++
+		if s.errStreak%DefaultErrorReminderTicks != 0 {
+			return
+		}
+	} else {
+		s.lastErrMsg = msg
+		s.errStreak = 1
+	}
+
 	if s.onError != nil {
 		s.onError(err)
 	}
 	if s.logger != nil {
-		s.logger.LogAttrs(ctx, slog.LevelWarn, "collector sample incomplete", slog.Any("err", err))
+		s.logger.LogAttrs(
+			ctx,
+			slog.LevelWarn,
+			"collector sample incomplete",
+			slog.Any("err", err),
+			slog.Uint64("streak", s.errStreak),
+		)
+	}
+}
+
+func (s *Sampler) reportRecovery(ctx context.Context) {
+	if s.lastErrMsg == "" {
+		return
+	}
+	streak := s.errStreak
+	s.lastErrMsg = ""
+	s.errStreak = 0
+	if s.logger != nil {
+		s.logger.LogAttrs(
+			ctx,
+			slog.LevelInfo,
+			"collector recovered",
+			slog.Uint64("previous_streak", streak),
+		)
 	}
 }
