@@ -1,0 +1,398 @@
+// Package settings implements Murmur's native Preferences window using Viva.
+//
+// Threading & ownership: [Settings] and all of its methods belong strictly to
+// the Viva UI main thread (matching [github.com/vivaui/viva/ui]'s threading
+// model). All user interactions live-apply immediately by invoking
+// [Callbacks.OnChange] with an isolated [config.Config.Clone] rather than
+// requiring an explicit Save button.
+package settings
+
+import (
+	"strconv"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"murmur/internal/config"
+	"murmur/internal/model"
+	"murmur/internal/platform"
+	"murmur/internal/ui/theme"
+)
+
+const (
+	// WindowTitle is the native title of Murmur's Preferences window.
+	WindowTitle = "Murmur Preferences"
+
+	// AutoStartPreviewNotice is shown inline under the Startup section on
+	// non-Windows hosts where OS login registration runs in preview mode.
+	AutoStartPreviewNotice = "Preview mode: saved to config; Windows HKCU startup applies on Windows."
+
+	// AutoStartSupportedNotice is shown inline under the Startup section on
+	// Windows when no error is active.
+	AutoStartSupportedNotice = "User-mode Windows startup (HKCU Run, no admin rights required)."
+)
+
+type trayStyleOption struct {
+	style model.TrayStyle
+	label string
+}
+
+type widgetOption struct {
+	id    model.WidgetID
+	label string
+}
+
+var (
+	trayStyleOptions = [4]trayStyleOption{
+		{style: model.StyleBars, label: "Dual Bars"},
+		{style: model.StyleRing, label: "Concentric Rings"},
+		{style: model.StyleTextLoad, label: "CPU / Memory %"},
+		{style: model.StyleTextNet, label: "Network Speed"},
+	}
+
+	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
+
+	widgetOptions = [4]widgetOption{
+		{id: model.WidgetCPU, label: "CPU"},
+		{id: model.WidgetMemory, label: "Memory"},
+		{id: model.WidgetNetwork, label: "Network"},
+		{id: model.WidgetDisk, label: "Disk"},
+	}
+)
+
+// Callbacks wires user preference edits from [Settings] back to the
+// application coordinator on the Viva UI main thread. Any nil callback is
+// safely ignored.
+type Callbacks struct {
+	// OnChange runs immediately after any preference mutation with a normalized
+	// deep copy of the updated configuration.
+	OnChange func(config.Config)
+
+	// OnResetWidgetPositions runs after the user clicks "Reset Widget
+	// Positions" and [Settings] has cleared saved widget coordinates and
+	// emitted the updated configuration through OnChange.
+	OnResetWidgetPositions func()
+
+	// OnToggleAutoStart runs when the user toggles "Launch at Login". If it
+	// returns a non-nil error, [Settings] rolls back Config.AutoStart to its
+	// previous value, displays the error inline in the Startup section, and
+	// suppresses OnChange.
+	OnToggleAutoStart func(bool) error
+}
+
+// Settings holds the UI-thread-owned state and Viva page declaration for
+// Murmur's Preferences window.
+//
+// Construct with [New] and use exclusively on the Viva UI main thread.
+type Settings struct {
+	cfg                config.Config
+	widgetEnabled      [len(widgetOptions)]bool
+	callbacks          Callbacks
+	theme              gfx.Theme
+	autoStartSupported bool
+	autoStartStatus    string
+	autoStartIsError   bool
+}
+
+// New initializes a [Settings] model with a normalized clone of initial and
+// constructs Murmur's opaque dark Viva theme once for the lifetime of the
+// model.
+func New(initial config.Config, cb Callbacks) *Settings {
+	cfg := initial.Clone()
+	cfg.Normalize()
+
+	s := &Settings{
+		cfg:                cfg,
+		callbacks:          cb,
+		theme:              theme.OpaqueDarkTheme(),
+		autoStartSupported: platform.AutoStartSupported(),
+	}
+	s.syncWidgetEnabledFromConfig()
+	return s
+}
+
+// Config returns a deep copy of the current working configuration.
+func (s *Settings) Config() config.Config {
+	return s.cfg.Clone()
+}
+
+// SetConfig replaces the working configuration with a normalized deep copy of
+// cfg (for example when a tray menu action changes settings externally) and
+// clears any stale auto-start error banner.
+func (s *Settings) SetConfig(cfg config.Config) {
+	next := cfg.Clone()
+	next.Normalize()
+	s.cfg = next
+	s.syncWidgetEnabledFromConfig()
+	s.autoStartStatus = ""
+	s.autoStartIsError = false
+}
+
+// SetAutoStartSupported overrides whether the Startup section reports native
+// OS auto-start support or preview-only status. By default [New] initializes
+// this from [platform.AutoStartSupported].
+func (s *Settings) SetAutoStartSupported(supported bool) {
+	s.autoStartSupported = supported
+}
+
+// AutoStartError returns the active inline auto-start error message, or ""
+// when no error is currently displayed.
+func (s *Settings) AutoStartError() string {
+	if !s.autoStartIsError {
+		return ""
+	}
+	return s.autoStartStatus
+}
+
+// WindowConfig builds an [app.Config] wired to a fresh Viva [ui.Page] that
+// renders s using the pre-built opaque dark theme. Calling WindowConfig again
+// after a previous Preferences window closed is safe and produces a fresh page
+// lifecycle without recreating the theme.
+func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) app.Config {
+	page := ui.NewPage(ui.PageConfig{
+		View:        s.view,
+		Root:        "settings",
+		Theme:       &s.theme,
+		Background:  &s.theme.Background,
+		Invalidator: inv,
+	})
+
+	baseCfg := app.Config{
+		Title:       WindowTitle,
+		Width:       theme.SettingsWidth,
+		Height:      theme.SettingsHeight,
+		MinWidth:    theme.SettingsWidth,
+		MinHeight:   theme.SettingsHeight,
+		WindowMode:  app.WindowTitled,
+		ClearColor:  appColor(theme.PanelBackgroundSolid),
+		Invalidator: inv,
+		OnWake:      onWake,
+		OnClosed:    onClosed,
+	}
+	return ui.Configure(page, baseCfg)
+}
+
+func (s *Settings) syncWidgetEnabledFromConfig() {
+	for i, opt := range widgetOptions {
+		s.widgetEnabled[i] = s.cfg.Widgets[opt.id].Enabled
+	}
+}
+
+func (s *Settings) notifyChange() {
+	if s.callbacks.OnChange != nil {
+		s.callbacks.OnChange(s.cfg.Clone())
+	}
+}
+
+func (s *Settings) handleAutoStartToggle(prev bool) {
+	desired := s.cfg.AutoStart
+	if s.callbacks.OnToggleAutoStart != nil {
+		if err := s.callbacks.OnToggleAutoStart(desired); err != nil {
+			s.cfg.AutoStart = prev
+			s.autoStartStatus = err.Error()
+			s.autoStartIsError = true
+			return
+		}
+	}
+	s.autoStartStatus = ""
+	s.autoStartIsError = false
+	s.notifyChange()
+}
+
+func (s *Settings) resetWidgetPositions() {
+	for _, opt := range widgetOptions {
+		placement := s.cfg.Widgets[opt.id]
+		placement.X = 0
+		placement.Y = 0
+		placement.HasPosition = false
+		s.cfg.Widgets[opt.id] = placement
+	}
+	s.notifyChange()
+	if s.callbacks.OnResetWidgetPositions != nil {
+		s.callbacks.OnResetWidgetPositions()
+	}
+}
+
+func (s *Settings) view(c ui.C) {
+	ui.Column(c).Fill().PadX(theme.PanelPadding).PadY(10).Gap(6).Children(func() {
+		s.renderHeader(c)
+		s.renderTrayStyleSection(c)
+		s.renderSampleIntervalSection(c)
+		s.renderWidgetsSection(c)
+		s.renderStartupSection(c)
+	})
+}
+
+func (s *Settings) renderHeader(c ui.C) {
+	ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
+		ui.Text(c, WindowTitle).FontSize(theme.TitleFontSize).Bold().Color(theme.TextPrimary)
+		ui.Text(c, "Changes apply immediately").FontSize(theme.CaptionFontSize).Color(theme.TextMuted)
+	})
+}
+
+func (s *Settings) renderTrayStyleSection(c ui.C) {
+	s.renderCard(c, func() {
+		ui.Text(c, "Tray Icon Style").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+
+		prevStyle := s.cfg.TrayStyle
+		ui.RadioGroup(c).FillWidth().Gap(2).Children(func() {
+			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+				s.renderTrayStyleRadio(c, trayStyleOptions[0])
+				s.renderTrayStyleRadio(c, trayStyleOptions[1])
+			})
+			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+				s.renderTrayStyleRadio(c, trayStyleOptions[2])
+				s.renderTrayStyleRadio(c, trayStyleOptions[3])
+			})
+		})
+		if s.cfg.TrayStyle != prevStyle {
+			s.notifyChange()
+		}
+	})
+}
+
+func (s *Settings) renderTrayStyleRadio(c ui.C, opt trayStyleOption) {
+	ui.Row(c).Grow(1).Children(func() {
+		ui.Radio(c.Key(opt.style.String()), &s.cfg.TrayStyle, opt.style, opt.label)
+	})
+}
+
+func (s *Settings) renderSampleIntervalSection(c ui.C) {
+	s.renderCard(c, func() {
+		ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
+			ui.Text(c, "Sample Interval").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+			ui.Text(c, sampleIntervalCaption(s.cfg.SampleIntervalMS)).
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextMuted)
+		})
+
+		prevInterval := s.cfg.SampleIntervalMS
+		changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
+			FillWidth().
+			Changed()
+		if changed || s.cfg.SampleIntervalMS != prevInterval {
+			s.notifyChange()
+		}
+	})
+}
+
+func (s *Settings) renderWidgetsSection(c ui.C) {
+	s.renderCard(c, func() {
+		ui.Row(c).FillWidth().Justify(ui.Between).Items(ui.Center).Children(func() {
+			ui.Text(c, "Desktop Widgets").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+			if ui.Button(c, "Reset Widget Positions").Outline().Clicked() {
+				s.resetWidgetPositions()
+			}
+		})
+
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+				s.renderWidgetToggle(c, 0)
+				s.renderWidgetToggle(c, 1)
+			})
+			ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+				s.renderWidgetToggle(c, 2)
+				s.renderWidgetToggle(c, 3)
+			})
+		})
+
+		ui.Divider(c)
+
+		if ui.Switch(c, &s.cfg.WidgetsLocked, "Lock Desktop Widgets (Click-Through)").Changed() {
+			s.notifyChange()
+		}
+	})
+}
+
+func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
+	opt := widgetOptions[idx]
+	ui.Row(c).Grow(1).Children(func() {
+		if ui.Switch(c.Key(opt.id.String()), &s.widgetEnabled[idx], opt.label).Changed() {
+			placement := s.cfg.Widgets[opt.id]
+			placement.Enabled = s.widgetEnabled[idx]
+			s.cfg.Widgets[opt.id] = placement
+			s.notifyChange()
+		}
+	})
+}
+
+func (s *Settings) renderStartupSection(c ui.C) {
+	s.renderCard(c, func() {
+		ui.Text(c, "Startup").FontSize(theme.BodyFontSize).Bold().Color(theme.TextPrimary)
+
+		prevAutoStart := s.cfg.AutoStart
+		if ui.Switch(c, &s.cfg.AutoStart, "Launch at Login").Changed() {
+			s.handleAutoStartToggle(prevAutoStart)
+		}
+
+		switch {
+		case s.autoStartIsError && s.autoStartStatus != "":
+			ui.Paragraph(c, s.autoStartStatus, 2).
+				FillWidth().
+				FontSize(theme.CaptionFontSize).
+				Color(theme.LoadCriticalColor)
+		case !s.autoStartSupported:
+			ui.Paragraph(c, AutoStartPreviewNotice, 2).
+				FillWidth().
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextSecondary)
+		default:
+			ui.Paragraph(c, AutoStartSupportedNotice, 2).
+				FillWidth().
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextMuted)
+		}
+	})
+}
+
+func (s *Settings) renderCard(c ui.C, body func()) {
+	ui.Column(c).
+		FillWidth().
+		Background(theme.CardBackgroundSolid).
+		Radius(theme.CardRadius).
+		Border(theme.BorderWidth, theme.BorderSubtle).
+		PadX(theme.CardPadding).
+		PadY(7).
+		Gap(5).
+		Children(body)
+}
+
+func appColor(c gfx.Color) app.Color {
+	return app.Color{
+		Red:   float64(c.Red),
+		Green: float64(c.Green),
+		Blue:  float64(c.Blue),
+		Alpha: float64(c.Alpha),
+	}
+}
+
+func sampleIntervalLabel(ms int) string {
+	switch ms {
+	case 500:
+		return "500ms"
+	case 1000:
+		return "1s"
+	case 2000:
+		return "2s"
+	case 5000:
+		return "5s"
+	default:
+		return strconv.Itoa(ms) + "ms"
+	}
+}
+
+func sampleIntervalCaption(ms int) string {
+	switch ms {
+	case 500:
+		return "500ms (2 Hz)"
+	case 1000:
+		return "1s (1 Hz)"
+	case 2000:
+		return "2s (0.5 Hz)"
+	case 5000:
+		return "5s (0.2 Hz)"
+	default:
+		return "Custom (" + strconv.Itoa(ms) + "ms)"
+	}
+}
