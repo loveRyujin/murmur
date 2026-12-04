@@ -1,0 +1,506 @@
+// Package widget implements Murmur's frameless translucent desktop floating
+// widgets (CPU, Memory, Network, Disk) and their UI-thread lifecycle manager.
+//
+// All card state, Viva pages, and [Manager] methods belong strictly to the Viva
+// UI main thread. Steady-state 1 Hz metric updates avoid heap allocations by
+// caching formatted strings via [theme.Scratch] + [theme.StringIfChanged] and
+// binding pre-allocated [collector.RingBuffer] slices directly into Viva's
+// [chart.AreaChartView].
+package widget
+
+import (
+	"strconv"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/chart"
+
+	"murmur/internal/collector"
+	"murmur/internal/config"
+	"murmur/internal/model"
+	"murmur/internal/ui/theme"
+)
+
+// Unique top-level Viva/Win32 window titles for each desktop widget.
+//
+// Viva v0.6.10 registers a single shared Win32 class ("VivaNativeWindow") for
+// all windows in the process, so [platform.WidgetWindowManager.FindWidgetWindow]
+// matches each widget window by its exact unique title and process ID.
+const (
+	TitleCPU     = "MurmurWidget_CPU"
+	TitleMemory  = "MurmurWidget_Memory"
+	TitleNetwork = "MurmurWidget_Network"
+	TitleDisk    = "MurmurWidget_Disk"
+)
+
+const (
+	widgetPadX      float32 = 12
+	widgetPadY      float32 = 10
+	maxCoreBars             = 8
+	coreBarHeight   float32 = 12
+	coreBarGap      float32 = 2
+	coreBarRadius   float32 = 1
+	chartStrokeThin float32 = 1.5
+)
+
+// WindowTitle returns the canonical Viva/Win32 window title for id, or ("", false)
+// if id is not a supported desktop widget identifier.
+func WindowTitle(id model.WidgetID) (string, bool) {
+	switch id {
+	case model.WidgetCPU:
+		return TitleCPU, true
+	case model.WidgetMemory:
+		return TitleMemory, true
+	case model.WidgetNetwork:
+		return TitleNetwork, true
+	case model.WidgetDisk:
+		return TitleDisk, true
+	default:
+		return "", false
+	}
+}
+
+// HistoryViews bundles the UI-thread-owned rolling metric ring buffers consumed
+// by desktop widget sparklines. Nil fields are tolerated cleanly and render a
+// flat zero series until a buffer is attached.
+type HistoryViews struct {
+	CPU      *collector.RingBuffer
+	Download *collector.RingBuffer
+	Upload   *collector.RingBuffer
+}
+
+// cardBase owns the shared Viva theme, translucent/opaque fallback surface
+// state, and lock-mode drag affordance state common to all four widget cards.
+type cardBase struct {
+	theme          gfx.Theme
+	pageBg         gfx.Color
+	locked         bool
+	transparent    bool
+	backdropActive bool
+}
+
+func (b *cardBase) init() {
+	b.theme = theme.DarkTheme()
+	b.transparent = true
+	b.backdropActive = true
+	b.syncSurface()
+}
+
+// Locked reports whether click-through lock mode is currently enabled on the
+// card (disabling interactive window drag regions).
+func (b *cardBase) Locked() bool {
+	return b.locked
+}
+
+// SetLocked updates the card's lock state and reports whether visual/hit-test
+// state changed.
+func (b *cardBase) SetLocked(locked bool) bool {
+	if b.locked == locked {
+		return false
+	}
+	b.locked = locked
+	return true
+}
+
+// SetTransparent records Viva's OnTransparentChange callback status and updates
+// the opaque solid fallback surface when window transparency is unavailable.
+// It returns true when the effective opaque fallback state changed.
+func (b *cardBase) SetTransparent(active bool) bool {
+	if b.transparent == active {
+		return false
+	}
+	wasOpaque := b.OpaqueFallback()
+	b.transparent = active
+	b.syncSurface()
+	return b.OpaqueFallback() != wasOpaque
+}
+
+// SetBackdropActive records Viva's OnBackdropChange callback status and updates
+// the opaque solid fallback surface when OS Mica/Acrylic materials are inactive.
+// It returns true when the effective opaque fallback state changed.
+func (b *cardBase) SetBackdropActive(active bool) bool {
+	if b.backdropActive == active {
+		return false
+	}
+	wasOpaque := b.OpaqueFallback()
+	b.backdropActive = active
+	b.syncSurface()
+	return b.OpaqueFallback() != wasOpaque
+}
+
+// OpaqueFallback reports whether the card is currently painting an opaque solid
+// dark surface because either window transparency or OS backdrop compositing is
+// unavailable.
+func (b *cardBase) OpaqueFallback() bool {
+	return !b.transparent || !b.backdropActive
+}
+
+func (b *cardBase) syncSurface() {
+	if b.OpaqueFallback() {
+		b.pageBg = theme.PanelBackgroundSolid
+		b.theme.Background = theme.PanelBackgroundSolid
+		b.theme.Card = theme.CardBackgroundSolid
+		return
+	}
+	// Transparent fill lets app.Config.ClearColor (theme.WidgetBackground) show
+	// cleanly over Windows 11 Acrylic/Mica without double-blending alpha.
+	b.pageBg = gfx.Color{}
+	b.theme.Background = gfx.Color{}
+	b.theme.Card = theme.CardBackground
+}
+
+func (b *cardBase) surfaceColor() gfx.Color {
+	if b.OpaqueFallback() {
+		return theme.PanelBackgroundSolid
+	}
+	return gfx.Color{}
+}
+
+func (b *cardBase) borderColor() gfx.Color {
+	if b.locked {
+		return theme.BorderSubtle
+	}
+	return theme.BorderStrong
+}
+
+func (b *cardBase) rootContainer(c ui.C) ui.Box {
+	box := ui.Column(c).
+		Fill().
+		PadX(widgetPadX).
+		PadY(widgetPadY).
+		Radius(theme.CardRadius).
+		Border(theme.BorderWidth, b.borderColor()).
+		Background(b.surfaceColor()).
+		Clip()
+	if !b.locked {
+		box = box.MovesWindow()
+	}
+	return box
+}
+
+func appColorFromGFX(c gfx.Color) app.Color {
+	return app.Color{
+		Red:   float64(c.Red),
+		Green: float64(c.Green),
+		Blue:  float64(c.Blue),
+		Alpha: float64(c.Alpha),
+	}
+}
+
+func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlacement) app.Config {
+	cfg := app.Config{
+		Title:       title,
+		Width:       theme.WidgetWidth,
+		Height:      theme.WidgetHeight,
+		MinWidth:    theme.WidgetWidth,
+		MinHeight:   theme.WidgetHeight,
+		WindowMode:  app.WindowFrameless,
+		ClearColor:  appColorFromGFX(theme.WidgetBackground),
+		Transparent: true,
+		WindowBackdrop: func() app.BackdropStyle {
+			return app.BackdropStyle{
+				Kind: app.BackdropAcrylic,
+				Dark: true,
+			}
+		},
+		OnTransparentChange: func(active bool) {
+			b.SetTransparent(active)
+		},
+		OnBackdropChange: func(active bool) {
+			b.SetBackdropActive(active)
+		},
+	}
+	if placement.HasPosition {
+		cfg.Origin = new(gfx.Point{
+			X: float32(placement.X),
+			Y: float32(placement.Y),
+		})
+	}
+	return cfg
+}
+
+// CPUCard renders Murmur's frameless CPU desktop widget: aggregate utilization
+// percentage, 60-second [chart.AreaChartView], and a compact bucketed core
+// load indicator.
+type CPUCard struct {
+	cardBase
+
+	percentText  string
+	coresSummary string
+	totalPercent float32
+	loadLevel    theme.LoadLevel
+
+	coreBars     [maxCoreBars]float32
+	coreBarCount int
+
+	chart       chart.AreaChartView
+	series      [1]chart.Series
+	zeroValues  [collector.HistoryPoints]float32
+	zeroSeries  [1][]float32
+	boundBuf    *collector.RingBuffer
+	boundVer    uint32
+	versionBias uint32
+
+	scratch theme.Scratch
+}
+
+// NewCPUCard constructs a ready-to-paint [CPUCard] with pre-bound chart series
+// and initial zero-state display strings.
+func NewCPUCard() *CPUCard {
+	c := &CPUCard{
+		percentText:  "0%",
+		coresSummary: "—",
+		loadLevel:    theme.LoadNormal,
+	}
+	c.init()
+	c.zeroSeries[0] = c.zeroValues[:]
+	c.series[0] = chart.Series{
+		Key:   "cpu",
+		Label: "CPU",
+		Color: theme.LoadNormalColor,
+	}
+	c.chart.Chart = chart.AreaChart{
+		Label:       "CPU usage history",
+		Series:      c.series[:],
+		Values:      c.zeroSeries[:],
+		Curve:       chart.CurveMonotone,
+		Fill:        chart.FillGradient,
+		StrokeWidth: chartStrokeThin,
+		XAxis:       chart.Axis{Hidden: true},
+		YAxis:       chart.Axis{Hidden: true, Fixed: true, Min: 0, Max: 100},
+		Grid:        chart.GridNone,
+		Legend:      chart.LegendNone,
+		HideTooltip: true,
+	}
+	return c
+}
+
+// ID returns [model.WidgetCPU].
+func (c *CPUCard) ID() model.WidgetID {
+	return model.WidgetCPU
+}
+
+// Title returns [TitleCPU].
+func (c *CPUCard) Title() string {
+	return TitleCPU
+}
+
+// PercentText returns the cached formatted CPU percentage string.
+func (c *CPUCard) PercentText() string {
+	return c.percentText
+}
+
+// CoresSummary returns the cached compact core count and peak summary string.
+func (c *CPUCard) CoresSummary() string {
+	return c.coresSummary
+}
+
+// CoreBuckets returns a read-only slice view over the active bucketed core
+// utilization values in [0, 100].
+func (c *CPUCard) CoreBuckets() []float32 {
+	return c.coreBars[:c.coreBarCount]
+}
+
+// ChartVersion returns the current Viva [chart.AreaChart.Version] synchronized
+// with the bound CPU [collector.RingBuffer].
+func (c *CPUCard) ChartVersion() uint32 {
+	return c.chart.Chart.Version
+}
+
+// Apply updates cached strings, bucketed core bars, and chart bindings from
+// snap and history without heap allocations on steady-state ticks. It reports
+// whether any visual state changed and requires a repaint.
+func (c *CPUCard) Apply(snap *collector.Snapshot, history HistoryViews) bool {
+	changed := c.syncChart(history.CPU)
+	if snap == nil {
+		return changed
+	}
+
+	pct := collector.ClampPercent(snap.CPU.TotalPercent)
+	level := theme.LevelForDisplayed(pct, 0)
+	nextPercent := theme.StringIfChanged(c.percentText, c.scratch.Percent(pct, 0))
+	if nextPercent != c.percentText {
+		c.percentText = nextPercent
+		changed = true
+	}
+	if c.loadLevel != level {
+		c.loadLevel = level
+		c.series[0].Color = level.Color()
+		changed = true
+	}
+	if c.totalPercent != pct {
+		c.totalPercent = pct
+	}
+
+	if c.applyCores(&snap.CPU) {
+		changed = true
+	}
+	return changed
+}
+
+func (c *CPUCard) syncChart(rb *collector.RingBuffer) bool {
+	if rb == nil {
+		c.chart.Chart.Values = c.zeroSeries[:]
+		if c.boundBuf == nil {
+			return false
+		}
+		c.boundBuf = nil
+		c.boundVer = 0
+		c.versionBias++
+		c.chart.Chart.Version++
+		return true
+	}
+
+	c.chart.Chart.Values = rb.Series()
+	ver := rb.Version()
+	if c.boundBuf == rb && c.boundVer == ver {
+		return false
+	}
+
+	prevChartVer := c.chart.Chart.Version
+	bufSwapped := c.boundBuf != rb
+	c.boundBuf = rb
+	c.boundVer = ver
+
+	nextChartVer := ver + c.versionBias
+	if bufSwapped && nextChartVer == prevChartVer {
+		c.versionBias++
+		nextChartVer++
+	}
+	c.chart.Chart.Version = nextChartVer
+	return true
+}
+
+func (c *CPUCard) applyCores(cpu *collector.CPUMetrics) bool {
+	cores := cpu.Cores()
+	changed := false
+
+	if len(cores) == 0 {
+		if c.coreBarCount != 0 {
+			clear(c.coreBars[:])
+			c.coreBarCount = 0
+			changed = true
+		}
+		nextSummary := "—"
+		if cpu.LogicalCoreCount > 0 {
+			buf := strconv.AppendUint(c.scratch[:0], uint64(cpu.LogicalCoreCount), 10)
+			buf = append(buf, 'C')
+			nextSummary = theme.StringIfChanged(c.coresSummary, buf)
+		}
+		if nextSummary != c.coresSummary {
+			c.coresSummary = nextSummary
+			changed = true
+		}
+		return changed
+	}
+
+	buckets := min(len(cores), maxCoreBars)
+	if c.coreBarCount != buckets {
+		if buckets < c.coreBarCount {
+			clear(c.coreBars[buckets:c.coreBarCount])
+		}
+		c.coreBarCount = buckets
+		changed = true
+	}
+
+	var peak float32
+	for i := range buckets {
+		start := i * len(cores) / buckets
+		end := max((i+1)*len(cores)/buckets, start+1)
+		var bucketPeak float32
+		for j := start; j < end; j++ {
+			v := collector.ClampPercent(cores[j])
+			bucketPeak = max(bucketPeak, v)
+		}
+		peak = max(peak, bucketPeak)
+		if c.coreBars[i] != bucketPeak {
+			c.coreBars[i] = bucketPeak
+			changed = true
+		}
+	}
+
+	totalCores := max(int(cpu.LogicalCoreCount), len(cores))
+	buf := strconv.AppendInt(c.scratch[:0], int64(totalCores), 10)
+	buf = append(buf, "C · "...)
+	buf = theme.AppendPercent(buf, peak, 0)
+	nextSummary := theme.StringIfChanged(c.coresSummary, buf)
+	if nextSummary != c.coresSummary {
+		c.coresSummary = nextSummary
+		changed = true
+	}
+	return changed
+}
+
+// PageConfig returns the Viva [ui.PageConfig] bound to this card's view and
+// pre-built dark glass theme.
+func (c *CPUCard) PageConfig() ui.PageConfig {
+	return ui.PageConfig{
+		View:       c.View,
+		Theme:      &c.theme,
+		Background: &c.pageBg,
+	}
+}
+
+// WindowConfig returns the frameless translucent [app.Config] configured for
+// this card at placement.
+func (c *CPUCard) WindowConfig(placement config.WidgetPlacement) app.Config {
+	return c.baseWindowConfig(c.Title(), placement)
+}
+
+// View declares the CPU widget card layout for the current Viva paint frame.
+func (c *CPUCard) View(ctx ui.C) {
+	c.rootContainer(ctx).Gap(4).Children(func() {
+		// Header row: label + aggregate CPU percentage.
+		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
+			ui.Text(ctx, "CPU").
+				FontSize(theme.CaptionFontSize).
+				Bold().
+				Color(theme.TextSecondary)
+			ui.Text(ctx, c.percentText).
+				FontSize(theme.MetricFontSize).
+				Bold().
+				Mono().
+				Color(c.loadLevel.Color())
+		})
+
+		// Compact 60-second CPU utilization area sparkline.
+		chart.View(ctx, "CPU history", &c.chart).
+			FillWidth().
+			Height(theme.WidgetChartHeight)
+
+		// Footer row: compact bucketed core bars + logical core / peak summary.
+		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+			ui.Row(ctx).Grow(1).Height(coreBarHeight).Gap(coreBarGap).Items(ui.End).Children(func() {
+				n := c.coreBarCount
+				if n <= 0 {
+					n = maxCoreBars
+				}
+				for i := range n {
+					pct := c.coreBars[i]
+					ui.Column(ctx).
+						Grow(1).
+						FillHeight().
+						Justify(ui.End).
+						Background(theme.TrackBackground).
+						Radius(coreBarRadius).
+						Clip().
+						Children(func() {
+							if pct > 0 {
+								ui.Container(ctx).
+									FillWidth().
+									HeightPercent(pct).
+									Background(theme.ColorForPercent(pct)).
+									Radius(coreBarRadius)
+							}
+						})
+				}
+			})
+
+			ui.Text(ctx, c.coresSummary).
+				FontSize(theme.CaptionFontSize).
+				Mono().
+				Color(theme.TextMuted)
+		})
+	})
+}
