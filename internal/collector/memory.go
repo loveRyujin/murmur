@@ -8,6 +8,14 @@ import (
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
+// maxPlausibleSwapBytes bounds valid swap/pagefile capacity (1 PiB) so uint64
+// underflow in Windows commitLimit - physicalTotal is rejected cleanly instead
+// of reporting exabyte swap totals.
+const maxPlausibleSwapBytes = uint64(1) << 50
+
+// errCorruptSwapCounters indicates implausible or underflowed OS swap figures.
+var errCorruptSwapCounters = errors.New("corrupt swap counter values")
+
 // VirtualMemorySample carries physical RAM capacity and utilization figures
 // returned by a [MemoryProvider].
 type VirtualMemorySample struct {
@@ -108,9 +116,12 @@ func (p *MemoryProbe) Collect(ctx context.Context, dst *MemoryMetrics) error {
 	}
 
 	sw, err := provider.SwapMemory(ctx)
-	if err != nil {
+	switch {
+	case err != nil:
 		swapErr = fmt.Errorf("swap memory: %w", err)
-	} else {
+	case sw.TotalBytes > maxPlausibleSwapBytes || sw.UsedBytes > sw.TotalBytes:
+		swapErr = fmt.Errorf("swap memory: %w", errCorruptSwapCounters)
+	default:
 		out.SwapTotalBytes = sw.TotalBytes
 		out.SwapUsedBytes = sw.UsedBytes
 		out.SwapPercent = ClampPercent(float32(sw.UsedPercent))

@@ -48,6 +48,7 @@ func TestMemoryProbe_Collect(t *testing.T) {
 		name           string
 		provider       *stubMemoryProvider
 		want           collector.MemoryMetrics
+		wantErr        bool
 		wantErrTargets []error
 	}{
 		{
@@ -137,6 +138,52 @@ func TestMemoryProbe_Collect(t *testing.T) {
 			wantErrTargets: []error{errVMBoom},
 		},
 		{
+			name: "corrupt underflowed swap total is rejected while preserving virtual memory",
+			provider: &stubMemoryProvider{
+				vm: collector.VirtualMemorySample{
+					TotalBytes:     32 * gib,
+					UsedBytes:      16 * gib,
+					AvailableBytes: 16 * gib,
+					UsedPercent:    50.0,
+				},
+				swap: collector.SwapMemorySample{
+					TotalBytes:  ^uint64(0),
+					UsedBytes:   4 * gib,
+					UsedPercent: 10.0,
+				},
+			},
+			want: collector.MemoryMetrics{
+				TotalBytes:     32 * gib,
+				UsedBytes:      16 * gib,
+				AvailableBytes: 16 * gib,
+				UsedPercent:    50.0,
+			},
+			wantErr: true,
+		},
+		{
+			name: "corrupt swap used exceeding total is rejected while preserving virtual memory",
+			provider: &stubMemoryProvider{
+				vm: collector.VirtualMemorySample{
+					TotalBytes:     32 * gib,
+					UsedBytes:      12 * gib,
+					AvailableBytes: 20 * gib,
+					UsedPercent:    37.5,
+				},
+				swap: collector.SwapMemorySample{
+					TotalBytes:  4 * gib,
+					UsedBytes:   8 * gib,
+					UsedPercent: 200.0,
+				},
+			},
+			want: collector.MemoryMetrics{
+				TotalBytes:     32 * gib,
+				UsedBytes:      12 * gib,
+				AvailableBytes: 20 * gib,
+				UsedPercent:    37.5,
+			},
+			wantErr: true,
+		},
+		{
 			name: "both sub-probes fail zeroes destination and joins errors",
 			provider: &stubMemoryProvider{
 				vmErr:   errVMBoom,
@@ -163,8 +210,11 @@ func TestMemoryProbe_Collect(t *testing.T) {
 			}
 
 			err := probe.Collect(t.Context(), &dst)
-			if len(tc.wantErrTargets) == 0 && err != nil {
+			if !tc.wantErr && len(tc.wantErrTargets) == 0 && err != nil {
 				t.Fatalf("Collect() unexpected error = %v", err)
+			}
+			if tc.wantErr && err == nil {
+				t.Fatal("Collect() error = nil, want non-nil error")
 			}
 			for _, target := range tc.wantErrTargets {
 				if !errors.Is(err, target) {
