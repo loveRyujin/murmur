@@ -55,6 +55,8 @@ func assertGlyphMatchesAt(t *testing.T, img *image.RGBA, x0, y0 int, wantRune ru
 	}
 	for row := range tray.GlyphHeight {
 		for col := range tray.GlyphWidth {
+			// Lit glyph pixels are opaque (A == 255); unlit pixels show the
+			// translucent charcoal pill backdrop (A < 255).
 			gotLit := img.RGBAAt(x0+col, y0+row).A == 255
 			wantLit := wantGlyph.Pixel(col, row)
 			if gotLit != wantLit {
@@ -121,11 +123,19 @@ func TestPainter_AllStylesValidPNGAndRegions(t *testing.T) {
 				t.Fatalf("repeated RenderStraightRGBA(%v) = (changed=%v, err=%v), want (false, nil)", style, hitChanged, err)
 			}
 
-			// All four modes keep extreme corners transparent and paint non-transparent content.
+			// All four modes keep extreme corners transparent while painting
+			// the Apple neutral-charcoal pill backdrop across the interior.
 			for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}} {
 				if a := img.RGBAAt(pt[0], pt[1]).A; a != 0 {
 					t.Fatalf("%v corner (%d,%d) alpha = %d, want 0", style, pt[0], pt[1], a)
 				}
+			}
+			// Interior pill pixel near top-center (16, 3) must carry the ~94%
+			// neutral charcoal backdrop (non-zero, < 255) for legibility on both
+			// light and dark menu bars/taskbars.
+			bgPix := img.RGBAAt(16, 3)
+			if bgPix.A < 220 || bgPix.A >= 255 {
+				t.Fatalf("%v charcoal pill backdrop at (16,3) = %+v, want ~94%% alpha", style, bgPix)
 			}
 			if lit := countOpaqueOrTranslucentInRect(img, 0, 0, 31, 31, 1); lit == 0 {
 				t.Fatalf("%v produced a completely blank 32x32 image", style)
@@ -150,12 +160,12 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 		assertValidPremultipliedRGBA(t, img)
 
-		// Center gap between left and right bars is transparent.
-		if gapAlpha := countOpaqueOrTranslucentInRect(img, 14, 0, 17, 31, 1); gapAlpha != 0 {
-			t.Fatalf("center gap has %d non-transparent pixels, want 0", gapAlpha)
+		// Center gap between left and right capsules shows pure charcoal pill backdrop (no opaque bar bleed).
+		if gapOpaque := countOpaqueOrTranslucentInRect(img, 14, 5, 17, 26, 255); gapOpaque != 0 {
+			t.Fatalf("center gap has %d opaque pixels, want 0 (pill backdrop only)", gapOpaque)
 		}
 
-		// Left CPU 69% -> cyan-blue (B > R), right MEM 84% -> still warning amber (< 85% LoadCritPercent).
+		// Left CPU 69% -> Apple System Blue (#0A84FF: B > G > R), right MEM 84% -> System Orange (#FF9F0A).
 		imgBoundary, _, err := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 69},
 			Memory: collector.MemoryMetrics{UsedPercent: 84},
@@ -164,16 +174,16 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 			t.Fatalf("RenderRGBA(69/84) error: %v", err)
 		}
 		assertValidPremultipliedRGBA(t, imgBoundary)
-		cpu69 := imgBoundary.RGBAAt(9, 25)
-		mem84 := imgBoundary.RGBAAt(22, 25)
+		cpu69 := imgBoundary.RGBAAt(9, 22)
+		mem84 := imgBoundary.RGBAAt(22, 22)
 		if cpu69.A != 255 || cpu69.B <= cpu69.R {
-			t.Fatalf("CPU 69%% pixel (9,25) = %+v, want opaque normal cyan-blue", cpu69)
+			t.Fatalf("CPU 69%% pixel (9,22) = %+v, want opaque Apple System Blue", cpu69)
 		}
-		if mem84.A != 255 || mem84.R <= mem84.B || mem84.G < 150 {
-			t.Fatalf("MEM 84%% pixel (22,25) = %+v, want opaque warning amber (< 85%%)", mem84)
+		if mem84.A != 255 || mem84.R <= mem84.B || mem84.G < 140 {
+			t.Fatalf("MEM 84%% pixel (22,22) = %+v, want opaque Apple System Orange (< 85%%)", mem84)
 		}
 
-		// Critical coral (>= 85%) and 0% empty bar track.
+		// Critical Apple System Red (>= 85%) and 0% empty bar track over charcoal pill.
 		critImg, changed, err := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 85},
 			Memory: collector.MemoryMetrics{UsedPercent: 0},
@@ -184,41 +194,47 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		assertValidPremultipliedRGBA(t, critImg)
 		critPix := critImg.RGBAAt(9, 12)
 		if critPix.A != 255 || critPix.R <= critPix.G {
-			t.Fatalf("CPU 85%% critical pixel (9,12) = %+v, want opaque coral red", critPix)
+			t.Fatalf("CPU 85%% critical pixel (9,12) = %+v, want opaque Apple System Red", critPix)
 		}
-		if zeroTrack := critImg.RGBAAt(22, 25); zeroTrack.A == 0 || zeroTrack.A >= 200 {
-			t.Fatalf("0%% MEM bar track pixel (22,25) alpha = %d, want translucent track", zeroTrack.A)
+		bgOnly := critImg.RGBAAt(15, 22)
+		zeroTrack := critImg.RGBAAt(22, 22)
+		if zeroTrack.A >= 255 || zeroTrack.R <= bgOnly.R {
+			t.Fatalf("0%% MEM bar track pixel (22,22) = %+v vs backdrop %+v, want lighter translucent track", zeroTrack, bgOnly)
 		}
 	})
 
-	t.Run("StyleRing concentric SDF antialiasing and sector sweep", func(t *testing.T) {
+	t.Run("StyleRing concentric SDF antialiasing, center status dot, and sector sweep", func(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
 		img, changed, err := p.RenderRGBA(model.StyleRing, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 35},   // < 50% sector branch
-			Memory: collector.MemoryMetrics{UsedPercent: 85}, // > 50% sector branch + critical coral
+			Memory: collector.MemoryMetrics{UsedPercent: 85}, // > 50% sector branch + critical red
 		})
 		if err != nil || !changed {
 			t.Fatalf("first RenderRGBA(StyleRing) = (changed=%v, err=%v), want (true, nil)", changed, err)
 		}
 		assertValidPremultipliedRGBA(t, img)
 
-		// Center hole is completely transparent.
-		if hole := countOpaqueOrTranslucentInRect(img, 15, 15, 16, 16, 1); hole != 0 {
-			t.Fatalf("center hole has %d non-transparent pixels, want 0", hole)
+		// Center status dot at (15..16, 15..16) is lit and escalates to critical red when MEM >= 85%.
+		centerDot := img.RGBAAt(16, 16)
+		if centerDot.A < 250 || centerDot.R <= centerDot.B {
+			t.Fatalf("center status dot (16,16) = %+v, want opaque critical red status dot", centerDot)
 		}
 
-		// 3 o'clock (25%) is covered by both 35% outer CPU and 85% inner MEM;
-		// 9 o'clock (75%) is covered by 85% inner MEM (opaque) but only track on 35% outer CPU!
-		if outerEast := countOpaqueOrTranslucentInRect(img, 27, 15, 29, 16, 200); outerEast == 0 {
-			t.Fatal("missing active outer CPU arc at 3 o'clock")
+		// 3 o'clock (25%) is covered by both 35% outer CPU (r=10.5 -> x=26) and 85% inner MEM (r=6.2 -> x=22);
+		// 9 o'clock (75%) is covered by 85% inner MEM (x=10) but only track on 35% outer CPU (x=5)!
+		outerEast := img.RGBAAt(26, 16)
+		if outerEast.A != 255 || outerEast.B <= outerEast.R {
+			t.Fatalf("outer CPU arc at 3 o'clock (26,16) = %+v, want opaque Apple System Blue", outerEast)
 		}
-		if outerWest := countOpaqueOrTranslucentInRect(img, 2, 15, 4, 16, 200); outerWest != 0 {
-			t.Fatalf("unexpected opaque outer CPU arc at 9 o'clock for 35%% sweep: %d pixels", outerWest)
+		outerWest := img.RGBAAt(5, 16)
+		if outerWest.A == 255 {
+			t.Fatalf("unexpected opaque outer CPU arc at 9 o'clock (5,16) for 35%% sweep: %+v", outerWest)
 		}
-		if innerWest := countOpaqueOrTranslucentInRect(img, 8, 15, 9, 16, 200); innerWest == 0 {
-			t.Fatal("missing active inner MEM arc at 9 o'clock for 85% sweep")
+		innerWest := img.RGBAAt(10, 16)
+		if innerWest.A != 255 || innerWest.R <= innerWest.G {
+			t.Fatalf("inner MEM arc at 9 o'clock (10,16) = %+v, want opaque Apple System Red", innerWest)
 		}
 
 		// Verify 0% and 100% boundary sweeps also render cleanly.
@@ -231,30 +247,31 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 		assertValidPremultipliedRGBA(t, boundaryImg)
 
-		// Explicit quadrant/sector pixel checks for 50% (exact pi boundary) and >50% (60%, 90%) sweeps.
+		// Explicit quadrant/sector pixel checks for 50% (exact pi boundary) and >50% (60%, 90%) sweeps
+		// along the outer ring (radius 10.5 centered at (16, 16)).
 		sweepCases := []struct {
 			name        string
 			cpuPct      float32
-			activePts   [][2]int // expected high-alpha active arc pixels (>= 200)
-			inactivePts [][2]int // expected unlit track-only pixels (1..99)
+			activePts   [][2]int // expected opaque active arc pixels (A == 255, blue > red)
+			inactivePts [][2]int // expected track-only pixels over charcoal backdrop (A < 255)
 		}{
 			{
 				name:        "50_percent_half_circle",
 				cpuPct:      50,
-				activePts:   [][2]int{{28, 15}, {17, 28}},
-				inactivePts: [][2]int{{7, 24}, {3, 15}},
+				activePts:   [][2]int{{26, 16}, {17, 26}},
+				inactivePts: [][2]int{{8, 23}, {5, 16}},
 			},
 			{
 				name:        "60_percent_southwest_sector",
 				cpuPct:      60,
-				activePts:   [][2]int{{28, 15}, {16, 28}, {10, 26}},
-				inactivePts: [][2]int{{4, 21}, {3, 15}},
+				activePts:   [][2]int{{26, 16}, {16, 26}, {11, 25}},
+				inactivePts: [][2]int{{6, 20}, {5, 16}},
 			},
 			{
 				name:        "90_percent_northwest_sector",
 				cpuPct:      90,
-				activePts:   [][2]int{{28, 15}, {16, 28}, {3, 15}, {5, 9}},
-				inactivePts: [][2]int{{12, 4}},
+				activePts:   [][2]int{{26, 16}, {16, 26}, {5, 16}, {7, 10}},
+				inactivePts: [][2]int{{12, 6}},
 			},
 		}
 
@@ -270,15 +287,17 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 				assertValidPremultipliedRGBA(t, ringImg)
 
 				for _, pt := range sc.activePts {
-					if a := ringImg.RGBAAt(pt[0], pt[1]).A; a < 200 {
-						t.Fatalf("sweep %.0f%% expected active arc at (%d,%d), got alpha=%d (<200)",
-							sc.cpuPct, pt[0], pt[1], a)
+					px := ringImg.RGBAAt(pt[0], pt[1])
+					if px.A != 255 {
+						t.Fatalf("sweep %.0f%% expected opaque active arc at (%d,%d), got %+v",
+							sc.cpuPct, pt[0], pt[1], px)
 					}
 				}
 				for _, pt := range sc.inactivePts {
-					if a := ringImg.RGBAAt(pt[0], pt[1]).A; a == 0 || a >= 100 {
-						t.Fatalf("sweep %.0f%% expected track-only pixel at (%d,%d), got alpha=%d (want 1..99)",
-							sc.cpuPct, pt[0], pt[1], a)
+					px := ringImg.RGBAAt(pt[0], pt[1])
+					if px.A == 255 {
+						t.Fatalf("sweep %.0f%% expected track-only pixel at (%d,%d), got opaque %+v",
+							sc.cpuPct, pt[0], pt[1], px)
 					}
 				}
 			})
@@ -326,25 +345,18 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		}
 		assertValidPremultipliedRGBA(t, img)
 
-		// Top row "C100%" at y=5, x=2,8,14,20,26; bottom row "M 68%" at y=20.
+		// Top row "C100%" at y=6, x=4,9,14,19,24; bottom row "M 68%" at y=19.
 		wantTop := [...]rune{'C', '1', '0', '0', '%'}
 		wantBottom := [...]rune{'M', ' ', '6', '8', '%'}
 		for i := range tray.RateCharCount {
-			x0 := 2 + i*6
-			assertGlyphMatchesAt(t, img, x0, 5, wantTop[i])
-			assertGlyphMatchesAt(t, img, x0, 20, wantBottom[i])
+			x0 := 4 + i*5
+			assertGlyphMatchesAt(t, img, x0, 6, wantTop[i])
+			assertGlyphMatchesAt(t, img, x0, 19, wantBottom[i])
 		}
 
-		// Middle band y=13..18 between lines is completely transparent (0 blur bleed).
-		if bleed := countOpaqueOrTranslucentInRect(img, 0, 13, 31, 18, 1); bleed != 0 {
-			t.Fatalf("StyleTextLoad middle separator has %d non-zero pixels, want 0", bleed)
-		}
-
-		// Every painted pixel in text mode has binary alpha (0 or 255) — zero sub-pixel blur.
-		for i := 3; i < len(img.Pix); i += 4 {
-			if a := img.Pix[i]; a != 0 && a != 255 {
-				t.Fatalf("StyleTextLoad has blurred fractional alpha=%d at byte %d", a, i)
-			}
+		// Middle band y=13..18 between lines has zero opaque foreground bleed (charcoal pill backdrop only).
+		if bleed := countOpaqueOrTranslucentInRect(img, 4, 13, 27, 18, 255); bleed != 0 {
+			t.Fatalf("StyleTextLoad middle separator has %d opaque pixels, want 0", bleed)
 		}
 	})
 
@@ -366,14 +378,14 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		wantUp := [...]rune{'↑', ' ', ' ', '0', 'K'}
 		wantDown := [...]rune{'↓', '1', '.', '2', 'G'}
 		for i := range tray.RateCharCount {
-			x0 := 2 + i*6
-			assertGlyphMatchesAt(t, img, x0, 5, wantUp[i])
-			assertGlyphMatchesAt(t, img, x0, 20, wantDown[i])
+			x0 := 4 + i*5
+			assertGlyphMatchesAt(t, img, x0, 6, wantUp[i])
+			assertGlyphMatchesAt(t, img, x0, 19, wantDown[i])
 		}
 
-		// Active download 'G' at cell 4 (x=26..29, y=20..26) is brighter than idle upload 'K' at (x=26..29, y=5..11).
-		idleKPix := img.RGBAAt(26, 5)    // top-left pixel of 'K'
-		activeGPix := img.RGBAAt(27, 20) // top bar pixel of 'G'
+		// Active download 'G' at cell 4 (x=24..27, y=19..25) is crisp white, brighter than idle upload 'K' at (x=24..27, y=6..12).
+		idleKPix := img.RGBAAt(24, 6)    // top-left pixel of 'K'
+		activeGPix := img.RGBAAt(25, 19) // top bar pixel of 'G'
 		if activeGPix.R <= idleKPix.R {
 			t.Fatalf("expected active rate glyph (%+v) brighter than idle 0K glyph (%+v)", activeGPix, idleKPix)
 		}
@@ -405,11 +417,11 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		if len(straight) != tray.IconSize*tray.IconSize*4 {
 			t.Fatalf("len(StraightRGBA) = %d, want %d", len(straight), tray.IconSize*tray.IconSize*4)
 		}
-		// Translucent track pixel at (22, 15) has alpha ~60; straight RGB should unpremultiply back near slate (148,163,184).
-		off := (15*tray.IconSize + 22) * 4
+		// Translucent charcoal backdrop pixel in the center gap (15, 15) has alpha ~240 and unpremultiplies back to #1C1C1E (28,28,30).
+		off := (15*tray.IconSize + 15) * 4
 		sr, sg, sb, sa := straight[off], straight[off+1], straight[off+2], straight[off+3]
-		if sa != 60 || sr < 140 || sg < 155 || sb < 175 {
-			t.Fatalf("StraightRGBA track pixel (22,15) = (%d,%d,%d,%d), want ~slate (148,163,184,60)", sr, sg, sb, sa)
+		if sa != 240 || sr < 26 || sr > 30 || sg < 26 || sg > 30 || sb < 28 || sb > 32 {
+			t.Fatalf("StraightRGBA backdrop pixel (15,15) = (%d,%d,%d,%d), want ~charcoal (28,28,30,240)", sr, sg, sb, sa)
 		}
 	})
 }
@@ -433,9 +445,9 @@ func TestPainter_DirtySignatureShortCircuitAndReset(t *testing.T) {
 	}
 	snapshotCopy := bytes.Clone(png1)
 
-	// StyleBars pixel-height quantization: 41% and 42% both map to 11px fill in normal tier -> cache hit!
+	// StyleBars pixel-height quantization: 40% and 42% both map to 9px fill in normal tier -> cache hit!
 	sameBarHeight := base
-	sameBarHeight.CPU.TotalPercent = 41.0
+	sameBarHeight.CPU.TotalPercent = 40.0
 	sameBarHeight.Memory.UsedPercent = 68.0
 	png2, changed2, err := p.Render(model.StyleBars, sameBarHeight)
 	if err != nil || changed2 {
