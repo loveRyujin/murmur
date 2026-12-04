@@ -58,8 +58,11 @@ type Panel struct {
 	open          bool
 	widgetsLocked bool
 
-	cpuChart     *chart.AreaChartView
-	emptyHistory collector.RingBuffer
+	cpuChart           *chart.AreaChartView
+	emptyHistory       collector.RingBuffer
+	lastHistory        *collector.RingBuffer
+	lastHistoryVersion uint32
+	chartVersion       uint32
 
 	// Cached header display string.
 	uptimeText string
@@ -105,6 +108,10 @@ func New(actions Actions) *Panel {
 		actions: actions,
 	}
 
+	p.lastHistory = &p.emptyHistory
+	p.lastHistoryVersion = p.emptyHistory.Version()
+	p.chartVersion = 1
+
 	p.cpuChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
 			Series: []chart.Series{
@@ -131,11 +138,11 @@ func New(actions Actions) *Panel {
 			},
 			ValueFormat: formatChartPercent,
 			Label:       cpuChartLabel,
-			Version:     p.emptyHistory.Version(),
+			Version:     p.chartVersion,
 		},
 	}
 
-	p.Apply(&collector.Snapshot{}, nil)
+	p.applySnapshot(&collector.Snapshot{}, nil)
 	return p
 }
 
@@ -163,18 +170,29 @@ func (p *Panel) SetWidgetsLocked(locked bool) {
 }
 
 // Apply updates the panel's cached display strings, severity colors, per-core
-// load values, and CPU chart binding from snap and cpuHistory.
+// load values, and CPU chart binding from snap and cpuHistory, returning true
+// when the snapshot was applied.
 //
-// Apply MUST be called only on the Viva UI main thread. When values have not
-// changed since the previous call, Apply reuses existing strings via
-// [theme.Scratch] and [theme.StringIfChanged], performing zero heap allocations.
-// A nil snap is ignored; a nil cpuHistory binds the chart to an internal zero
-// [collector.RingBuffer].
-func (p *Panel) Apply(snap *collector.Snapshot, cpuHistory *collector.RingBuffer) {
-	if snap == nil {
-		return
+// Apply MUST be called only on the Viva UI main thread. When the panel is
+// closed ([Panel.Open] == false) or snap is nil, Apply returns false
+// immediately with zero work so closed panels never perform wasted formatting
+// or chart updates even if callers omit an explicit Open check. Callers opening
+// the panel should call [Panel.SetOpen](true) before priming with Apply.
+//
+// When values have not changed since the previous call, Apply reuses existing
+// strings via [theme.Scratch] and [theme.StringIfChanged], performing zero heap
+// allocations. Swapping to a different *collector.RingBuffer (even one with the
+// same Version) advances the panel's monotonic chart version so Viva's
+// AreaChart cache invalidates accurately.
+func (p *Panel) Apply(snap *collector.Snapshot, cpuHistory *collector.RingBuffer) bool {
+	if !p.open || snap == nil {
+		return false
 	}
+	p.applySnapshot(snap, cpuHistory)
+	return true
+}
 
+func (p *Panel) applySnapshot(snap *collector.Snapshot, cpuHistory *collector.RingBuffer) {
 	var scratch theme.Scratch
 	var ipBuf [64]byte
 
@@ -206,13 +224,18 @@ func (p *Panel) Apply(snap *collector.Snapshot, cpuHistory *collector.RingBuffer
 		p.corePercents[i] = collector.ClampPercent(pct)
 	}
 
-	if cpuHistory != nil {
-		p.cpuChart.Chart.Values = cpuHistory.Series()
-		p.cpuChart.Chart.Version = cpuHistory.Version()
-	} else {
-		p.cpuChart.Chart.Values = p.emptyHistory.Series()
-		p.cpuChart.Chart.Version = p.emptyHistory.Version()
+	targetHistory := cpuHistory
+	if targetHistory == nil {
+		targetHistory = &p.emptyHistory
 	}
+	histVersion := targetHistory.Version()
+	if targetHistory != p.lastHistory || histVersion != p.lastHistoryVersion {
+		p.lastHistory = targetHistory
+		p.lastHistoryVersion = histVersion
+		p.chartVersion++
+	}
+	p.cpuChart.Chart.Values = targetHistory.Series()
+	p.cpuChart.Chart.Version = p.chartVersion
 	p.cpuChart.Chart.Series[0].Color = p.cpuColor
 
 	// Memory & Swap.

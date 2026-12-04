@@ -104,12 +104,16 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	t.Parallel()
 
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	rb.Push(20)
 	rb.Push(42.3)
 
+	initVer := p.cpuChart.Chart.Version
 	snap := sampleSnapshot()
-	p.Apply(&snap, rb)
+	if !p.Apply(&snap, rb) {
+		t.Fatal("Apply returned false for open panel with non-nil snapshot")
+	}
 
 	if p.uptimeText != "Up 3d 04h 12m" {
 		t.Errorf("uptimeText = %q, want %q", p.uptimeText, "Up 3d 04h 12m")
@@ -126,8 +130,33 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	if p.coreCount != 8 {
 		t.Errorf("coreCount = %d, want 8", p.coreCount)
 	}
-	if p.cpuChart.Chart.Version != rb.Version() {
-		t.Errorf("chart Version = %d, want %d", p.cpuChart.Chart.Version, rb.Version())
+	if p.cpuChart.Chart.Version <= initVer {
+		t.Errorf("chart Version = %d, want > %d after binding new RingBuffer", p.cpuChart.Chart.Version, initVer)
+	}
+	verAfterFirst := p.cpuChart.Chart.Version
+	// Re-applying with the same RingBuffer and unchanged Version must keep chartVersion stable.
+	p.Apply(&snap, rb)
+	if p.cpuChart.Chart.Version != verAfterFirst {
+		t.Errorf("chart Version changed on unchanged RingBuffer: got %d, want %d", p.cpuChart.Chart.Version, verAfterFirst)
+	}
+	// Pushing into the same RingBuffer must advance chartVersion.
+	rb.Push(55)
+	p.Apply(&snap, rb)
+	if p.cpuChart.Chart.Version <= verAfterFirst {
+		t.Errorf("chart Version did not advance after RingBuffer.Push: got %d, want > %d", p.cpuChart.Chart.Version, verAfterFirst)
+	}
+	verAfterPush := p.cpuChart.Chart.Version
+	// Swapping to a distinct RingBuffer with the EXACT same Version() must still advance chartVersion.
+	rb2 := collector.NewRingBuffer()
+	rb2.Push(10)
+	rb2.Push(20)
+	rb2.Push(30)
+	if rb2.Version() != rb.Version() {
+		t.Fatalf("test setup error: rb2.Version()=%d != rb.Version()=%d", rb2.Version(), rb.Version())
+	}
+	p.Apply(&snap, rb2)
+	if p.cpuChart.Chart.Version <= verAfterPush {
+		t.Errorf("chart Version did not advance when swapping RingBuffer pointer with equal Version(): got %d, want > %d", p.cpuChart.Chart.Version, verAfterPush)
 	}
 	if len(p.cpuChart.Chart.Values) != 1 || len(p.cpuChart.Chart.Values[0]) != collector.HistoryPoints {
 		t.Fatalf("unexpected chart Values shape: %d series", len(p.cpuChart.Chart.Values))
@@ -167,13 +196,44 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	}
 }
 
+func TestPanelApplyClosedNoOp(t *testing.T) {
+	p := New(Actions{})
+	rb := collector.NewRingBuffer()
+	rb.Push(99)
+	snap := sampleSnapshot()
+
+	initVer := p.cpuChart.Chart.Version
+	if p.Apply(&snap, rb) {
+		t.Fatal("Apply returned true while panel is closed, want false")
+	}
+	if p.uptimeText != "Up 0m" {
+		t.Errorf("closed Apply mutated uptimeText to %q, want %q", p.uptimeText, "Up 0m")
+	}
+	if p.cpuPercentText != "0%" {
+		t.Errorf("closed Apply mutated cpuPercentText to %q, want %q", p.cpuPercentText, "0%")
+	}
+	if p.cpuChart.Chart.Version != initVer {
+		t.Errorf("closed Apply mutated chart Version to %d, want %d", p.cpuChart.Chart.Version, initVer)
+	}
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		p.Apply(&snap, rb)
+	})
+	if allocs != 0 {
+		t.Fatalf("closed Panel.Apply allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
 func TestPanelApplyEdgeCases(t *testing.T) {
 	t.Parallel()
 
 	p := New(Actions{})
+	p.SetOpen(true)
 
-	// Nil snapshot is a no-op.
-	p.Apply(nil, nil)
+	// Nil snapshot is a no-op returning false.
+	if p.Apply(nil, nil) {
+		t.Fatal("Apply(nil, nil) = true, want false")
+	}
 	if p.uptimeText != "Up 0m" {
 		t.Fatalf("after nil Apply, uptimeText = %q, want %q", p.uptimeText, "Up 0m")
 	}
@@ -225,6 +285,7 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 
 func TestPanelApplySteadyStateZeroAllocs(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	rb.Push(42.3)
 	snap := sampleSnapshot()
@@ -294,6 +355,7 @@ func TestPanelWindowConfig(t *testing.T) {
 
 func TestPanelHeadlessRenderFourCardsCleanLayout(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		rb.Push(float32((i * 7) % 100))
@@ -379,6 +441,7 @@ func TestPanelHeadlessZeroAndOfflineSnapshot(t *testing.T) {
 
 func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		rb.Push(88 + float32(i%12))
@@ -453,6 +516,7 @@ func TestPanelHeadlessActionCallbacks(t *testing.T) {
 		},
 		OnOpenSettings: func() { settingsClicks++ },
 	})
+	p.SetOpen(true)
 	snap := sampleSnapshot()
 	p.Apply(&snap, nil)
 
@@ -498,6 +562,7 @@ func TestPanelHeadlessActionCallbacks(t *testing.T) {
 
 func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	snap := sampleSnapshot()
 	rb.Push(snap.CPU.TotalPercent)
@@ -511,7 +576,7 @@ func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 	)
 
 	session := openHeadlessPanel(t, p, inv, func() {
-		if hasPending && p.Open() {
+		if hasPending {
 			p.Apply(&pending, rb)
 			hasPending = false
 		}
@@ -602,6 +667,7 @@ func TestPanelStatusForLoadLevel(t *testing.T) {
 
 func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		rb.Push(float32((i * 5) % 100))
@@ -632,6 +698,7 @@ func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 
 func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	snap := sampleSnapshot()
 	p.Apply(&snap, nil)
 	session := openHeadlessPanel(t, p, nil, nil, nil)
@@ -661,6 +728,7 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 
 func BenchmarkPanelApplySteadyState(b *testing.B) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	rb.Push(42.3)
 	snap := sampleSnapshot()
@@ -674,6 +742,7 @@ func BenchmarkPanelApplySteadyState(b *testing.B) {
 
 func BenchmarkPanelWarmPaint(b *testing.B) {
 	p := New(Actions{})
+	p.SetOpen(true)
 	rb := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		rb.Push(float32((i * 5) % 100))
