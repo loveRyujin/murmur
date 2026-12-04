@@ -609,6 +609,320 @@ func TestSampler_SynctestConcurrentRunIgnoredAndRestartable(t *testing.T) {
 	})
 }
 
+type blockingHostProvider struct {
+	mu      sync.Mutex
+	block   bool
+	entered chan struct{}
+	release chan struct{}
+	uptime  time.Duration
+	err     error
+}
+
+func (b *blockingHostProvider) arm() (entered <-chan struct{}, release chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ent := make(chan struct{})
+	rel := make(chan struct{})
+	b.block = true
+	b.entered = ent
+	b.release = rel
+	return ent, rel
+}
+
+func (b *blockingHostProvider) Uptime(_ context.Context) (time.Duration, error) {
+	b.mu.Lock()
+	block := b.block
+	entered := b.entered
+	release := b.release
+	uptime := b.uptime
+	err := b.err
+	if block {
+		b.block = false
+	}
+	b.mu.Unlock()
+
+	if block {
+		close(entered)
+		<-release
+	}
+	return uptime, err
+}
+
+func TestSampler_NilAndCanceledContexts(t *testing.T) {
+	t.Parallel()
+
+	rig := newMockRig()
+	mb := collector.NewSnapshotMailbox()
+	var onSampleCount atomic.Int32
+	cfg := rig.newSamplerConfig(mb)
+	cfg.OnSample = func(_ *collector.Snapshot) {
+		onSampleCount.Add(1)
+	}
+	sampler := collector.NewSampler(cfg)
+
+	var nilCtx context.Context
+	// Run with nil ctx must return immediately without sampling.
+	sampler.Run(nilCtx)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// Run with already-canceled ctx must return immediately without sampling.
+	sampler.Run(canceledCtx)
+
+	// CollectOnce with already-canceled ctx must return context.Canceled without publishing.
+	if _, err := sampler.CollectOnce(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CollectOnce(canceled) error = %v, want context.Canceled", err)
+	}
+	if got := onSampleCount.Load(); got != 0 {
+		t.Fatalf("onSampleCount after nil/canceled calls = %d, want 0", got)
+	}
+	var dst collector.Snapshot
+	if _, ok := mb.Consume(&dst); ok {
+		t.Fatal("Mailbox unexpectedly published after nil/canceled calls")
+	}
+
+	// CollectOnce with nil ctx normalizes to context.Background() and publishes once.
+	snap, err := sampler.CollectOnce(nilCtx)
+	if err != nil {
+		t.Fatalf("CollectOnce(nil) unexpected error = %v", err)
+	}
+	if snap.CPU.TotalPercent != 28.5 || onSampleCount.Load() != 1 {
+		t.Fatalf("CollectOnce(nil) snap=%+v onSample=%d", snap, onSampleCount.Load())
+	}
+}
+
+func TestSampler_SynctestMidCollectCancellationDoesNotPublish(t *testing.T) {
+	t.Run("CollectOnce canceled mid-collect returns ctx.Err and skips Mailbox publish", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rig := newMockRig()
+			host := &blockingHostProvider{uptime: time.Hour}
+			entered, release := host.arm()
+
+			mb := collector.NewSnapshotMailbox()
+			var onSampleCount atomic.Int32
+			cfg := rig.newSamplerConfig(mb)
+			cfg.Host = host
+			cfg.OnSample = func(_ *collector.Snapshot) {
+				onSampleCount.Add(1)
+			}
+			sampler := collector.NewSampler(cfg)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var gotSnap collector.Snapshot
+			var gotErr error
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				gotSnap, gotErr = sampler.CollectOnce(ctx)
+			})
+
+			<-entered
+			cancel()
+			close(release)
+			wg.Wait()
+
+			if !errors.Is(gotErr, context.Canceled) {
+				t.Fatalf("CollectOnce() error = %v, want context.Canceled", gotErr)
+			}
+			if !gotSnap.Timestamp.IsZero() {
+				t.Fatalf("CollectOnce() canceled snap = %+v, want zero", gotSnap)
+			}
+			if onSampleCount.Load() != 0 {
+				t.Fatalf("onSampleCount = %d, want 0", onSampleCount.Load())
+			}
+			var dst collector.Snapshot
+			if _, ok := mb.Consume(&dst); ok {
+				t.Fatal("Mailbox published a snapshot despite mid-collect cancellation")
+			}
+		})
+	})
+
+	t.Run("Run canceled during startup probe exits without publishing or reporting error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rig := newMockRig()
+			host := &blockingHostProvider{uptime: time.Hour}
+			entered, release := host.arm()
+
+			mb := collector.NewSnapshotMailbox()
+			var sampleCount, errCount atomic.Int32
+			cfg := rig.newSamplerConfig(mb)
+			cfg.Host = host
+			cfg.OnSample = func(_ *collector.Snapshot) { sampleCount.Add(1) }
+			cfg.OnError = func(_ error) { errCount.Add(1) }
+			sampler := collector.NewSampler(cfg)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				sampler.Run(ctx)
+			})
+
+			<-entered
+			cancel()
+			close(release)
+			wg.Wait()
+
+			if sampleCount.Load() != 0 || errCount.Load() != 0 {
+				t.Fatalf("startup-canceled counts = (samples=%d, errs=%d), want (0, 0)",
+					sampleCount.Load(), errCount.Load())
+			}
+			var dst collector.Snapshot
+			if _, ok := mb.Consume(&dst); ok {
+				t.Fatal("Mailbox published snapshot during startup cancellation")
+			}
+		})
+	})
+
+	t.Run("Run canceled during periodic probe exits without further publish", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rig := newMockRig()
+			host := &blockingHostProvider{uptime: time.Hour}
+
+			mb := collector.NewSnapshotMailbox()
+			var sampleCount, errCount atomic.Int32
+			cfg := rig.newSamplerConfig(mb)
+			cfg.Interval = time.Second
+			cfg.Host = host
+			cfg.OnSample = func(_ *collector.Snapshot) { sampleCount.Add(1) }
+			cfg.OnError = func(_ error) { errCount.Add(1) }
+			sampler := collector.NewSampler(cfg)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				sampler.Run(ctx)
+			})
+
+			// Startup tick #1 completes normally.
+			synctest.Wait()
+			if got := sampleCount.Load(); got != 1 {
+				t.Fatalf("startup sampleCount = %d, want 1", got)
+			}
+
+			// Arm blocking gate for periodic tick #2, advance 1s, then cancel mid-probe.
+			entered, release := host.arm()
+			time.Sleep(time.Second)
+			<-entered
+			cancel()
+			close(release)
+			wg.Wait()
+
+			if sampleCount.Load() != 1 || errCount.Load() != 0 {
+				t.Fatalf("periodic-canceled counts = (samples=%d, errs=%d), want (1, 0)",
+					sampleCount.Load(), errCount.Load())
+			}
+			var dst collector.Snapshot
+			seq, ok := mb.Consume(&dst)
+			if !ok || seq != 1 {
+				t.Fatalf("Mailbox.Consume() = (%d, %v), want (1, true)", seq, ok)
+			}
+		})
+	})
+}
+
+func TestSampler_SynctestIntervalChangeOnTickerPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newMockRig()
+		host := &blockingHostProvider{uptime: time.Hour}
+
+		var sampleCount atomic.Int32
+		cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+		cfg.Interval = time.Second
+		cfg.Host = host
+		cfg.OnSample = func(_ *collector.Snapshot) {
+			sampleCount.Add(1)
+		}
+		sampler := collector.NewSampler(cfg)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			sampler.Run(ctx)
+		})
+		synctest.Wait()
+
+		// Repeatedly race ticker readiness against SetInterval while runTick is
+		// blocked so the ticker.C interval-reconciliation branch is exercised.
+		for i := range 16 {
+			entered, release := host.arm()
+			time.Sleep(sampler.Interval())
+			<-entered
+
+			// Let the next tick become pending while blocked, then mutate interval.
+			time.Sleep(sampler.Interval())
+			if i%2 == 0 {
+				sampler.SetInterval(200 * time.Millisecond)
+			} else {
+				sampler.SetInterval(500 * time.Millisecond)
+			}
+			close(release)
+			synctest.Wait()
+		}
+
+		cancel()
+		wg.Wait()
+
+		if got := sampleCount.Load(); got < 17 {
+			t.Fatalf("sampleCount = %d, want >= 17", got)
+		}
+	})
+}
+
+func TestSampler_HostUptimeFailurePartialSurvivalAndClamp(t *testing.T) {
+	t.Parallel()
+
+	t.Run("host uptime error zeroes Uptime while publishing all other metrics", func(t *testing.T) {
+		t.Parallel()
+		rig := newMockRig()
+		errUptimeBoom := errors.New("host uptime syscall failed")
+		rig.host.err = errUptimeBoom
+
+		mb := collector.NewSnapshotMailbox()
+		sampler := collector.NewSampler(rig.newSamplerConfig(mb))
+
+		snap, err := sampler.CollectOnce(t.Context())
+		if !errors.Is(err, errUptimeBoom) {
+			t.Fatalf("CollectOnce() error = %v, want errors.Is(_, %v)", err, errUptimeBoom)
+		}
+		if snap.Uptime != 0 {
+			t.Fatalf("snap.Uptime = %v, want 0 on host error", snap.Uptime)
+		}
+		if snap.CPU.TotalPercent != 28.5 || snap.Memory.TotalBytes != 16<<30 ||
+			snap.Network.LocalIP != netip.MustParseAddr("192.168.1.99") || snap.Disk.TotalBytes != 512<<30 {
+			t.Fatalf("surviving metrics missing on host uptime error: %+v", snap)
+		}
+		var consumed collector.Snapshot
+		if seq, ok := mb.Consume(&consumed); !ok || seq != 1 {
+			t.Fatalf("Mailbox.Consume() = (%d, %v), want (1, true)", seq, ok)
+		}
+		if consumed.Uptime != 0 || consumed.Memory.TotalBytes != 16<<30 {
+			t.Fatalf("consumed snapshot mismatch: %+v", consumed)
+		}
+	})
+
+	t.Run("negative host uptime clamps to zero without error", func(t *testing.T) {
+		t.Parallel()
+		rig := newMockRig()
+		rig.host.uptime.Store(int64(-5 * time.Second))
+
+		sampler := collector.NewSampler(rig.newSamplerConfig(nil))
+		snap, err := sampler.CollectOnce(t.Context())
+		if err != nil {
+			t.Fatalf("CollectOnce() unexpected error = %v", err)
+		}
+		if snap.Uptime != 0 {
+			t.Fatalf("snap.Uptime = %v, want 0 for negative uptime", snap.Uptime)
+		}
+	})
+}
+
 func TestSampler_ConcurrentRaceStress(t *testing.T) {
 	t.Parallel()
 
@@ -657,13 +971,13 @@ func TestSampler_ConcurrentRaceStress(t *testing.T) {
 		}
 	})
 
-	// Allow at least one scheduled Run tick alongside concurrent callers, then cancel.
+	// Exercise concurrent Run, SetInterval, CollectOnce, and Mailbox.Consume under -race.
 	time.Sleep(120 * time.Millisecond)
 	cancel()
 	wg.Wait()
 
-	if callbacks.Load() == 0 {
-		t.Fatal("expected at least one OnSample invocation")
+	if callbacks.Load() < 30 {
+		t.Fatalf("callbacks = %d, want >= 30 from concurrent CollectOnce and Run", callbacks.Load())
 	}
 }
 

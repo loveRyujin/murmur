@@ -183,3 +183,27 @@ func BenchmarkSampler_CollectOncePublishConsume(b *testing.B) {
 		_, _ = mb.Consume(&dst)
 	}
 }
+
+// BenchmarkSampler_HostCollectOnce measures real host OS probe cost (syscalls,
+// allocations, and wall time) using default gopsutil/v4 providers. Skipped
+// under -short so CI fast runs stay deterministic and sub-second.
+func BenchmarkSampler_HostCollectOnce(b *testing.B) {
+	if testing.Short() {
+		b.Skip("skipping real-host OS probe benchmark under -short")
+	}
+
+	mb := collector.NewSnapshotMailbox()
+	sampler := collector.NewSampler(collector.SamplerConfig{Mailbox: mb})
+	ctx := b.Context()
+
+	// Warm up cached LogicalCores, NIC topology, and delta baselines.
+	_, _ = sampler.CollectOnce(ctx)
+	var dst collector.Snapshot
+	_, _ = mb.Consume(&dst)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = sampler.CollectOnce(ctx)
+		_, _ = mb.Consume(&dst)
+	}
+}

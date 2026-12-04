@@ -216,6 +216,99 @@ func TestDiskProbe_DeltaRatesResetAndHotplug(t *testing.T) {
 	}
 }
 
+func TestDiskProbe_NonPositiveDeltaReanchoringAndCoalescing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dt<=0 without reset preserves baseline while reset re-anchors read and write counters", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubDiskProvider{
+			usageByPath: map[string]collector.DiskUsageSample{
+				"/System/Volumes/Data": {TotalBytes: 1000, UsedBytes: 500, FreeBytes: 500, UsedPercent: 50},
+			},
+			counters: []collector.DiskIOCounter{
+				{Name: "disk0", ReadBytes: 10_000, WriteBytes: 20_000},
+				{Name: "disk0", ReadBytes: 5_000, WriteBytes: 4_000}, // duplicate name coalesces to (15_000, 24_000)
+			},
+		}
+		probe := collector.NewDiskProbeWithOS(provider, "darwin", "")
+		ctx := t.Context()
+		base := time.Now()
+		var dst collector.DiskMetrics
+
+		// Tick 1: baseline = (15_000, 24_000) at base.
+		if err := probe.CollectAt(ctx, base, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+
+		// Tick 2: dt == 0 with monotonic counters -> 0 rates and original baseline preserved.
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 16_000, WriteBytes: 25_000},
+		}
+		if err := probe.CollectAt(ctx, base, &dst); err != nil {
+			t.Fatalf("dt==0 monotonic tick error = %v", err)
+		}
+		if dst.ReadBytesPerSec != 0 || dst.WriteBytesPerSec != 0 {
+			t.Fatalf("dt==0 monotonic rates = (%v, %v), want (0, 0)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+
+		// Tick 3: base + 1s computes full delta from preserved Tick 1 baseline (15_000, 24_000).
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 19_000, WriteBytes: 30_000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+			t.Fatalf("tick 3 error = %v", err)
+		}
+		if math.Abs(dst.ReadBytesPerSec-4_000) > 1e-6 || math.Abs(dst.WriteBytesPerSec-6_000) > 1e-6 {
+			t.Fatalf("tick 3 rates = (%v, %v), want (4000, 6000)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+
+		// Tick 4: dt == 0 with read counter reset -> hasDiskCounterReset re-anchors to (1_000, 30_000).
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 1_000, WriteBytes: 30_000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+			t.Fatalf("dt==0 read reset tick error = %v", err)
+		}
+		if dst.ReadBytesPerSec != 0 || dst.WriteBytesPerSec != 0 {
+			t.Fatalf("dt==0 read reset rates = (%v, %v), want (0, 0)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+
+		// Tick 5: base + 2s measures delta from re-anchored (1_000, 30_000).
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 3_500, WriteBytes: 35_000},
+		}
+		if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+			t.Fatalf("tick 5 error = %v", err)
+		}
+		if math.Abs(dst.ReadBytesPerSec-2_500) > 1e-6 || math.Abs(dst.WriteBytesPerSec-5_000) > 1e-6 {
+			t.Fatalf("tick 5 rates = (%v, %v), want (2500, 5000)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+
+		// Tick 6: dt < 0 with write counter reset -> re-anchors timestamp and counters.
+		tReanchor := base.Add(1500 * time.Millisecond)
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 3_500, WriteBytes: 200},
+		}
+		if err := probe.CollectAt(ctx, tReanchor, &dst); err != nil {
+			t.Fatalf("dt<0 write reset tick error = %v", err)
+		}
+		if dst.ReadBytesPerSec != 0 || dst.WriteBytesPerSec != 0 {
+			t.Fatalf("dt<0 write reset rates = (%v, %v), want (0, 0)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+
+		// Tick 7: tReanchor + 1s measures delta from re-anchored (3_500, 200).
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "disk0", ReadBytes: 4_500, WriteBytes: 1_200},
+		}
+		if err := probe.CollectAt(ctx, tReanchor.Add(time.Second), &dst); err != nil {
+			t.Fatalf("tick 7 error = %v", err)
+		}
+		if math.Abs(dst.ReadBytesPerSec-1_000) > 1e-6 || math.Abs(dst.WriteBytesPerSec-1_000) > 1e-6 {
+			t.Fatalf("tick 7 rates = (%v, %v), want (1000, 1000)", dst.ReadBytesPerSec, dst.WriteBytesPerSec)
+		}
+	})
+}
+
 func TestDiskProbe_PartialDegradationAndErrors(t *testing.T) {
 	t.Parallel()
 

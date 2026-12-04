@@ -290,6 +290,64 @@ func TestNetworkProbe_DeltaRatesWraparoundJitterAndSwitch(t *testing.T) {
 	}
 }
 
+func TestNetworkProbe_NonPositiveDeltaAndWrapReanchoring(t *testing.T) {
+	t.Parallel()
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "en0", Flags: net.FlagUp, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 10_000, BytesRecv: 20_000},
+		},
+	}
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	base := time.Now()
+	var dst collector.NetworkMetrics
+
+	// Tick 1: anchor baseline at (10_000, 20_000).
+	if err := probe.CollectAt(ctx, base, &dst); err != nil {
+		t.Fatalf("tick 1 error = %v", err)
+	}
+
+	// Tick 2: dt == 0 without wrap -> emits 0 rates and keeps Tick 1 baseline intact.
+	provider.counters[0] = collector.NetworkIOCounter{Name: "en0", BytesSent: 11_000, BytesRecv: 22_000}
+	if err := probe.CollectAt(ctx, base, &dst); err != nil {
+		t.Fatalf("dt==0 monotonic tick error = %v", err)
+	}
+	if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+		t.Fatalf("dt==0 monotonic rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Tick 3: base + 1s computes full delta against Tick 1 baseline (10_000, 20_000).
+	provider.counters[0] = collector.NetworkIOCounter{Name: "en0", BytesSent: 14_000, BytesRecv: 28_000}
+	if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+		t.Fatalf("tick 3 error = %v", err)
+	}
+	if math.Abs(dst.UploadBytesPerSec-4_000) > 1e-6 || math.Abs(dst.DownloadBytesPerSec-8_000) > 1e-6 {
+		t.Fatalf("tick 3 rates = (%v, %v), want (4000, 8000)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Tick 4: dt == 0 with counter wrap -> emits 0 rates and re-anchors baseline to (200, 500).
+	provider.counters[0] = collector.NetworkIOCounter{Name: "en0", BytesSent: 200, BytesRecv: 500}
+	if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+		t.Fatalf("dt==0 wrap tick error = %v", err)
+	}
+	if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+		t.Fatalf("dt==0 wrap rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Tick 5: base + 2s computes exact delta from re-anchored (200, 500).
+	provider.counters[0] = collector.NetworkIOCounter{Name: "en0", BytesSent: 1_700, BytesRecv: 3_500}
+	if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+		t.Fatalf("tick 5 error = %v", err)
+	}
+	if math.Abs(dst.UploadBytesPerSec-1_500) > 1e-6 || math.Abs(dst.DownloadBytesPerSec-3_000) > 1e-6 {
+		t.Fatalf("tick 5 rates = (%v, %v), want (1500, 3000)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+}
+
 func TestNetworkProbe_CachesInterfaceNameAcrossTicks(t *testing.T) {
 	t.Parallel()
 
