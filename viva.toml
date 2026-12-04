@@ -4,6 +4,7 @@ id = "io.github.loveryujin.murmur"
 version = "0.1.0"
 executable = "murmur"
 package = "./cmd/murmur"
+icon = "assets/icon.png"
 
 [build]
 out = "build"

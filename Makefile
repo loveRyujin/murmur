@@ -1,13 +1,12 @@
-.PHONY: check lint lint-win vet fix viva-vet test test-purego bench dev dev-mac build-mac build-win release-win size-report clean
+.PHONY: check lint lint-win vet fix viva-vet test test-purego test-allocs bench dev dev-mac build-mac build-win release-win size-report clean
 
 BINARY_NAME       := murmur
 BUILD_DIR         := build
-WIN_LDFLAGS       := -s -w -buildid= -H=windowsgui
 PUREGO_PKGS       := ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
 GOLANGCI_LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOLANGCI_LINT     ?= go run $(GOLANGCI_LINT_PKG)
 
-check: vet fix viva-vet test test-purego build-mac build-win
+check: vet fix viva-vet test test-purego test-allocs build-mac build-win
 
 lint: vet fix viva-vet
 	$(GOLANGCI_LINT) run ./...
@@ -38,6 +37,9 @@ test:
 test-purego:
 	CGO_ENABLED=0 go test $(PUREGO_PKGS)
 
+test-allocs:
+	go test -count=1 -run 'ZeroAlloc|HeapStability' ./internal/...
+
 bench:
 	go test -run='^$$' -bench=. -benchmem ./internal/...
 
@@ -50,29 +52,25 @@ dev-mac:
 build-mac:
 	go build ./...
 
-release-win:
-	@mkdir -p $(BUILD_DIR)
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
-		-trimpath \
-		-ldflags="$(WIN_LDFLAGS)" \
-		-o $(BUILD_DIR)/$(BINARY_NAME).exe ./cmd/murmur
-
 build-win:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
-	@$(MAKE) --no-print-directory release-win
+
+release-win:
+	@mkdir -p $(BUILD_DIR)
+	go tool viva build --target windows --arch amd64 -o $(BUILD_DIR)/$(BINARY_NAME).exe
 
 size-report: release-win
 	@set -eu; \
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
 		-trimpath \
-		-ldflags="-H=windowsgui" \
+		-ldflags="-buildid= -H=windowsgui" \
 		-o $(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe ./cmd/murmur; \
 	trap 'rm -f "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe"' EXIT; \
 	stripped=$$(wc -c < "$(BUILD_DIR)/$(BINARY_NAME).exe" | tr -d ' '); \
 	unstripped=$$(wc -c < "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe" | tr -d ' '); \
 	awk -v s="$$stripped" -v u="$$unstripped" 'BEGIN { \
-		printf "murmur.exe (stripped):   %10d B (%.2f MiB)\n", s, s/1048576; \
-		printf "murmur.exe (unstripped): %10d B (%.2f MiB)\n", u, u/1048576; \
+		printf "murmur.exe (release w/ icon & PE info): %10d B (%.2f MiB)\n", s, s/1048576; \
+		printf "murmur.exe (unstripped):                %10d B (%.2f MiB)\n", u, u/1048576; \
 	}'; \
 	echo "Top 15 on-disk (T/R/D) packages via go tool nm -size:"; \
 	go tool nm -size "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe" | awk ' \
