@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"murmur/internal/config"
@@ -143,4 +144,60 @@ func TestConfigSaverFlushRespectsContextAndReportsErrors(t *testing.T) {
 	if reported := gotErr.Load(); reported == nil || !errors.Is(*reported, wantErr) {
 		t.Fatalf("onError reported %v, want %v", reported, wantErr)
 	}
+}
+
+func TestConfigSaverFlushWaitsForInFlightSaveDuringConcurrentClose(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var finished atomic.Bool
+
+		saver := NewConfigSaver(func(config.Config) error {
+			close(started)
+			<-release
+			finished.Store(true)
+			return nil
+		}, nil)
+
+		saver.Save(config.Default())
+		<-started
+
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- saver.Close()
+		}()
+
+		flushDone := make(chan error, 1)
+		go func() {
+			flushDone <- saver.Flush(t.Context())
+		}()
+
+		// Both Close and Flush must remain durably blocked while saveFn is in flight.
+		synctest.Wait()
+
+		select {
+		case err := <-flushDone:
+			t.Fatalf("Flush returned early while saveFn was still in flight (finished=%v, err=%v)", finished.Load(), err)
+		default:
+		}
+		select {
+		case err := <-closeDone:
+			t.Fatalf("Close returned early while saveFn was still in flight (finished=%v, err=%v)", finished.Load(), err)
+		default:
+		}
+
+		close(release)
+
+		if err := <-flushDone; err != nil {
+			t.Fatalf("Flush() error = %v", err)
+		}
+		if !finished.Load() {
+			t.Fatal("Flush returned before in-flight saveFn finished")
+		}
+		if err := <-closeDone; err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+	})
 }

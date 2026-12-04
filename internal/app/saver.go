@@ -31,6 +31,7 @@ type ConfigSaver struct {
 	progressCh   chan struct{}
 
 	wakeCh chan struct{}
+	doneCh chan struct{}
 	wg     sync.WaitGroup
 }
 
@@ -44,6 +45,7 @@ func NewConfigSaver(saveFn func(config.Config) error, onError func(error)) *Conf
 		onError:    onError,
 		progressCh: make(chan struct{}),
 		wakeCh:     make(chan struct{}, 1),
+		doneCh:     make(chan struct{}),
 	}
 	s.wg.Go(s.run)
 	return s
@@ -83,8 +85,9 @@ func (s *ConfigSaver) Save(cfg config.Config) {
 }
 
 // Flush blocks until every [ConfigSaver.Save] submitted before Flush has been
-// persisted (or superseded by a newer completed write), returning the error
-// from the most recent completed write or ctx.Err() if ctx expires first.
+// persisted (or superseded by a newer completed write), or until the worker
+// goroutine has exited after [ConfigSaver.Close], returning the error from the
+// most recent completed write or ctx.Err() if ctx expires first.
 func (s *ConfigSaver) Flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -98,16 +101,19 @@ func (s *ConfigSaver) Flush(ctx context.Context) error {
 			s.mu.Unlock()
 			return err
 		}
-		if s.closed && !s.hasPending {
+		select {
+		case <-s.doneCh:
 			err := s.lastErr
 			s.mu.Unlock()
 			return err
+		default:
 		}
 		ch := s.progressCh
 		s.mu.Unlock()
 
 		select {
 		case <-ch:
+		case <-s.doneCh:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -143,6 +149,7 @@ func (s *ConfigSaver) signal() {
 }
 
 func (s *ConfigSaver) run() {
+	defer close(s.doneCh)
 	for {
 		s.mu.Lock()
 		for !s.hasPending && !s.closed {
