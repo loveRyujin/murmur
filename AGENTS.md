@@ -12,29 +12,32 @@ This document defines mandatory engineering standards and execution protocols fo
 1. **Understand Context**: Read [`README.md`](README.md) and local reference docs under `docs/architecture.md` (note: `docs/` is gitignored for local reference; read from the primary checkout if running inside a Git worktree) to align with Murmur's module boundaries, threading model, and strict resource budgets.
 2. **Clarify & Specify**: Before touching source files, produce a concise requirements & technical design summary covering:
    - Scope, user-visible behavior, and non-goals.
-   - Affected packages (`cmd/murmur`, `internal/collector`, `internal/tray`, `internal/ui`, `internal/platform`, `internal/config`).
+   - Affected packages (`cmd/murmur`, `internal/model`, `internal/collector`, `internal/tray`, `internal/ui`, `internal/platform`, `internal/config`).
    - Data structures, concurrency/wakeup paths, edge cases, and failure modes.
    - Test strategy (unit tests, race checks, zero-allocation benchmarks, cross-compilation checks).
 3. **Design Gate**: Confirm alignment with the user (or verify explicit sign-off on an approved plan) before entering implementation. If requirements are ambiguous, ask targeted questions first instead of guessing.
 
 ### Phase 2: Implementation
 Implement changes strictly within the approved design scope while respecting project-wide architectural invariants and modern Go conventions (see [Section 2](#2-modern-go-standards--references)):
-- **UI Thread Discipline**: All Viva window operations and UI model reads/writes MUST execute on the main UI thread; background goroutines communicate exclusively via immutable snapshots and `Invalidator.Post`.
+- **UI Thread Discipline**: All Viva window operations and UI model reads/writes MUST execute on the main UI thread. Periodic 1 Hz sampler updates hand off via zero-allocation `SnapshotMailbox` (`Publish` + `Invalidator.Invalidate()` + `OnWake` `Consume`), while low-frequency control actions use `Invalidator.Post` (never capture ~720 B `Snapshot` values inside per-tick `Invalidator.Post` closures).
 - **Zero-Allocation Hot Paths**: Per-second sampling consumers and chart/tray redraw paths MUST avoid heap allocations (`0 allocs/op` on steady-state render paths) and skip redundant updates when visual state is unchanged.
 - **Pure Go & Build-Tag Isolation**: Keep `CGO_ENABLED=0` compatibility intact. Isolate OS-specific syscalls behind explicit build tags (`//go:build windows`, `//go:build darwin`) under `internal/platform`.
 
 ### Phase 3: Automated Testing & Build Verification
-Code is **not** considered implemented until static checks, modernizer checks, and tests are written and passing:
-1. Run static analysis and Go modernizer verification (must produce an empty diff):
+Code is **not** considered implemented until static checks, modernizer checks, linters, and tests are written and passing (`make check` and `make lint`):
+1. Run static analysis, Go modernizer verification (must produce an empty diff), Viva vet, and `golangci-lint`:
    ```bash
    go vet ./...
    go fix -diff ./...
+   go tool viva vet ./...
+   make lint
    ```
-2. Run unit tests with the race detector enabled:
+2. Run unit tests with the race detector enabled (and verify `CGO_ENABLED=0` pure-Go packages):
    ```bash
    go test -race -v ./...
+   CGO_ENABLED=0 go test ./internal/...
    ```
-3. Run allocation/performance benchmarks for hot-path packages (e.g., `RingBuffer`, tray painter) when modified:
+3. Run allocation/performance benchmarks for hot-path packages (e.g., `SnapshotMailbox`, `RingBuffer`, tray painter) when modified:
    ```bash
    go test -bench=. -benchmem ./internal/...
    ```
@@ -43,7 +46,7 @@ Code is **not** considered implemented until static checks, modernizer checks, a
    go build ./...
    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
    ```
-5. **Hard Stop Rule**: Never mark a task complete if builds fail, `go fix -diff` flags outdated idioms, tests fail, or new logic lacks test coverage.
+5. **Hard Stop Rule**: Never mark a task complete if builds fail, `go fix -diff` flags outdated idioms, linters or tests fail, or new logic lacks test coverage.
 
 ---
 
@@ -60,29 +63,47 @@ Whenever writing, refactoring, or reviewing Go code, consult the following autho
    - Run the `use-modern-go` skill tool (`list` / `explain`) against target files or [`go.mod`](go.mod) to verify the latest language and standard-library idioms supported by the current toolchain.
 3. **Official Go Style Guides & Toolchain Analyzers**:
    - [Effective Go](https://go.dev/doc/effective_go), [Go Wiki: Code Review Comments](https://go.dev/wiki/CodeReviewComments), [Google Go Style Guide](https://google.github.io/styleguide/go/), and official [Go Release Notes](https://go.dev/doc/devel/release).
-   - Built-in analyzers and linters: `go vet ./...`, `go fix -diff ./...`, `gopls` diagnostics, and `golangci-lint`.
+   - Built-in analyzers and linters: `go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `gopls` diagnostics, and `golangci-lint`.
 4. **Project Design References**:
    - [`README.md`](README.md) and local `docs/architecture.md` (located in the primary checkout; gitignored for local reference).
 
 ---
 
-## 3. Worktree Isolation via `herdr`
+## 3. Worktree Isolation & Multi-Agent Orchestration via Herdr
 
-**Never develop features, bug fixes, or refactors directly on `main`.** Every development task MUST run inside a dedicated Git worktree managed by `herdr`.
+**Never develop features, bug fixes, or refactors directly on `main`.** Every development task MUST run inside a dedicated Git worktree managed in Herdr.
 
-### Worktree Protocol
+### Coordinator vs. Worker Topology
+- **Root Coordinator Session (`main`)**: The root coordinator session ONLY plans, orchestrates task graphs, synthesizes reviews, and merges verified branches into `main`. It MUST NOT edit feature code directly on `main` or spawn hidden background subagents.
+- **Interactive Pane Dispatch (`herdr-app` + `herdr-core`)**: All worker and reviewer sessions MUST be dispatched by the coordinator as visible, interactive agents inside panes/tabs of their dedicated Herdr worktree space using `herdr-app` (layout/spaces/panes) and `herdr-core` (messaging, readiness, waiting, and reading output). Assigned worker/reviewer agents MUST NOT spawn subagents of their own.
+
+### Worktree & Dispatch Protocol
 1. **Baseline Check**: Ensure `main` has at least an initial commit (`HEAD`) before creating the first worktree.
-2. **Inspect Existing Worktrees**:
+2. **Inspect Existing Worktrees, Spaces & Terminals**:
    ```bash
-   herdr worktree list
+   git -C <repo-root> worktree list
+   herdr-app ls
+   herdr-core ls --table
    ```
-3. **Create a Dedicated Task Worktree**:
+3. **Create a Dedicated Task Worktree & Interactive Worker Pane**:
+   Checkouts live under `~/.herdr/worktrees/murmur/<type>-<short-slug>` (replace `/` with `-` in the folder slug, and omit `--name` on `space.new` so the Herdr sidebar nests it under `murmur`):
    ```bash
-   herdr worktree create \
-     --cwd /Users/lee/Projects/murmur \
-     --branch <type>/<short-slug> \
-     --base main \
-     --label "<concise-task-title>"
+   mkdir -p ~/.herdr/worktrees/murmur
+   git -C <repo-root> worktree add \
+     -b <type>/<short-slug> \
+     ~/.herdr/worktrees/murmur/<type>-<short-slug> \
+     main
+   herdr-app do space.new \
+     --folder ~/.herdr/worktrees/murmur/<type>-<short-slug> \
+     --argv '["agy"]' \
+     --task "<scoped assignment; do not spawn subagents; report via herdr-core send <coordinator-id>>" \
+     --focus false
+   ```
+   Monitor and steer interactive worker/reviewer terminals via `herdr-core`:
+   ```bash
+   herdr-core wait <terminal-id>
+   herdr-core read --lines 100 <terminal-id>
+   herdr-core send <terminal-id> "<follow-up instructions>"
    ```
    Use standard branch prefixes:
    - `feat/<slug>` — New capabilities or UI modules
@@ -91,7 +112,7 @@ Whenever writing, refactoring, or reviewing Go code, consult the following autho
    - `perf/<slug>` — Memory, CPU, or zero-allocation optimizations
    - `docs/<slug>` / `chore/<slug>` — Documentation, build tooling, or configuration
 4. **Scoped Execution**: Perform all file edits, builds, test runs, commits, and code reviews strictly inside the assigned worktree directory.
-5. **Post-Merge Cleanup**: Only after tests pass, multi-model code review is resolved, and the branch is merged into `main`, clean up the worktree via `herdr worktree remove`.
+5. **Post-Merge Cleanup**: Only after tests pass, multi-model code review is resolved, and the branch is merged into `main`, close the Herdr space (`herdr-app do space.close --id <space-id> --confirmed true`) and remove the worktree (`git -C <repo-root> worktree remove ~/.herdr/worktrees/murmur/<type>-<short-slug>`).
 
 ---
 
@@ -107,7 +128,7 @@ Every commit message MUST follow the [Conventional Commits](https://www.conventi
 [optional body explaining WHY the change was made and key trade-offs]
 ```
 - **Allowed `<type>` values**: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
-- **Recommended `<scope>` values**: `collector`, `tray`, `ui`, `panel`, `widget`, `platform`, `config`, `cmd` (omit scope for repo-wide config/docs).
+- **Recommended `<scope>` values**: `model`, `collector`, `tray`, `ui`, `panel`, `widget`, `platform`, `config`, `cmd` (omit scope for repo-wide config/docs).
 - **Formatting rules**: Use imperative mood (`add`, `fix`, `avoid`, not `added` or `fixes`), keep the subject line `<= 72` characters, lowercase the summary start, and omit trailing periods.
 - **Examples**:
   - `feat(collector): add zero-allocation fixed-capacity RingBuffer`
@@ -117,49 +138,49 @@ Every commit message MUST follow the [Conventional Commits](https://www.conventi
 ### Atomic, Small-Grained Commits
 1. **Single Logical Concern**: Each commit MUST represent one cohesive, self-contained logical change. Never mix refactors, formatting/modernization sweeps, dependency updates, and feature logic in the same commit.
 2. **Split Large Changes**: Decompose non-trivial tasks into a sequence of small, reviewable commits (e.g., Step 1: types & ring buffer + unit tests → Step 2: sampler scheduling + tests → Step 3: UI/tray integration).
-3. **Bisect-Safe History**: Every individual commit MUST compile cleanly and keep existing tests passing so `git bisect` and per-commit reviews remain reliable.
+3. **Bisect-Safe History**: Every individual commit MUST pass `go mod tidy -diff`, compile cleanly, and keep tests passing so `git bisect` and per-commit reviews remain reliable.
 
 ---
 
 ## 5. Mandatory Multi-Model Cross-Review
 
-Single-model self-review is insufficient. Before finalizing or merging any code change, orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents to catch blind spots from multiple angles.
+Single-model self-review is insufficient. Before finalizing or merging any code change, the root coordinator MUST orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles.
 
 ### Required Review Panel
 
-Run the following three reviewers in parallel from the active worktree directory:
+Dispatch the following three reviewers in parallel within the active worktree directory (either as interactive read-only reviewer panes in the Herdr worktree space or via these exact non-mutating CLI invocations):
 
 1. **OpenAI Codex (`codex`) — Correctness, Concurrency & Edge Cases**
    Focus: Logic bugs, data races, slice/buffer bounds, error handling, modern Go idioms, and regressions.
    ```bash
    # Against base branch (for committed changes in the worktree):
-   codex review --base main "Review changes for logic bugs, concurrency/race issues, buffer bounds, modern Go idioms, and regressions against AGENTS.md and docs/architecture.md."
+   codex review --base main
 
    # Or for uncommitted working-tree changes:
-   codex review --uncommitted "Review uncommitted changes for logic bugs, concurrency/race issues, modern Go idioms, and edge cases."
+   codex review --uncommitted
    ```
 
 2. **Grok Build (`grok-build`) — Systems Performance & Platform Engineering**
    Focus: Zero-allocation discipline, CPU/memory footprint (`< 30 MB` RSS, `0 allocs/frame`), Windows Win32/DWM (`24H2`) & macOS platform semantics, and build hygiene.
    ```bash
-   grok-build agent -p --mode ask \
+   grok-build agent -p --trust --mode ask \
      "Review git diff main...HEAD (and any uncommitted changes) in this worktree. Audit zero-allocation hot paths, memory footprint, Viva main-thread safety, modern Go stdlib usage, and Windows/macOS platform edge cases. Report findings ranked by severity without modifying files."
    ```
 
 3. **Antigravity with Claude Opus 5.5 (`agy`) — Architecture, Invariants & Maintainability**
    Focus: Architectural coherence, API boundaries, subtle state-lifecycle bugs, modern Go style compliance, security/user-mode constraints, and test completeness.
    ```bash
-   agy -p --mode plan --model claude-opus-5-5-high \
-     "Perform an independent architectural and code quality review of all changes relative to main. Check adherence to AGENTS.md (including modern Go standards) and docs/architecture.md, verify test adequacy, and list concrete issues by severity (P0/P1/P2)."
+   agy --mode plan --model claude-opus-5-5-high \
+     -p="Perform an independent architectural and code quality review of all changes relative to main. Check adherence to AGENTS.md (including modern Go standards) and docs/architecture.md, verify test adequacy, and list concrete issues by severity (P0/P1/P2)."
    ```
 
 ### Review Triage & Resolution Protocol
-1. **Read-Only Isolation**: Reviewers MUST run in non-mutating modes (`codex review`, `grok-build agent --mode ask`, `agy --mode plan`) so parallel reviews never conflict on disk.
+1. **Read-Only Isolation**: Reviewers MUST run in non-mutating modes (`codex review --base main`, `grok-build agent -p --trust --mode ask ...`, `agy --mode plan --model claude-opus-5-5-high -p=...`) so parallel reviews never conflict on disk.
 2. **Synthesize & Deduplicate**: Aggregate findings from all three models into a unified severity list:
    - **`P0 (Blocking)`**: Crashes, data races, UI-thread violations, memory leaks/hot-path heap allocations, broken Windows cross-compilation, security/UAC regressions.
    - **`P1 (Important)`**: Edge-case bugs, missing tests, outdated/deprecated Go patterns, boundary inaccuracies, architectural drift.
    - **`P2 (Advisory)`**: Naming, readability, minor idiomatic Go improvements.
-3. **Fix & Re-Verify**: Address all `P0` and `P1` findings, re-run the full Phase 3 test suite (`go vet`, `go fix -diff`, `go test -race`, cross-build), and re-run targeted review if substantial code changed.
+3. **Fix & Re-Verify**: Dispatch follow-up fixes to the worktree's worker session to address all `P0` and `P1` findings, re-run the full Phase 3 test suite (`make check`, `make lint`, `make bench`), and re-run targeted review if substantial code changed.
 4. **Report**: Include a concise summary of the cross-model review findings and how they were resolved when presenting the completed work.
 
 ---
@@ -168,9 +189,9 @@ Run the following three reviewers in parallel from the active worktree directory
 
 Before declaring any development task complete, verify every item below:
 
-- [ ] **Worktree**: Task was developed in an isolated `herdr` worktree (`<type>/<slug>`), not directly on `main`.
+- [ ] **Worktree**: Task was developed in an isolated Herdr worktree (`<type>/<slug>`), not directly on `main`.
 - [ ] **Design**: Requirements and technical design were documented and aligned prior to coding.
 - [ ] **Modern Go & Architecture**: Implementation follows modern Go conventions (`go fix -diff ./...` is clean) and honors main-thread UI rules, `0 allocs` hot paths, and `CGO_ENABLED=0` user-mode constraints.
-- [ ] **Tests & Builds**: `go vet ./...`, `go fix -diff ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...` all pass.
-- [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, buildable commits with Conventional Commit messages (`<type>(<scope>): <summary>`).
-- [ ] **Multi-Model Review**: Cross-reviews via `codex`, `grok-build`, and `agy` (`claude-opus-5-5-high`) were executed, and all `P0`/`P1` issues are resolved.
+- [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass.
+- [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, bisect-safe commits (`go mod tidy -diff` clean on every commit) with Conventional Commit messages (`<type>(<scope>): <summary>`).
+- [ ] **Multi-Model Review**: Cross-reviews via `codex`, `grok-build`, and `agy` (`claude-opus-5-5-high`) were executed in Herdr worktree panes, and all `P0`/`P1` issues are resolved.
