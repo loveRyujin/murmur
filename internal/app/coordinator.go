@@ -119,6 +119,7 @@ type Coordinator struct {
 
 	store         *MetricsStore
 	mailbox       *collector.SnapshotMailbox
+	procMailbox   *collector.ProcessMailbox
 	sampler       *collector.Sampler
 	samplerCancel context.CancelFunc
 	samplerWG     sync.WaitGroup
@@ -149,6 +150,7 @@ type Coordinator struct {
 	secondLaunchFn func()
 	openSettingsFn func()
 	scratch        collector.Snapshot
+	procScratch    collector.ProcessSnapshot
 
 	// Cross-goroutine launch/lifecycle synchronization for single-instance
 	// notifications that may arrive before Start completes or during Shutdown.
@@ -172,6 +174,7 @@ func NewCoordinator(opts Options) *Coordinator {
 		autoStart:   opts.AutoStart,
 		store:       NewMetricsStore(),
 		mailbox:     collector.NewSnapshotMailbox(),
+		procMailbox: collector.NewProcessMailbox(),
 	}
 	c.drainFn = c.drainMailbox
 	c.secondLaunchFn = c.handleSecondLaunchUI
@@ -240,6 +243,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnCycleTrayStyle:    c.cycleTrayStyle,
 		OnToggleWidgetsLock: c.toggleWidgetsLockFromPanel,
 		OnOpenSettings:      c.postOpenSettings,
+		OnTabChange:         c.onPanelTabChange,
 	})
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 
@@ -294,7 +298,9 @@ func (c *Coordinator) Start(rt Runtime) error {
 		samplerCfg := c.opts.SamplerConfig
 		samplerCfg.Interval = c.cfg.SampleInterval()
 		samplerCfg.Mailbox = c.mailbox
+		samplerCfg.ProcessMailbox = c.procMailbox
 		samplerCfg.OnSample = c.onSample
+		samplerCfg.OnProcessSample = c.onProcessSample
 		if samplerCfg.Logger == nil {
 			samplerCfg.Logger = c.logger
 		}
@@ -333,6 +339,12 @@ func (c *Coordinator) Mailbox() *collector.SnapshotMailbox {
 	return c.mailbox
 }
 
+// ProcessMailbox returns Murmur's zero-allocation cross-thread
+// [collector.ProcessMailbox] for demand-gated top-process updates.
+func (c *Coordinator) ProcessMailbox() *collector.ProcessMailbox {
+	return c.procMailbox
+}
+
 // Tray returns Murmur's taskbar [tray.Controller] after [Coordinator.Start].
 func (c *Coordinator) Tray() *tray.Controller {
 	return c.trayCtrl
@@ -369,6 +381,17 @@ func (c *Coordinator) PublishSnapshot(snap *collector.Snapshot) {
 	}
 	c.mailbox.Publish(snap)
 	c.onSample(snap)
+}
+
+// PublishProcesses publishes a demand-gated top-process snapshot into the
+// coordinator's process mailbox and schedules a coalesced UI-thread wakeup.
+// Safe to call concurrently from any goroutine.
+func (c *Coordinator) PublishProcesses(ps *collector.ProcessSnapshot) {
+	if ps == nil || c.quitting.Load() {
+		return
+	}
+	c.procMailbox.Publish(ps)
+	c.onProcessSample(ps)
 }
 
 // HandleSecondLaunch is safe to pass directly to
@@ -662,6 +685,14 @@ func (c *Coordinator) reconcileAutoStart() {
 }
 
 func (c *Coordinator) onSample(_ *collector.Snapshot) {
+	c.scheduleWake()
+}
+
+func (c *Coordinator) onProcessSample(_ *collector.ProcessSnapshot) {
+	c.scheduleWake()
+}
+
+func (c *Coordinator) scheduleWake() {
 	if c.quitting.Load() {
 		return
 	}
@@ -683,10 +714,12 @@ func (c *Coordinator) drainMailbox() {
 	if c.quitting.Load() {
 		return
 	}
-	if _, ok := c.mailbox.Consume(&c.scratch); !ok {
-		return
+	if _, ok := c.mailbox.Consume(&c.scratch); ok {
+		c.applySnapshot(&c.scratch)
 	}
-	c.applySnapshot(&c.scratch)
+	if _, ok := c.procMailbox.Consume(&c.procScratch); ok {
+		c.applyProcesses(&c.procScratch)
+	}
 }
 
 func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
@@ -699,13 +732,43 @@ func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
 	}
 
 	if c.panelView != nil && c.panelView.Open() {
-		if c.panelView.Apply(snap, c.store.CPUHistory()) && c.panelInv != nil {
+		if c.panelView.ApplyHistories(snap, c.store.PanelHistoryViews()) && c.panelInv != nil {
 			c.panelInv.Invalidate()
 		}
 	}
 
 	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
 		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+	}
+}
+
+func (c *Coordinator) applyProcesses(ps *collector.ProcessSnapshot) {
+	if c.panelView == nil || !c.panelView.Open() {
+		return
+	}
+	if c.panelView.ApplyProcesses(ps) && c.panelInv != nil {
+		c.panelInv.Invalidate()
+	}
+}
+
+func (c *Coordinator) syncProcessSampling(triggerImmediate bool) {
+	if c.sampler == nil {
+		return
+	}
+	enabled := c.panelView != nil && c.panelView.Open() && c.panelView.Tab().NeedsProcesses()
+	c.sampler.SetProcessSampling(enabled)
+	if enabled && triggerImmediate {
+		c.sampler.TriggerProcessSample()
+	}
+}
+
+func (c *Coordinator) onPanelTabChange(tab panel.Tab) {
+	if c.quitting.Load() {
+		return
+	}
+	c.syncProcessSampling(tab.NeedsProcesses())
+	if c.panelView != nil && c.panelView.Open() && c.panelInv != nil {
+		c.panelInv.Invalidate()
 	}
 }
 
@@ -736,7 +799,10 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 	c.panelView.SetOpen(true)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 	if snap, ok := c.store.Latest(); ok {
-		c.panelView.Apply(snap, c.store.CPUHistory())
+		c.panelView.ApplyHistories(snap, c.store.PanelHistoryViews())
+	}
+	if !c.procScratch.Timestamp.IsZero() {
+		c.panelView.ApplyProcesses(&c.procScratch)
 	}
 
 	inv := new(vivaapp.Invalidator)
@@ -753,6 +819,7 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 		if c.panelSeq == seq {
 			c.panelInv = nil
 		}
+		c.syncProcessSampling(false)
 		c.logWarn("open details panel failed", slog.Any("err", err))
 		return
 	}
@@ -761,15 +828,18 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 		if c.panelSeq == seq {
 			c.panelInv = nil
 		}
+		c.syncProcessSampling(false)
 		return
 	}
 	if c.panelSeq != seq || !c.panelView.Open() {
 		if !win.Closed() {
 			win.Close()
 		}
+		c.syncProcessSampling(false)
 		return
 	}
 	c.panelWin = win
+	c.syncProcessSampling(true)
 }
 
 func (c *Coordinator) closePanel() {
@@ -780,6 +850,7 @@ func (c *Coordinator) closePanel() {
 	if c.panelView != nil {
 		c.panelView.SetOpen(false)
 	}
+	c.syncProcessSampling(false)
 	if win != nil && !win.Closed() {
 		win.Close()
 	}
@@ -795,6 +866,7 @@ func (c *Coordinator) handlePanelClosed(seq uint64) {
 	if c.panelView != nil {
 		c.panelView.SetOpen(false)
 	}
+	c.syncProcessSampling(false)
 	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
