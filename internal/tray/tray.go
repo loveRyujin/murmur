@@ -104,6 +104,9 @@ type Controller struct {
 	lastTooltipBytes [tooltipBufCap]byte
 	lastTooltipLen   int
 	tooltipBuf       [tooltipBufCap]byte
+	pendingIcon      bool
+	pendingTooltip   bool
+	pendingMenu      bool
 	closed           bool
 }
 
@@ -131,13 +134,40 @@ func NewController(
 }
 
 // Attach binds the live [*app.StatusItem] (or test [StatusItemSink]) returned
-// by [app.Application.AddStatusItem] to c. Calling Attach after [Controller.Close]
-// is a no-op.
+// by [app.Application.AddStatusItem] to c. If any [Controller.Update],
+// [Controller.SetStyle], or [Controller.SetWidgetsLocked] changes arrived after
+// [Controller.StatusItemConfig] (or before Attach), Attach immediately flushes
+// the latest icon, tooltip, and menu refresh to sink. Calling Attach after
+// [Controller.Close] is a no-op.
 func (c *Controller) Attach(sink StatusItemSink) {
 	if c.closed {
 		return
 	}
 	c.sink = sink
+	if c.sink == nil {
+		return
+	}
+
+	if c.pendingIcon {
+		rgba, _, err := c.ensurePainter().RenderStraightRGBA(c.effectiveStyle(), c.lastSnap)
+		if err == nil {
+			if setErr := c.sink.SetIcon(app.StatusIcon{Size: IconSize, RGBA: rgba}); setErr != nil {
+				c.painter.Reset()
+			} else {
+				c.pendingIcon = false
+			}
+		}
+	}
+
+	if c.pendingTooltip {
+		c.sink.SetTooltip(c.lastTooltip)
+		c.pendingTooltip = false
+	}
+
+	if c.pendingMenu {
+		c.sink.RefreshMenu()
+		c.pendingMenu = false
+	}
 }
 
 // StatusItemConfig builds the initial [app.StatusItemConfig] for
@@ -171,6 +201,9 @@ func (c *Controller) StatusItemConfig(
 
 	rgba, _, _ := c.ensurePainter().RenderStraightRGBA(c.style, initialSnap)
 	c.setCachedTooltip(c.formatTooltipBuf(initialSnap))
+	c.pendingIcon = false
+	c.pendingTooltip = false
+	c.pendingMenu = false
 
 	return app.StatusItemConfig{
 		Tooltip: c.lastTooltip,
@@ -210,11 +243,16 @@ func (c *Controller) Update(snap collector.Snapshot) (updated bool, err error) {
 		return false, err
 	}
 
-	if iconChanged && c.sink != nil {
-		if err := c.sink.SetIcon(app.StatusIcon{Size: IconSize, RGBA: rgba}); err != nil {
-			// Invalidate cached signature so the next tick retries pushing the icon.
-			c.painter.Reset()
-			return false, fmt.Errorf("tray: set status icon: %w", err)
+	if iconChanged {
+		if c.sink != nil {
+			if err := c.sink.SetIcon(app.StatusIcon{Size: IconSize, RGBA: rgba}); err != nil {
+				// Invalidate cached signature so the next tick retries pushing the icon.
+				c.painter.Reset()
+				return false, fmt.Errorf("tray: set status icon: %w", err)
+			}
+			c.pendingIcon = false
+		} else {
+			c.pendingIcon = true
 		}
 	}
 
@@ -243,7 +281,12 @@ func (c *Controller) SetStyle(style model.TrayStyle) error {
 	}
 	c.style = style
 
-	if c.closed || c.sink == nil {
+	if c.closed {
+		return nil
+	}
+	if c.sink == nil {
+		c.pendingIcon = true
+		c.pendingMenu = true
 		return nil
 	}
 
@@ -257,6 +300,7 @@ func (c *Controller) SetStyle(style model.TrayStyle) error {
 		pushErr = c.pushIconAndTooltip(rgba, c.lastSnap)
 	}
 	c.sink.RefreshMenu()
+	c.pendingMenu = false
 	return pushErr
 }
 
@@ -276,9 +320,15 @@ func (c *Controller) SetWidgetsLocked(locked bool) {
 		return
 	}
 	c.widgetsLocked = locked
-	if !c.closed && c.sink != nil {
-		c.sink.RefreshMenu()
+	if c.closed {
+		return
 	}
+	if c.sink != nil {
+		c.sink.RefreshMenu()
+		c.pendingMenu = false
+		return
+	}
+	c.pendingMenu = true
 }
 
 // BuildMenu constructs the dynamic native context menu snapshot for the
@@ -429,6 +479,9 @@ func (c *Controller) pushIconAndTooltip(rgba []byte, snap collector.Snapshot) er
 			c.painter.Reset()
 			return fmt.Errorf("tray: set status icon: %w", err)
 		}
+		c.pendingIcon = false
+	} else {
+		c.pendingIcon = true
 	}
 	_ = c.syncTooltip(snap)
 	return nil
@@ -447,6 +500,9 @@ func (c *Controller) syncTooltip(snap collector.Snapshot) bool {
 	c.setCachedTooltip(next)
 	if c.sink != nil {
 		c.sink.SetTooltip(c.lastTooltip)
+		c.pendingTooltip = false
+	} else {
+		c.pendingTooltip = true
 	}
 	return true
 }

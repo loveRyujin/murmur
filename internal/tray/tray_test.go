@@ -392,6 +392,144 @@ func TestController_UpdateDirtyShortCircuitAndErrorRecovery(t *testing.T) {
 			t.Fatalf("SetTooltip = %q, want %q", sink.lastTooltip, wantTip)
 		}
 	})
+	t.Run("Attach flushes pending updates received before sink binding", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("Update before Attach flushes latest icon and tooltip", func(t *testing.T) {
+			t.Parallel()
+
+			sink := &fakeStatusItemSink{capturePixels: true}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			_ = ctrl.StatusItemConfig(model.StyleBars, snapA)
+
+			updated, err := ctrl.Update(snapB)
+			if err != nil || !updated {
+				t.Fatalf("pre-Attach Update(snapB) = (%v, %v), want (true, nil)", updated, err)
+			}
+
+			ctrl.Attach(sink)
+			if sink.setIconCalls != 1 || sink.setTooltipCalls != 1 {
+				t.Fatalf("Attach flush sink calls: icon=%d tooltip=%d, want 1/1",
+					sink.setIconCalls, sink.setTooltipCalls)
+			}
+			wantTipB := "Murmur — CPU 88% · MEM 72% · ↑1.5M ↓12M"
+			if sink.lastTooltip != wantTipB {
+				t.Fatalf("Attach flushed tooltip = %q, want %q", sink.lastTooltip, wantTipB)
+			}
+
+			ref := tray.NewPainter()
+			wantRGBA, _, err := ref.RenderStraightRGBA(model.StyleBars, snapB)
+			if err != nil {
+				t.Fatalf("reference RenderStraightRGBA error: %v", err)
+			}
+			if !bytes.Equal(sink.lastIconCopy, wantRGBA) {
+				t.Fatal("Attach flushed icon pixels do not match Painter for snapB")
+			}
+
+			// Subsequent matching Update must short-circuit without duplicating IPC.
+			updated, err = ctrl.Update(snapB)
+			if err != nil || updated {
+				t.Fatalf("post-Attach repeat Update(snapB) = (%v, %v), want (false, nil)", updated, err)
+			}
+			if sink.setIconCalls != 1 || sink.setTooltipCalls != 1 {
+				t.Fatalf("post-Attach repeat touched sink: icon=%d tooltip=%d, want 1/1",
+					sink.setIconCalls, sink.setTooltipCalls)
+			}
+		})
+
+		t.Run("tooltip-only Update before Attach flushes only SetTooltip", func(t *testing.T) {
+			t.Parallel()
+
+			lowCPU := sampleSnapshot(5, 30, 0, 0)
+			highCPU := sampleSnapshot(95, 30, 0, 0)
+
+			sink := &fakeStatusItemSink{}
+			ctrl := tray.NewController(nil, model.StyleTextNet, false, tray.Callbacks{})
+			_ = ctrl.StatusItemConfig(model.StyleTextNet, lowCPU)
+
+			updated, err := ctrl.Update(highCPU)
+			if err != nil || !updated {
+				t.Fatalf("pre-Attach tooltip-only Update = (%v, %v), want (true, nil)", updated, err)
+			}
+
+			ctrl.Attach(sink)
+			if sink.setIconCalls != 0 || sink.setTooltipCalls != 1 {
+				t.Fatalf("Attach flush sink calls: icon=%d tooltip=%d, want 0/1",
+					sink.setIconCalls, sink.setTooltipCalls)
+			}
+			wantTip := "Murmur — CPU 95% · MEM 30% · ↑0K ↓0K"
+			if sink.lastTooltip != wantTip {
+				t.Fatalf("Attach flushed tooltip = %q, want %q", sink.lastTooltip, wantTip)
+			}
+		})
+
+		t.Run("SetStyle and SetWidgetsLocked before Attach flush icon and menu refresh", func(t *testing.T) {
+			t.Parallel()
+
+			sink := &fakeStatusItemSink{capturePixels: true}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			_ = ctrl.StatusItemConfig(model.StyleBars, snapA)
+
+			if err := ctrl.SetStyle(model.StyleRing); err != nil {
+				t.Fatalf("pre-Attach SetStyle(StyleRing) error: %v", err)
+			}
+			ctrl.SetWidgetsLocked(true)
+
+			ctrl.Attach(sink)
+			if sink.setIconCalls != 1 || sink.setTooltipCalls != 0 || sink.refreshMenuCalls != 1 {
+				t.Fatalf("Attach flush sink calls: icon=%d tooltip=%d refresh=%d, want 1/0/1",
+					sink.setIconCalls, sink.setTooltipCalls, sink.refreshMenuCalls)
+			}
+
+			ref := tray.NewPainter()
+			wantRGBA, _, err := ref.RenderStraightRGBA(model.StyleRing, snapA)
+			if err != nil {
+				t.Fatalf("reference RenderStraightRGBA error: %v", err)
+			}
+			if !bytes.Equal(sink.lastIconCopy, wantRGBA) {
+				t.Fatal("Attach flushed icon pixels do not match StyleRing for snapA")
+			}
+		})
+
+		t.Run("Attach without intervening updates issues zero redundant calls", func(t *testing.T) {
+			t.Parallel()
+
+			sink := &fakeStatusItemSink{}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			_ = ctrl.StatusItemConfig(model.StyleBars, snapA)
+
+			ctrl.Attach(sink)
+			if sink.setIconCalls != 0 || sink.setTooltipCalls != 0 || sink.refreshMenuCalls != 0 {
+				t.Fatalf("clean Attach caused redundant calls: icon=%d tooltip=%d refresh=%d",
+					sink.setIconCalls, sink.setTooltipCalls, sink.refreshMenuCalls)
+			}
+		})
+
+		t.Run("Attach retries failed icon flush on subsequent Update", func(t *testing.T) {
+			t.Parallel()
+
+			sink := &fakeStatusItemSink{setIconErr: errors.New("not ready")}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			_ = ctrl.StatusItemConfig(model.StyleBars, snapA)
+			_, _ = ctrl.Update(snapB)
+
+			ctrl.Attach(sink)
+			if sink.setIconCalls != 1 || sink.setTooltipCalls != 1 {
+				t.Fatalf("Attach with SetIcon error: icon=%d tooltip=%d, want 1/1",
+					sink.setIconCalls, sink.setTooltipCalls)
+			}
+
+			sink.setIconErr = nil
+			updated, err := ctrl.Update(snapB)
+			if err != nil || !updated {
+				t.Fatalf("post-Attach retry Update(snapB) = (%v, %v), want (true, nil)", updated, err)
+			}
+			if sink.setIconCalls != 2 || sink.setTooltipCalls != 1 {
+				t.Fatalf("after retry: icon=%d tooltip=%d, want 2/1",
+					sink.setIconCalls, sink.setTooltipCalls)
+			}
+		})
+	})
 }
 
 func TestController_CloseIdempotency(t *testing.T) {
