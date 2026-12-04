@@ -18,9 +18,14 @@ func TestFormatRunValue(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:  "simple windows path",
+			name:  "simple windows drive path",
 			input: `C:\Murmur\murmur.exe`,
 			want:  `"C:\Murmur\murmur.exe"`,
+		},
+		{
+			name:  "windows drive path with forward slashes",
+			input: `d:/Murmur/murmur.exe`,
+			want:  `"d:/Murmur/murmur.exe"`,
 		},
 		{
 			name:  "windows path with spaces",
@@ -33,7 +38,12 @@ func TestFormatRunValue(t *testing.T) {
 			want:  `"C:\Users\李明 (Work)\AppData\Local\Programs\Murmur\murmur.exe"`,
 		},
 		{
-			name:  "posix path during macOS preview",
+			name:  "windows UNC executable path",
+			input: `\\fileserver\apps\Murmur\murmur.exe`,
+			want:  `"\\fileserver\apps\Murmur\murmur.exe"`,
+		},
+		{
+			name:  "posix absolute path during macOS preview",
 			input: "/Applications/Murmur.app/Contents/MacOS/murmur",
 			want:  `"/Applications/Murmur.app/Contents/MacOS/murmur"`,
 		},
@@ -55,6 +65,61 @@ func TestFormatRunValue(t *testing.T) {
 		{
 			name:    "trailing whitespace",
 			input:   `C:\Murmur\murmur.exe `,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "bare relative executable name",
+			input:   "murmur.exe",
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "dot-relative windows path",
+			input:   `.\murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "parent-relative windows path",
+			input:   `..\Murmur\murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "dot-relative posix path",
+			input:   "./murmur",
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "windows drive-relative path",
+			input:   `C:murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "windows drive-relative nested path",
+			input:   `C:.\Murmur\murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "non-letter drive prefix",
+			input:   `1:\Murmur\murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "incomplete UNC server only",
+			input:   `\\fileserver`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "incomplete UNC share without file",
+			input:   `\\fileserver\apps`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "malformed triple-backslash UNC",
+			input:   `\\\apps\murmur.exe`,
+			wantErr: ErrInvalidAutoStartPath,
+		},
+		{
+			name:    "bare root slash",
+			input:   "/",
 			wantErr: ErrInvalidAutoStartPath,
 		},
 		{
@@ -133,6 +198,57 @@ func TestFormatRunValue(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("FormatRunValue(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsStartupApprovedData(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{
+			name: "nil payload treated as approved",
+			data: nil,
+			want: true,
+		},
+		{
+			name: "empty payload treated as approved",
+			data: []byte{},
+			want: true,
+		},
+		{
+			name: "standard Windows enabled flag 0x02",
+			data: []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+			want: true,
+		},
+		{
+			name: "standard Windows Task Manager disabled flag 0x03",
+			data: []byte{0x03, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88},
+			want: false,
+		},
+		{
+			name: "single-byte odd disabled flag 0x01",
+			data: []byte{0x01},
+			want: false,
+		},
+		{
+			name: "even flag 0x06 treated as approved",
+			data: []byte{0x06, 0x00, 0x00, 0x00},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isStartupApprovedData(tt.data); got != tt.want {
+				t.Fatalf("isStartupApprovedData(%x) = %v, want %v", tt.data, got, tt.want)
 			}
 		})
 	}
@@ -308,6 +424,15 @@ func TestAutoStartManagerRejectsInvalidInputs(t *testing.T) {
 		t.Parallel()
 
 		mgr := NewAutoStartManager(DefaultAutoStartAppName, `C:\Bad"Path\murmur.exe`)
+		if err := mgr.SetEnabled(true); !errors.Is(err, ErrInvalidAutoStartPath) {
+			t.Fatalf("SetEnabled(true) error = %v, want %v", err, ErrInvalidAutoStartPath)
+		}
+	})
+
+	t.Run("relative exec path rejected on enable", func(t *testing.T) {
+		t.Parallel()
+
+		mgr := NewAutoStartManager(DefaultAutoStartAppName, `.\murmur.exe`)
 		if err := mgr.SetEnabled(true); !errors.Is(err, ErrInvalidAutoStartPath) {
 			t.Fatalf("SetEnabled(true) error = %v, want %v", err, ErrInvalidAutoStartPath)
 		}

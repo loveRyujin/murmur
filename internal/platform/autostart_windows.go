@@ -5,34 +5,36 @@ package platform
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
 
 const (
-	autoStartSupported = true
-	windowsRunKeyPath  = `Software\Microsoft\Windows\CurrentVersion\Run`
+	autoStartSupported               = true
+	windowsRunKeyPath                = `Software\Microsoft\Windows\CurrentVersion\Run`
+	windowsStartupApprovedRunKeyPath = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
 )
 
 // windowsAutoStart implements pure user-mode launch-at-login via
 // HKCU\Software\Microsoft\Windows\CurrentVersion\Run without UAC elevation,
 // administrator privileges, or scheduled tasks.
 type windowsAutoStart struct {
-	rootKey  registry.Key
-	keyPath  string
-	appName  string
-	execPath string
+	rootKey         registry.Key
+	keyPath         string
+	approvedKeyPath string
+	appName         string
+	execPath        string
 }
 
 var _ AutoStartManager = (*windowsAutoStart)(nil)
 
 func newPlatformAutoStartManager(appName, execPath string) AutoStartManager {
 	return &windowsAutoStart{
-		rootKey:  registry.CURRENT_USER,
-		keyPath:  windowsRunKeyPath,
-		appName:  appName,
-		execPath: execPath,
+		rootKey:         registry.CURRENT_USER,
+		keyPath:         windowsRunKeyPath,
+		approvedKeyPath: windowsStartupApprovedRunKeyPath,
+		appName:         appName,
+		execPath:        execPath,
 	}
 }
 
@@ -40,11 +42,20 @@ func (m *windowsAutoStart) Supported() bool {
 	return true
 }
 
-// Enabled checks whether appName has a non-empty string command value under
-// HKCU\Software\Microsoft\Windows\CurrentVersion\Run. A missing Run key or
-// missing value reports (false, nil).
+// Enabled checks whether appName is registered as a REG_SZ value under
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Run matching the safely quoted
+// execPath and has not been disabled in Explorer's StartupApproved\Run key.
+//
+// Missing keys or values, unexpected registry value types, REG_EXPAND_SZ
+// values, stale/tampered command strings, or entries disabled via Windows Task
+// Manager return (false, nil) so callers can cleanly overwrite them via
+// SetEnabled(true).
 func (m *windowsAutoStart) Enabled() (bool, error) {
 	if err := validateAutoStartAppName(m.appName); err != nil {
+		return false, err
+	}
+	expectedCmd, err := FormatRunValue(m.execPath)
+	if err != nil {
 		return false, err
 	}
 
@@ -59,20 +70,53 @@ func (m *windowsAutoStart) Enabled() (bool, error) {
 		_ = k.Close()
 	}()
 
-	val, _, err := k.GetStringValue(m.appName)
+	val, valType, err := k.GetStringValue(m.appName)
 	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) {
+		if errors.Is(err, registry.ErrNotExist) || errors.Is(err, registry.ErrUnexpectedType) {
 			return false, nil
 		}
 		return false, fmt.Errorf("platform: read autostart value %q: %w", m.appName, err)
 	}
-	return strings.TrimSpace(val) != "", nil
+	if valType != registry.SZ || val != expectedCmd {
+		return false, nil
+	}
+	if !m.isStartupApproved() {
+		return false, nil
+	}
+	return true, nil
+}
+
+// isStartupApproved performs a best-effort read-only check of
+// HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run.
+// Missing keys/values or unreadable entries default to approved; an explicit
+// REG_BINARY value with bit 0 set in byte 0 reports disabled.
+func (m *windowsAutoStart) isStartupApproved() bool {
+	if m.approvedKeyPath == "" {
+		return true
+	}
+	k, err := registry.OpenKey(m.rootKey, m.approvedKeyPath, registry.QUERY_VALUE)
+	if err != nil {
+		return true
+	}
+	defer func() {
+		_ = k.Close()
+	}()
+
+	data, valType, err := k.GetBinaryValue(m.appName)
+	if err != nil || valType != registry.BINARY {
+		return true
+	}
+	return isStartupApprovedData(data)
 }
 
 // SetEnabled creates/opens HKCU\Software\Microsoft\Windows\CurrentVersion\Run
-// with user-mode SET_VALUE access to write the safely quoted executable path,
-// or deletes the named value when enabled is false (treating a missing key or
-// value as success).
+// with user-mode SET_VALUE access to write the safely quoted executable path as
+// REG_SZ, or deletes the named value when enabled is false (treating a missing
+// key or value as success).
+//
+// Once SetStringValue or DeleteValue succeeds, the registry mutation is
+// committed; secondary RegCloseKey failures are ignored so UI callers do not
+// falsely roll back state out of sync with the registry.
 func (m *windowsAutoStart) SetEnabled(enabled bool) error {
 	if err := validateAutoStartAppName(m.appName); err != nil {
 		return err
@@ -88,12 +132,9 @@ func (m *windowsAutoStart) SetEnabled(enabled bool) error {
 			return fmt.Errorf("platform: open autostart registry key for write: %w", err)
 		}
 		writeErr := k.SetStringValue(m.appName, cmd)
-		closeErr := k.Close()
+		_ = k.Close()
 		if writeErr != nil {
 			return fmt.Errorf("platform: write autostart value %q: %w", m.appName, writeErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("platform: close autostart registry key: %w", closeErr)
 		}
 		return nil
 	}
@@ -106,12 +147,9 @@ func (m *windowsAutoStart) SetEnabled(enabled bool) error {
 		return fmt.Errorf("platform: open autostart registry key for delete: %w", err)
 	}
 	delErr := k.DeleteValue(m.appName)
-	closeErr := k.Close()
+	_ = k.Close()
 	if delErr != nil && !errors.Is(delErr, registry.ErrNotExist) {
 		return fmt.Errorf("platform: delete autostart value %q: %w", m.appName, delErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("platform: close autostart registry key: %w", closeErr)
 	}
 	return nil
 }
