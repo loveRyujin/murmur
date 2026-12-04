@@ -69,64 +69,76 @@ func (p *singleEncoderPool) Put(b *png.EncoderBuffer) {
 	p.buf = b
 }
 
+// ErrUnsupportedTrayStyle indicates an unrecognized or uninitialized
+// [model.TrayStyle]. It wraps [model.ErrInvalidTrayStyle] so callers can match
+// either sentinel via [errors.Is].
+var ErrUnsupportedTrayStyle = fmt.Errorf("tray: unsupported style: %w", model.ErrInvalidTrayStyle)
+
 // Painter renders Murmur's four 32x32 taskbar status icon modes onto a
-// preallocated RGBA canvas and encodes PNG output with reusable buffers and a
-// deterministic uint64 dirty-signature short-circuit.
+// preallocated RGBA canvas with a deterministic uint64 dirty-signature
+// short-circuit.
 //
-// Painter is NOT safe for concurrent use; own and invoke it from a single
-// goroutine. Do not copy a Painter after first use.
+// UI thread discipline: Painter is NOT safe for concurrent use. It MUST be
+// owned and invoked exclusively on the Viva UI main thread (inside
+// Config.OnWake after SnapshotMailbox.Consume) before passing
+// app.StatusIcon{Size: IconSize, RGBA: rgba} to StatusItem.SetIcon.
+//
+// Primary steady-state path: [Painter.RenderStraightRGBA] produces 32x32
+// straight (non-premultiplied) RGBA bytes directly for Viva's app.StatusIcon
+// in 0 allocs/op without ever initializing compress/flate PNG buffers (~833 KB).
+// [Painter.Render] lazily initializes PNG encoding only when diagnostic or
+// export PNG output is explicitly requested. Do not copy a Painter after first use.
 type Painter struct {
-	noCopy    noCopy
-	canvas    *image.RGBA
-	pngBuf    bytes.Buffer
-	cachedPNG []byte
-	pool      singleEncoderPool
-	enc       png.Encoder
-	rgbaSig   uint64
-	pngSig    uint64
-	hasRGBA   bool
-	hasPNG    bool
-	straight  [IconSize * IconSize * 4]byte
+	noCopy      noCopy
+	canvas      *image.RGBA
+	pngBuf      bytes.Buffer
+	cachedPNG   []byte
+	pool        singleEncoderPool
+	enc         png.Encoder
+	lastSig     uint64
+	hasSig      bool
+	hasStraight bool
+	hasPNG      bool
+	straight    [IconSize * IconSize * 4]byte
 }
 
-// NewPainter returns a [Painter] with preallocated 32x32 RGBA pixel storage
-// and PNG encoding buffers.
+// NewPainter returns a [Painter] with preallocated 32x32 RGBA pixel storage.
+// PNG encoder buffers remain unallocated until [Painter.Render] is called.
 func NewPainter() *Painter {
-	p := &Painter{
-		canvas:    image.NewRGBA(image.Rect(0, 0, IconSize, IconSize)),
-		cachedPNG: make([]byte, 0, initialPNGCap),
+	return &Painter{
+		canvas: image.NewRGBA(image.Rect(0, 0, IconSize, IconSize)),
 	}
-	p.pngBuf.Grow(initialPNGCap)
-	p.enc = png.Encoder{
-		CompressionLevel: png.BestSpeed,
-		BufferPool:       &p.pool,
-	}
-	return p
 }
 
-func (p *Painter) ensureInit() {
+func (p *Painter) ensureCanvas() {
 	if p.canvas == nil {
 		p.canvas = image.NewRGBA(image.Rect(0, 0, IconSize, IconSize))
 	}
+}
+
+func (p *Painter) ensurePNG() {
+	p.ensureCanvas()
 	if p.enc.BufferPool == nil {
 		p.enc.CompressionLevel = png.BestSpeed
 		p.enc.BufferPool = &p.pool
 	}
 	if p.cachedPNG == nil {
 		p.cachedPNG = make([]byte, 0, initialPNGCap)
+		p.pngBuf.Grow(initialPNGCap)
 	}
 }
 
 // Reset invalidates cached dirty-detection signatures and clears buffered state
-// while retaining preallocated pixel and PNG buffers for subsequent renders.
+// while retaining preallocated pixel buffers for subsequent renders.
 func (p *Painter) Reset() {
-	p.ensureInit()
+	p.ensureCanvas()
 	clear(p.canvas.Pix)
+	clear(p.straight[:])
 	p.pngBuf.Reset()
 	p.cachedPNG = p.cachedPNG[:0]
-	p.rgbaSig = 0
-	p.pngSig = 0
-	p.hasRGBA = false
+	p.lastSig = 0
+	p.hasSig = false
+	p.hasStraight = false
 	p.hasPNG = false
 }
 
@@ -174,53 +186,87 @@ func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFram
 	return f
 }
 
-// RenderRGBA renders snap using style onto the reusable 32x32 *image.RGBA
-// canvas and returns (canvas, changed). When the quantized visual signature
-// matches the previous RenderRGBA state, redrawing is skipped and changed is
-// false (0 allocs/op). If style is invalid, RenderRGBA returns (nil, false).
+// RenderStraightRGBA renders snap using style into straight (non-premultiplied)
+// 32x32 8-bit RGBA pixels suitable for passing directly to Viva's
+// app.StatusIcon{Size: IconSize, RGBA: rgba}.
+//
+// When the quantized visual signature matches the previous RenderStraightRGBA
+// state, it immediately returns (cachedStraightRGBA, false, nil) in 0 allocs/op
+// without redrawing or touching png.Encoder. Invalid styles return
+// [ErrUnsupportedTrayStyle]. The returned slice aliases p's internal buffer.
+func (p *Painter) RenderStraightRGBA(style model.TrayStyle, snap collector.Snapshot) ([]byte, bool, error) {
+	if !style.Valid() {
+		return nil, false, fmt.Errorf("%w: %d", ErrUnsupportedTrayStyle, uint8(style))
+	}
+	p.ensureCanvas()
+
+	frame := quantizeFrame(style, snap)
+	if p.hasSig && p.lastSig == frame.sig && p.hasStraight {
+		return p.straight[:], false, nil
+	}
+
+	if !p.hasSig || p.lastSig != frame.sig {
+		p.drawFrame(style, &frame)
+		p.lastSig = frame.sig
+		p.hasSig = true
+		p.hasPNG = false
+	}
+
+	p.unpremultiplyIntoStraight()
+	p.hasStraight = true
+	return p.straight[:], true, nil
+}
+
+// RenderRGBA renders snap using style onto the reusable 32x32 premultiplied
+// *image.RGBA canvas and returns (canvas, changed, nil). When the quantized
+// visual signature matches p's active canvas state, redrawing is skipped and
+// changed is false (0 allocs/op). Invalid styles return [ErrUnsupportedTrayStyle].
 //
 // The returned *image.RGBA is owned by p and overwritten on subsequent renders;
 // callers must not mutate or retain it across ticks.
-func (p *Painter) RenderRGBA(style model.TrayStyle, snap collector.Snapshot) (*image.RGBA, bool) {
+func (p *Painter) RenderRGBA(style model.TrayStyle, snap collector.Snapshot) (*image.RGBA, bool, error) {
 	if !style.Valid() {
-		return nil, false
+		return nil, false, fmt.Errorf("%w: %d", ErrUnsupportedTrayStyle, uint8(style))
 	}
-	p.ensureInit()
+	p.ensureCanvas()
 
 	frame := quantizeFrame(style, snap)
-	if p.hasRGBA && p.rgbaSig == frame.sig {
-		return p.canvas, false
+	if p.hasSig && p.lastSig == frame.sig {
+		return p.canvas, false, nil
 	}
 
 	p.drawFrame(style, &frame)
-	p.rgbaSig = frame.sig
-	p.hasRGBA = true
-	return p.canvas, true
+	p.lastSig = frame.sig
+	p.hasSig = true
+	p.hasStraight = false
+	p.hasPNG = false
+	return p.canvas, true, nil
 }
 
-// Render renders snap using style and returns the encoded 32x32 PNG bytes,
-// whether the rendered visual signature changed since the previous Render, and
-// any error.
+// Render is an optional diagnostic/export helper that renders snap using style
+// and encodes 32x32 PNG bytes. PNG compression buffers are allocated lazily on
+// first call so steady-state Viva tray updates via [Painter.RenderStraightRGBA]
+// incur zero flate memory overhead.
 //
-// When the quantized visual signature matches the previous Render call, Render
-// immediately returns (cachedPNG, false, nil) with 0 heap allocations. The
-// returned slice aliases p's internal cache and remains valid until the next
-// Render or Reset call.
+// When the quantized visual signature matches p's active PNG cache, Render
+// immediately returns (cachedPNG, false, nil) with 0 heap allocations. Invalid
+// styles return [ErrUnsupportedTrayStyle].
 func (p *Painter) Render(style model.TrayStyle, snap collector.Snapshot) ([]byte, bool, error) {
 	if !style.Valid() {
-		return nil, false, fmt.Errorf("%w: %d", model.ErrInvalidTrayStyle, uint8(style))
+		return nil, false, fmt.Errorf("%w: %d", ErrUnsupportedTrayStyle, uint8(style))
 	}
-	p.ensureInit()
+	p.ensurePNG()
 
 	frame := quantizeFrame(style, snap)
-	if p.hasPNG && p.pngSig == frame.sig {
+	if p.hasSig && p.lastSig == frame.sig && p.hasPNG {
 		return p.cachedPNG, false, nil
 	}
 
-	if !p.hasRGBA || p.rgbaSig != frame.sig {
+	if !p.hasSig || p.lastSig != frame.sig {
 		p.drawFrame(style, &frame)
-		p.rgbaSig = frame.sig
-		p.hasRGBA = true
+		p.lastSig = frame.sig
+		p.hasSig = true
+		p.hasStraight = false
 	}
 
 	p.pngBuf.Reset()
@@ -228,16 +274,23 @@ func (p *Painter) Render(style model.TrayStyle, snap collector.Snapshot) ([]byte
 		return nil, false, fmt.Errorf("tray: encode png: %w", err)
 	}
 	p.cachedPNG = append(p.cachedPNG[:0], p.pngBuf.Bytes()...)
-	p.pngSig = frame.sig
 	p.hasPNG = true
 	return p.cachedPNG, true, nil
 }
 
-// StraightRGBA converts the current 32x32 premultiplied canvas into straight
-// (non-premultiplied) 8-bit RGBA pixels suitable for Viva's app.StatusIcon
-// without heap allocations. The returned slice aliases p's internal buffer.
+// StraightRGBA returns a 32x32 straight (non-premultiplied) 8-bit RGBA view of
+// the current canvas without heap allocations. The returned slice aliases p's
+// internal buffer.
 func (p *Painter) StraightRGBA() []byte {
-	p.ensureInit()
+	p.ensureCanvas()
+	if !p.hasStraight {
+		p.unpremultiplyIntoStraight()
+		p.hasStraight = p.hasSig
+	}
+	return p.straight[:]
+}
+
+func (p *Painter) unpremultiplyIntoStraight() {
 	src := p.canvas.Pix
 	dst := p.straight[:]
 	for i := 0; i < len(dst); i += 4 {
@@ -262,7 +315,6 @@ func (p *Painter) StraightRGBA() []byte {
 			dst[i+3] = a
 		}
 	}
-	return dst
 }
 
 // FormatLoadRunes formats a utilization percentage [0, 100] with a single-rune

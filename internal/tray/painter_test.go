@@ -98,12 +98,28 @@ func TestPainter_AllStylesValidPNGAndRegions(t *testing.T) {
 				t.Fatalf("decoded bounds = %v, want 32x32", decoded.Bounds())
 			}
 
-			//Render already drew into canvas; RenderRGBA with same snapshot hits cache cleanly.
-			img, rgbaChanged := p.RenderRGBA(style, snap)
+			// Render already drew into canvas; RenderRGBA with same snapshot hits cache cleanly.
+			img, rgbaChanged, err := p.RenderRGBA(style, snap)
+			if err != nil {
+				t.Fatalf("RenderRGBA(%v) unexpected error: %v", style, err)
+			}
 			if rgbaChanged {
 				t.Fatalf("RenderRGBA(%v) after matching Render reported changed=true, want false", style)
 			}
 			assertValidPremultipliedRGBA(t, img)
+
+			// Primary Viva StatusItem path RenderStraightRGBA populates straight RGBA from current canvas.
+			straight, straightChanged, err := p.RenderStraightRGBA(style, snap)
+			if err != nil {
+				t.Fatalf("RenderStraightRGBA(%v) unexpected error: %v", style, err)
+			}
+			if !straightChanged || len(straight) != tray.IconSize*tray.IconSize*4 {
+				t.Fatalf("RenderStraightRGBA(%v) = (len=%d, changed=%v), want (4096, true)", style, len(straight), straightChanged)
+			}
+			// Repeating RenderStraightRGBA with unchanged snapshot short-circuits cleanly.
+			if _, hitChanged, err := p.RenderStraightRGBA(style, snap); err != nil || hitChanged {
+				t.Fatalf("repeated RenderStraightRGBA(%v) = (changed=%v, err=%v), want (false, nil)", style, hitChanged, err)
+			}
 
 			// All four modes keep extreme corners transparent and paint non-transparent content.
 			for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}} {
@@ -125,12 +141,12 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		img, changed := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+		img, changed, err := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 45},
 			Memory: collector.MemoryMetrics{UsedPercent: 76},
 		})
-		if !changed {
-			t.Fatal("first RenderRGBA(StyleBars) reported unchanged")
+		if err != nil || !changed {
+			t.Fatalf("first RenderRGBA(StyleBars) = (changed=%v, err=%v), want (true, nil)", changed, err)
 		}
 		assertValidPremultipliedRGBA(t, img)
 
@@ -140,10 +156,13 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 
 		// Left CPU 69% -> cyan-blue (B > R), right MEM 84% -> still warning amber (< 85% LoadCritPercent).
-		imgBoundary, _ := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+		imgBoundary, _, err := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 69},
 			Memory: collector.MemoryMetrics{UsedPercent: 84},
 		})
+		if err != nil {
+			t.Fatalf("RenderRGBA(69/84) error: %v", err)
+		}
 		cpu69 := imgBoundary.RGBAAt(9, 25)
 		mem84 := imgBoundary.RGBAAt(22, 25)
 		if cpu69.A != 255 || cpu69.B <= cpu69.R {
@@ -154,12 +173,12 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 
 		// Critical coral (>= 85%) and 0% empty bar track.
-		critImg, changed := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+		critImg, changed, err := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 85},
 			Memory: collector.MemoryMetrics{UsedPercent: 0},
 		})
-		if !changed {
-			t.Fatal("expected changed=true on metric update")
+		if err != nil || !changed {
+			t.Fatalf("RenderRGBA(85/0) = (changed=%v, err=%v), want (true, nil)", changed, err)
 		}
 		critPix := critImg.RGBAAt(9, 12)
 		if critPix.A != 255 || critPix.R <= critPix.G {
@@ -174,12 +193,12 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		img, changed := p.RenderRGBA(model.StyleRing, collector.Snapshot{
+		img, changed, err := p.RenderRGBA(model.StyleRing, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 35}, // < 50% sector branch
 			Memory: collector.MemoryMetrics{UsedPercent: 85},  // > 50% sector branch + critical coral
 		})
-		if !changed {
-			t.Fatal("first RenderRGBA(StyleRing) reported unchanged")
+		if err != nil || !changed {
+			t.Fatalf("first RenderRGBA(StyleRing) = (changed=%v, err=%v), want (true, nil)", changed, err)
 		}
 		assertValidPremultipliedRGBA(t, img)
 
@@ -201,10 +220,13 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 
 		// Verify 0% and 100% boundary sweeps also render cleanly.
-		_, _ = p.RenderRGBA(model.StyleRing, collector.Snapshot{
+		_, _, err = p.RenderRGBA(model.StyleRing, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 0},
 			Memory: collector.MemoryMetrics{UsedPercent: 100},
 		})
+		if err != nil {
+			t.Fatalf("RenderRGBA(0/100) error: %v", err)
+		}
 		assertValidPremultipliedRGBA(t, img)
 	})
 }
@@ -240,10 +262,13 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		img, _ := p.RenderRGBA(model.StyleTextLoad, collector.Snapshot{
+		img, _, err := p.RenderRGBA(model.StyleTextLoad, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 100},
 			Memory: collector.MemoryMetrics{UsedPercent: 68},
 		})
+		if err != nil {
+			t.Fatalf("RenderRGBA(StyleTextLoad) error: %v", err)
+		}
 		assertValidPremultipliedRGBA(t, img)
 
 		// Top row "C100%" at y=5, x=2,8,14,20,26; bottom row "M 68%" at y=20.
@@ -272,12 +297,15 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		img, _ := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
+		img, _, err := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
 			Network: collector.NetworkMetrics{
 				UploadBytesPerSec:   0,
 				DownloadBytesPerSec: 1.2 * tray.BytesPerGB,
 			},
 		})
+		if err != nil {
+			t.Fatalf("RenderRGBA(StyleTextNet) error: %v", err)
+		}
 		assertValidPremultipliedRGBA(t, img)
 
 		wantUp := [...]rune{'↑', ' ', ' ', '0', 'K'}
@@ -296,24 +324,27 @@ func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
 		}
 
 		// Also verify active upload + idle download (0K) exercises both idle branches.
-		img2, _ := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
+		img2, _, err := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
 			Network: collector.NetworkMetrics{
 				UploadBytesPerSec:   420 * tray.BytesPerKB,
 				DownloadBytesPerSec: 0,
 			},
 		})
+		if err != nil {
+			t.Fatalf("RenderRGBA(StyleTextNet 420K/0) error: %v", err)
+		}
 		assertValidPremultipliedRGBA(t, img2)
 	})
 
 	t.Run("zero-value Painter initializes lazily and StraightRGBA unpremultiplies translucent pixels", func(t *testing.T) {
 		t.Parallel()
 		var zp tray.Painter
-		img, changed := zp.RenderRGBA(model.StyleBars, collector.Snapshot{
+		img, changed, err := zp.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 50},
 			Memory: collector.MemoryMetrics{UsedPercent: 0},
 		})
-		if !changed || img == nil {
-			t.Fatalf("zero-value Painter.RenderRGBA = (%v, %v), want non-nil changed=true", img, changed)
+		if err != nil || !changed || img == nil {
+			t.Fatalf("zero-value Painter.RenderRGBA = (%v, %v, %v), want non-nil changed=true", img, changed, err)
 		}
 		straight := zp.StraightRGBA()
 		if len(straight) != tray.IconSize*tray.IconSize*4 {
@@ -400,29 +431,69 @@ func TestPainter_DirtySignatureShortCircuitAndReset(t *testing.T) {
 		t.Fatalf("changed-glyph StyleTextNet Render = (%v, %v), want (true, nil)", changed, err)
 	}
 
-	// Interleaving RenderRGBA with a new snapshot MUST NOT cause Render to falsely skip PNG encoding!
-	updatedLoad := base
-	updatedLoad.CPU.TotalPercent = 88
-	if _, rgbaChanged := p.RenderRGBA(model.StyleTextLoad, updatedLoad); !rgbaChanged {
-		t.Fatal("RenderRGBA(StyleTextLoad) expected changed=true")
+	// Interleaving RenderRGBA with a new snapshot MUST NOT cause Render to falsely skip PNG encoding,
+	// AND Render(A) -> RenderRGBA(B) -> Render(A) MUST NOT leave split-brain canvas/straight/PNG state!
+	snapA := collector.Snapshot{CPU: collector.CPUMetrics{TotalPercent: 15}}
+	snapB := collector.Snapshot{CPU: collector.CPUMetrics{TotalPercent: 95}}
+
+	pngA1, changed, err := p.Render(model.StyleTextLoad, snapA)
+	if err != nil || !changed {
+		t.Fatalf("Render(A) #1 = (%v, %v), want (true, nil)", changed, err)
 	}
-	if pngLoad, pngChanged, err := p.Render(model.StyleTextLoad, updatedLoad); err != nil || !pngChanged || len(pngLoad) == 0 {
-		t.Fatalf("Render after RenderRGBA = (len=%d, changed=%v, err=%v), want non-empty changed=true",
-			len(pngLoad), pngChanged, err)
+	wantPNGA := bytes.Clone(pngA1)
+	imgA1, rgbaChanged, err := p.RenderRGBA(model.StyleTextLoad, snapA)
+	if err != nil || rgbaChanged {
+		t.Fatalf("RenderRGBA(A) after Render(A) = (%v, %v), want (false, nil)", rgbaChanged, err)
+	}
+	wantPixA := bytes.Clone(imgA1.Pix)
+
+	if _, bChanged, err := p.RenderRGBA(model.StyleTextLoad, snapB); err != nil || !bChanged {
+		t.Fatalf("RenderRGBA(B) = (%v, %v), want (true, nil)", bChanged, err)
+	}
+	pngA2, aChanged, err := p.Render(model.StyleTextLoad, snapA)
+	if err != nil || !aChanged || !bytes.Equal(pngA2, wantPNGA) {
+		t.Fatalf("Render(A) after RenderRGBA(B) = (changed=%v, err=%v, match=%v), want (true, nil, true)",
+			aChanged, err, bytes.Equal(pngA2, wantPNGA))
+	}
+	// Canvas must now hold A again (not stale B), so RenderRGBA(A) reports changed=false with A's pixels!
+	imgA2, rgbaChangedAfter, err := p.RenderRGBA(model.StyleTextLoad, snapA)
+	if err != nil || rgbaChangedAfter || !bytes.Equal(imgA2.Pix, wantPixA) {
+		t.Fatalf("RenderRGBA(A) post-interleave = (changed=%v, err=%v, pixMatch=%v), want (false, nil, true)",
+			rgbaChangedAfter, err, bytes.Equal(imgA2.Pix, wantPixA))
 	}
 
-	// Reset invalidates both RGBA and PNG signatures.
+	// Same interleaving check for primary RenderStraightRGBA(A) -> RenderRGBA(B) -> RenderStraightRGBA(A).
+	straightA1, sChanged1, err := p.RenderStraightRGBA(model.StyleTextLoad, snapA)
+	if err != nil || !sChanged1 {
+		t.Fatalf("RenderStraightRGBA(A) #1 = (%v, %v), want (true, nil)", sChanged1, err)
+	}
+	wantStraightA := bytes.Clone(straightA1)
+	if _, bChanged, err := p.RenderRGBA(model.StyleTextLoad, snapB); err != nil || !bChanged {
+		t.Fatalf("RenderRGBA(B) #2 = (%v, %v), want (true, nil)", bChanged, err)
+	}
+	straightA2, sChanged2, err := p.RenderStraightRGBA(model.StyleTextLoad, snapA)
+	if err != nil || !sChanged2 || !bytes.Equal(straightA2, wantStraightA) {
+		t.Fatalf("RenderStraightRGBA(A) after RenderRGBA(B) = (changed=%v, err=%v, match=%v), want (true, nil, true)",
+			sChanged2, err, bytes.Equal(straightA2, wantStraightA))
+	}
+
+	// Reset invalidates RGBA, StraightRGBA, and PNG signatures.
 	p.Reset()
-	if _, pngChanged, err := p.Render(model.StyleTextLoad, updatedLoad); err != nil || !pngChanged {
-		t.Fatalf("Render after Reset() = (changed=%v, err=%v), want (true, nil)", pngChanged, err)
+	if _, sChangedReset, err := p.RenderStraightRGBA(model.StyleTextLoad, snapA); err != nil || !sChangedReset {
+		t.Fatalf("RenderStraightRGBA after Reset() = (changed=%v, err=%v), want (true, nil)", sChangedReset, err)
 	}
 
-	// Invalid style returns ErrInvalidTrayStyle without corrupting state.
-	if _, _, err := p.Render(0, base); !errors.Is(err, model.ErrInvalidTrayStyle) {
-		t.Fatalf("Render(0) error = %v, want ErrInvalidTrayStyle", err)
-	}
-	if img, ok := p.RenderRGBA(model.TrayStyle(99), base); img != nil || ok {
-		t.Fatalf("RenderRGBA(99) = (%v, %v), want (nil, false)", img, ok)
+	// Invalid style returns ErrUnsupportedTrayStyle (wrapping model.ErrInvalidTrayStyle) symmetrically across all 3 renderers.
+	for _, bad := range []model.TrayStyle{0, model.TrayStyle(99)} {
+		if _, _, err := p.Render(bad, base); !errors.Is(err, tray.ErrUnsupportedTrayStyle) || !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("Render(%d) error = %v, want ErrUnsupportedTrayStyle & ErrInvalidTrayStyle", bad, err)
+		}
+		if img, ok, err := p.RenderRGBA(bad, base); img != nil || ok || !errors.Is(err, tray.ErrUnsupportedTrayStyle) || !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("RenderRGBA(%d) = (%v, %v, %v), want (nil, false, ErrUnsupportedTrayStyle)", bad, img, ok, err)
+		}
+		if raw, ok, err := p.RenderStraightRGBA(bad, base); raw != nil || ok || !errors.Is(err, tray.ErrUnsupportedTrayStyle) || !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("RenderStraightRGBA(%d) = (%v, %v, %v), want (nil, false, ErrUnsupportedTrayStyle)", bad, raw, ok, err)
+		}
 	}
 }
 
@@ -463,16 +534,33 @@ func TestPainter_ZeroAllocs(t *testing.T) {
 		}
 	})
 
+	t.Run("primary RenderStraightRGBA is 0 allocs from cold NewPainter without png.Encoder", func(t *testing.T) {
+		fresh := tray.NewPainter()
+		allocs := testing.AllocsPerRun(300, func() {
+			for _, style := range model.AllTrayStyles() {
+				if raw, changed, err := fresh.RenderStraightRGBA(style, snapA); err != nil || !changed || len(raw) != tray.IconSize*tray.IconSize*4 {
+					t.Fatalf("dirty RenderStraightRGBA(%v) = (len=%d, changed=%v, err=%v)", style, len(raw), changed, err)
+				}
+				if raw, changed, err := fresh.RenderStraightRGBA(style, snapA); err != nil || changed || len(raw) != tray.IconSize*tray.IconSize*4 {
+					t.Fatalf("hit RenderStraightRGBA(%v) = (len=%d, changed=%v, err=%v)", style, len(raw), changed, err)
+				}
+			}
+		})
+		if allocs != 0 {
+			t.Fatalf("RenderStraightRGBA cold+hot allocs = %v, want 0", allocs)
+		}
+	})
+
 	t.Run("RGBA redraw path is 0 allocs across all 4 styles", func(t *testing.T) {
 		allocs := testing.AllocsPerRun(200, func() {
-			_, _ = p.RenderRGBA(model.StyleBars, snapA)
-			_, _ = p.RenderRGBA(model.StyleBars, snapB)
-			_, _ = p.RenderRGBA(model.StyleRing, snapA)
-			_, _ = p.RenderRGBA(model.StyleRing, snapB)
-			_, _ = p.RenderRGBA(model.StyleTextLoad, snapA)
-			_, _ = p.RenderRGBA(model.StyleTextLoad, snapB)
-			_, _ = p.RenderRGBA(model.StyleTextNet, snapA)
-			_, _ = p.RenderRGBA(model.StyleTextNet, snapB)
+			_, _, _ = p.RenderRGBA(model.StyleBars, snapA)
+			_, _, _ = p.RenderRGBA(model.StyleBars, snapB)
+			_, _, _ = p.RenderRGBA(model.StyleRing, snapA)
+			_, _, _ = p.RenderRGBA(model.StyleRing, snapB)
+			_, _, _ = p.RenderRGBA(model.StyleTextLoad, snapA)
+			_, _, _ = p.RenderRGBA(model.StyleTextLoad, snapB)
+			_, _, _ = p.RenderRGBA(model.StyleTextNet, snapA)
+			_, _, _ = p.RenderRGBA(model.StyleTextNet, snapB)
 			_ = p.StraightRGBA()
 		})
 		if allocs != 0 {
