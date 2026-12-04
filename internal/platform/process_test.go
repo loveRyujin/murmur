@@ -219,6 +219,12 @@ func TestProcessDeltaTrackerLifecycle(t *testing.T) {
 	if pct, ok := tracker.record(100, 1111, 34*sec100ns, t3, gen4, 4); !ok || math.Abs(float64(pct-50.0)) > 1e-4 {
 		t.Fatalf("post-reseed scan = (%v, %v), want (50, true)", pct, ok)
 	}
+
+	// Reset clears all tracked baselines cleanly.
+	tracker.reset()
+	if len(tracker.prev) != 0 {
+		t.Fatalf("after reset len(prev) = %d, want 0", len(tracker.prev))
+	}
 }
 
 func TestParseDarwinPSOutputMultithreadedNormalization(t *testing.T) {
