@@ -26,7 +26,7 @@ const MaxLogicalCores = 128
 // Important zero-allocation note: capturing a Snapshot inside a closure passed
 // to Viva's app.Invalidator.Post(func()) escapes both the closure and the ~720 B
 // Snapshot to the heap on every tick. Steady-state 1 Hz sampling MUST instead
-// hand snapshots to the UI thread via SnapshotMailbox paired with
+// hand snapshots to the UI thread via [SnapshotMailbox] paired with
 // Invalidator.Invalidate() and Config.OnWake to maintain 0 allocs/tick.
 type Snapshot struct {
 	Timestamp time.Time
