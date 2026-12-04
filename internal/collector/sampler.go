@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,8 +22,6 @@ const (
 	// ticks between periodic reminder reports in [Sampler.Run]. At the default
 	// 1 Hz cadence this emits one reminder every 5 minutes.
 	DefaultErrorReminderTicks = 300
-
-	maxUptimeSeconds = uint64(math.MaxInt64 / int64(time.Second))
 )
 
 // HostProvider supplies host-level system metadata such as uptime.
@@ -36,17 +33,6 @@ type defaultHostProvider struct{}
 
 func (defaultHostProvider) Uptime(ctx context.Context) (time.Duration, error) {
 	return hostUptime(ctx)
-}
-
-func uptimeFromSeconds(secs uint64) time.Duration {
-	if secs > maxUptimeSeconds {
-		secs = maxUptimeSeconds
-	}
-	return time.Duration(secs) * time.Second
-}
-
-func uptimeFromMillis(ms uint64) time.Duration {
-	return uptimeFromSeconds(ms / 1000)
 }
 
 // SamplerConfig configures a [Sampler] instance.
@@ -81,7 +67,9 @@ type SamplerConfig struct {
 	Logger *slog.Logger
 
 	// Optional custom probes/providers. Nil fields default to pure-Go
-	// gopsutil/v4 implementations.
+	// gopsutil/v4 implementations, except Host which uses native
+	// [platform.HostUptime] (kernel32!GetTickCount64) on Windows and
+	// gopsutil/v4/host on non-Windows targets.
 	CPU     *CPUProbe
 	Memory  *MemoryProbe
 	Network *NetworkProbe
