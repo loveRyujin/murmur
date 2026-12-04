@@ -1,0 +1,226 @@
+package model_test
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"murmur/internal/model"
+)
+
+func TestTrayStyle_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		style     model.TrayStyle
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", style: 0, wantValid: false, wantStr: "unknown"},
+		{name: "bars", style: model.StyleBars, wantValid: true, wantStr: "bars"},
+		{name: "ring", style: model.StyleRing, wantValid: true, wantStr: "ring"},
+		{name: "text load", style: model.StyleTextLoad, wantValid: true, wantStr: "text_load"},
+		{name: "text net", style: model.StyleTextNet, wantValid: true, wantStr: "text_net"},
+		{name: "out of range", style: model.TrayStyle(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.style.Valid(); got != tc.wantValid {
+				t.Fatalf("TrayStyle(%d).Valid() = %v, want %v", tc.style, got, tc.wantValid)
+			}
+			if got := tc.style.String(); got != tc.wantStr {
+				t.Fatalf("TrayStyle(%d).String() = %q, want %q", tc.style, got, tc.wantStr)
+			}
+		})
+	}
+}
+
+func TestParseTrayStyle(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.TrayStyle
+		wantErr bool
+	}{
+		{name: "canonical bars", input: "bars", want: model.StyleBars},
+		{name: "canonical ring", input: "ring", want: model.StyleRing},
+		{name: "canonical text_load", input: "text_load", want: model.StyleTextLoad},
+		{name: "canonical text_net", input: "text_net", want: model.StyleTextNet},
+		{name: "trimmed uppercase", input: "  TEXT_NET\n", want: model.StyleTextNet},
+		{name: "mixed case ring", input: "Ring", want: model.StyleRing},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "unknown", wantErr: true},
+		{name: "unsupported style", input: "sparkline", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseTrayStyle(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidTrayStyle) {
+					t.Fatalf("ParseTrayStyle(%q) error = %v, want ErrInvalidTrayStyle", tc.input, err)
+				}
+				if got != 0 {
+					t.Fatalf("ParseTrayStyle(%q) = %v on error, want 0", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseTrayStyle(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseTrayStyle(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseTrayStyle_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseTrayStyle("bars")
+		_, _ = model.ParseTrayStyle("ring")
+		_, _ = model.ParseTrayStyle("text_load")
+		_, _ = model.ParseTrayStyle("text_net")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseTrayStyle canonical allocs = %v, want 0", allocs)
+	}
+}
+
+func TestTrayStyle_TextAndJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	type sampleConfig struct {
+		Style model.TrayStyle `json:"style"`
+	}
+
+	for _, style := range model.AllTrayStyles() {
+		text, err := style.MarshalText()
+		if err != nil {
+			t.Fatalf("%v.MarshalText() unexpected error: %v", style, err)
+		}
+
+		var decoded model.TrayStyle
+		if err := decoded.UnmarshalText(text); err != nil {
+			t.Fatalf("UnmarshalText(%q) unexpected error: %v", text, err)
+		}
+		if decoded != style {
+			t.Fatalf("round-trip style = %v, want %v", decoded, style)
+		}
+
+		rawJSON, err := json.Marshal(sampleConfig{Style: style})
+		if err != nil {
+			t.Fatalf("json.Marshal(%v) unexpected error: %v", style, err)
+		}
+		var parsed sampleConfig
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal(%s) unexpected error: %v", rawJSON, err)
+		}
+		if parsed.Style != style {
+			t.Fatalf("JSON round-trip style = %v, want %v", parsed.Style, style)
+		}
+	}
+
+	t.Run("marshal rejects invalid style", func(t *testing.T) {
+		t.Parallel()
+		var zero model.TrayStyle
+		if _, err := zero.MarshalText(); !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("zero.MarshalText() error = %v, want ErrInvalidTrayStyle", err)
+		}
+	})
+
+	t.Run("unmarshal preserves receiver on error and guards nil", func(t *testing.T) {
+		t.Parallel()
+		existing := model.StyleRing
+		if err := existing.UnmarshalText([]byte("bogus")); !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("UnmarshalText(bogus) error = %v, want ErrInvalidTrayStyle", err)
+		}
+		if existing != model.StyleRing {
+			t.Fatalf("receiver mutated on error: got %v, want %v", existing, model.StyleRing)
+		}
+
+		var nilPtr *model.TrayStyle
+		if err := nilPtr.UnmarshalText([]byte("bars")); !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("nilPtr.UnmarshalText error = %v, want ErrInvalidTrayStyle", err)
+		}
+	})
+}
+
+func TestAllTrayStyles(t *testing.T) {
+	t.Parallel()
+
+	all := model.AllTrayStyles()
+	want := []model.TrayStyle{
+		model.StyleBars,
+		model.StyleRing,
+		model.StyleTextLoad,
+		model.StyleTextNet,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllTrayStyles() = %v, want %v", all, want)
+	}
+	for _, s := range all {
+		if !s.Valid() {
+			t.Fatalf("AllTrayStyles() element %v is not valid", s)
+		}
+	}
+
+	all[0] = 0
+	if got := model.AllTrayStyles(); got[0] != model.StyleBars {
+		t.Fatalf("AllTrayStyles() aliased internal backing slice: got %v", got)
+	}
+}
+
+func TestWidgetID_ValidAndAllWidgetIDs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		id        model.WidgetID
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "empty invalid", id: "", wantValid: false, wantStr: ""},
+		{name: "cpu", id: model.WidgetCPU, wantValid: true, wantStr: "cpu"},
+		{name: "memory", id: model.WidgetMemory, wantValid: true, wantStr: "memory"},
+		{name: "network", id: model.WidgetNetwork, wantValid: true, wantStr: "network"},
+		{name: "disk", id: model.WidgetDisk, wantValid: true, wantStr: "disk"},
+		{name: "uppercase rejected", id: "CPU", wantValid: false, wantStr: "CPU"},
+		{name: "unknown rejected", id: "gpu", wantValid: false, wantStr: "gpu"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.id.Valid(); got != tc.wantValid {
+				t.Fatalf("WidgetID(%q).Valid() = %v, want %v", tc.id, got, tc.wantValid)
+			}
+			if got := tc.id.String(); got != tc.wantStr {
+				t.Fatalf("WidgetID(%q).String() = %q, want %q", tc.id, got, tc.wantStr)
+			}
+		})
+	}
+
+	all := model.AllWidgetIDs()
+	want := []model.WidgetID{
+		model.WidgetCPU,
+		model.WidgetMemory,
+		model.WidgetNetwork,
+		model.WidgetDisk,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllWidgetIDs() = %v, want %v", all, want)
+	}
+
+	all[0] = "tampered"
+	if got := model.AllWidgetIDs(); got[0] != model.WidgetCPU {
+		t.Fatalf("AllWidgetIDs() aliased internal backing slice: got %v", got)
+	}
+}
