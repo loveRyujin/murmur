@@ -138,33 +138,28 @@ func (c *MemoryCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 // View declares the Memory widget card layout for the current Viva paint frame.
 func (c *MemoryCard) View(ctx ui.C) {
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
-		// Header row: label + RAM utilization percentage.
+		// Header row: sentence-case label + crisp white hero percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "MEM").
-				FontSize(theme.CaptionFontSize).
+			ui.Text(ctx, "Memory").
+				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextSecondary)
+				Color(theme.TextPrimary)
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(c.usedLevel.Color())
+				Color(heroColorForLevel(c.usedLevel))
 		})
 
-		// Middle section: Used/Total byte ratio + compact usage bar.
+		// Middle section: Used/Total byte ratio + Apple System Green usage bar.
 		ui.Column(ctx).FillWidth().Gap(theme.ItemGap).Children(func() {
-			ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-				ui.Text(ctx, "Used").
-					FontSize(theme.CaptionFontSize).
-					Color(theme.TextMuted)
-				ui.Text(ctx, c.ratioText).
-					FontSize(theme.BodyFontSize).
-					Mono().
-					Color(theme.TextPrimary).
-					Ellipsis()
-			})
+			ui.Text(ctx, c.ratioText).
+				FontSize(theme.BodyFontSize).
+				Mono().
+				Color(theme.TextSecondary).
+				Ellipsis()
 
-			progressBar(ctx, "Memory usage", c.usedFraction, c.usedLevel)
+			memoryProgressBar(ctx, "Memory usage", c.usedFraction, c.usedLevel)
 		})
 
 		// Footer row: Swap utilization percentage.
@@ -184,7 +179,18 @@ func (c *MemoryCard) View(ctx ui.C) {
 	})
 }
 
-func progressBar(ctx ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {
+func heroColorForLevel(level theme.LoadLevel) ui.Color {
+	switch level {
+	case theme.LoadWarning:
+		return theme.LoadWarningColor
+	case theme.LoadCritical:
+		return theme.LoadCriticalColor
+	default:
+		return theme.TextPrimary
+	}
+}
+
+func memoryProgressBar(ctx ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {
 	bar := ui.Progress(ctx, fraction).
 		Label(label).
 		FillWidth().
@@ -195,6 +201,6 @@ func progressBar(ctx ui.C, label string, fraction float32, level theme.LoadLevel
 	case theme.LoadCritical:
 		return bar.Status(ui.StatusDanger)
 	default:
-		return bar.Status(ui.StatusDefault)
+		return bar.Status(ui.StatusSuccess)
 	}
 }

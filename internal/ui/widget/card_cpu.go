@@ -35,13 +35,14 @@ const (
 )
 
 const (
-	widgetPadX      float32 = 12
-	widgetPadY      float32 = 10
+	widgetPadX      float32 = 14
+	widgetPadY      float32 = 12
+	widgetTitleSize float32 = 13
 	maxCoreBars             = 8
-	coreBarHeight   float32 = 12
-	coreBarGap      float32 = 2
-	coreBarRadius   float32 = 1
-	chartStrokeThin float32 = 1.5
+	coreBarHeight   float32 = 11
+	coreBarGap      float32 = 3
+	coreBarRadius   float32 = 3
+	chartStrokeThin float32 = 1.6
 )
 
 // WindowTitle returns the canonical Viva/Win32 window title for id, or ("", false)
@@ -161,7 +162,7 @@ func (b *cardBase) borderColor() gfx.Color {
 	if b.locked {
 		return theme.BorderSubtle
 	}
-	return theme.BorderStrong
+	return theme.WidgetUnlockedBorder
 }
 
 func (b *cardBase) rootContainer(c ui.C) ui.Box {
@@ -169,7 +170,7 @@ func (b *cardBase) rootContainer(c ui.C) ui.Box {
 		Fill().
 		PadX(widgetPadX).
 		PadY(widgetPadY).
-		Radius(theme.CardRadius).
+		Radius(theme.WidgetRadius).
 		Border(theme.BorderWidth, b.borderColor()).
 		Background(b.surfaceColor()).
 		Clip()
@@ -491,17 +492,17 @@ func (c *CPUCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 // View declares the CPU widget card layout for the current Viva paint frame.
 func (c *CPUCard) View(ctx ui.C) {
 	c.rootContainer(ctx).Gap(4).Children(func() {
-		// Header row: label + aggregate CPU percentage.
+		// Header row: sentence-case label + crisp white hero percentage (Orange/Red on high load).
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
 			ui.Text(ctx, "CPU").
-				FontSize(theme.CaptionFontSize).
+				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextSecondary)
+				Color(theme.TextPrimary)
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(c.loadLevel.Color())
+				Color(heroColorForLevel(c.loadLevel))
 		})
 
 		// Compact 60-second CPU utilization area sparkline.

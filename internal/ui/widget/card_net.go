@@ -203,12 +203,13 @@ func (c *NetworkCard) WindowConfig(placement config.WidgetPlacement) app.Config 
 // View declares the Network widget card layout for the current Viva paint frame.
 func (c *NetworkCard) View(ctx ui.C) {
 	c.rootContainer(ctx).Gap(6).Children(func() {
-		// Header row: label + active LAN IP or Offline badge.
+		// Header row: sentence-case label + active LAN IP or Offline badge.
 		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-			ui.Text(ctx, "NET").
-				FontSize(theme.CaptionFontSize).
+			ui.Text(ctx, "Network").
+				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextSecondary)
+				Color(theme.TextPrimary).
+				Shrink(0)
 			ipColor := theme.TextMuted
 			if c.online {
 				ipColor = theme.TextSecondary
@@ -217,22 +218,22 @@ func (c *NetworkCard) View(ctx ui.C) {
 				FontSize(theme.CaptionFontSize).
 				Mono().
 				Color(ipColor).
+				Shrink(1).
 				Ellipsis()
 		})
 
-		// Live upload / download rate row.
+		// Live download / upload rate row in Apple System Green & System Cyan.
 		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-			ui.Text(ctx, c.uploadText).
-				FontSize(theme.CaptionFontSize).
-				Bold().
-				Mono().
-				Color(theme.AccentUpload).
-				Ellipsis()
 			ui.Text(ctx, c.downloadText).
 				FontSize(theme.CaptionFontSize).
 				Bold().
 				Mono().
 				Color(theme.AccentDownload).
+				Ellipsis()
+			ui.Text(ctx, c.uploadText).
+				FontSize(theme.CaptionFontSize).
+				Mono().
+				Color(theme.AccentUpload).
 				Ellipsis()
 		})
 
