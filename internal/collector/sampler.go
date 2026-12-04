@@ -9,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	gopsutilhost "github.com/shirou/gopsutil/v4/host"
 )
 
 const (
@@ -37,14 +35,18 @@ type HostProvider interface {
 type defaultHostProvider struct{}
 
 func (defaultHostProvider) Uptime(ctx context.Context) (time.Duration, error) {
-	secs, err := gopsutilhost.UptimeWithContext(ctx)
-	if err != nil {
-		return 0, err
-	}
+	return hostUptime(ctx)
+}
+
+func uptimeFromSeconds(secs uint64) time.Duration {
 	if secs > maxUptimeSeconds {
 		secs = maxUptimeSeconds
 	}
-	return time.Duration(secs) * time.Second, nil
+	return time.Duration(secs) * time.Second
+}
+
+func uptimeFromMillis(ms uint64) time.Duration {
+	return uptimeFromSeconds(ms / 1000)
 }
 
 // SamplerConfig configures a [Sampler] instance.
