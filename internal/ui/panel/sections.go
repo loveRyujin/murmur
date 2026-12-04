@@ -80,14 +80,14 @@ func (p *Panel) renderCPUCard(c ui.C) {
 			FillWidth().
 			Height(theme.PanelChartHeight)
 
-		if p.coreCount > 0 {
+		if p.coreBarCount > 0 {
 			p.renderCoreBars(c)
 		}
 	})
 }
 
 func (p *Panel) renderCoreBars(c ui.C) {
-	n := min(p.coreCount, maxDisplayedCores)
+	n := p.coreBarCount
 	gap := coreBarGapNormal
 	if n >= coreBarDenseFrom {
 		gap = coreBarGapDense
@@ -95,7 +95,7 @@ func (p *Panel) renderCoreBars(c ui.C) {
 
 	ui.Row(c).FillWidth().Height(coreBarHeight).Gap(gap).Items(ui.End).Children(func() {
 		for i := range n {
-			pct := p.corePercents[i]
+			pct := p.coreBars[i]
 			fillH := coreBarFillHeight(pct, coreBarHeight)
 			ui.Column(c.KeyInt(i)).
 				Basis(0).
@@ -300,6 +300,34 @@ func statusForLoadLevel(level theme.LoadLevel) ui.Status {
 	default:
 		return ui.StatusDefault
 	}
+}
+
+// aggregateCoreBars populates dst with up to maxDisplayedCores bar percentages
+// and returns the active bar count. When len(cores) <= maxDisplayedCores, each
+// logical core maps 1:1. When len(cores) > maxDisplayedCores, all cores are
+// partitioned evenly across maxDisplayedCores buckets taking the maximum
+// utilization in each bucket so spikes on higher-numbered cores remain visible.
+func aggregateCoreBars(dst *[maxDisplayedCores]float32, cores []float32) int {
+	n := len(cores)
+	if n == 0 {
+		return 0
+	}
+	if n <= maxDisplayedCores {
+		for i, pct := range cores {
+			dst[i] = collector.ClampPercent(pct)
+		}
+		return n
+	}
+	for b := range maxDisplayedCores {
+		start := (b * n) / maxDisplayedCores
+		end := ((b + 1) * n) / maxDisplayedCores
+		peak := collector.ClampPercent(cores[start])
+		for i := start + 1; i < end; i++ {
+			peak = max(peak, collector.ClampPercent(cores[i]))
+		}
+		dst[b] = peak
+	}
+	return maxDisplayedCores
 }
 
 func coreBarFillHeight(pct, maxHeight float32) float32 {

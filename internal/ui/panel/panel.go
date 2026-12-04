@@ -72,8 +72,8 @@ type Panel struct {
 	cpuPercentText string
 	cpuCoresText   string
 	cpuColor       ui.Color
-	corePercents   [collector.MaxLogicalCores]float32
-	coreCount      int
+	coreBars       [maxDisplayedCores]float32
+	coreBarCount   int
 
 	// Cached Memory display state.
 	memPercent      float32
@@ -218,11 +218,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, cpuHistory *collector.Ri
 		p.cpuCoresText = ""
 	}
 
-	cores := snap.CPU.Cores()
-	p.coreCount = len(cores)
-	for i, pct := range cores {
-		p.corePercents[i] = collector.ClampPercent(pct)
-	}
+	p.coreBarCount = aggregateCoreBars(&p.coreBars, snap.CPU.Cores())
 
 	targetHistory := cpuHistory
 	if targetHistory == nil {

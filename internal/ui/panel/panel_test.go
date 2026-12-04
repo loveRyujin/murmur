@@ -127,8 +127,8 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	if p.cpuCoresText != "8C" {
 		t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "8C")
 	}
-	if p.coreCount != 8 {
-		t.Errorf("coreCount = %d, want 8", p.coreCount)
+	if p.coreBarCount != 8 {
+		t.Errorf("coreBarCount = %d, want 8", p.coreBarCount)
 	}
 	if p.cpuChart.Chart.Version <= initVer {
 		t.Errorf("chart Version = %d, want > %d after binding new RingBuffer", p.cpuChart.Chart.Version, initVer)
@@ -611,6 +611,85 @@ func TestPanelHeadlessLiveWakeAndCloseLifecycle(t *testing.T) {
 	if closedCount != 1 {
 		t.Fatalf("closedCount = %d, want 1", closedCount)
 	}
+}
+
+func TestPanelAggregateCoreBars(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty", func(t *testing.T) {
+		t.Parallel()
+		var dst [maxDisplayedCores]float32
+		if got := aggregateCoreBars(&dst, nil); got != 0 {
+			t.Fatalf("aggregateCoreBars(nil) = %d, want 0", got)
+		}
+	})
+
+	t.Run("under_limit_maps_1_to_1_with_clamping", func(t *testing.T) {
+		t.Parallel()
+		var dst [maxDisplayedCores]float32
+		cores := []float32{-5, 25, 110, float32(math.NaN())}
+		got := aggregateCoreBars(&dst, cores)
+		if got != len(cores) {
+			t.Fatalf("count = %d, want %d", got, len(cores))
+		}
+		want := []float32{0, 25, 100, 0}
+		for i, w := range want {
+			if dst[i] != w {
+				t.Errorf("bar[%d] = %v, want %v", i, dst[i], w)
+			}
+		}
+	})
+
+	t.Run("64_cores_busy_core_63_shows_in_final_bucket", func(t *testing.T) {
+		t.Parallel()
+		p := New(Actions{})
+		p.SetOpen(true)
+
+		cores := make([]float32, 64)
+		for i := range cores {
+			cores[i] = 5
+		}
+		cores[63] = 96.5
+
+		snap := sampleSnapshot()
+		snap.CPU.SetCores(cores)
+		p.Apply(&snap, nil)
+
+		if p.cpuCoresText != "64C" {
+			t.Errorf("cpuCoresText = %q, want %q", p.cpuCoresText, "64C")
+		}
+		if p.coreBarCount != maxDisplayedCores {
+			t.Fatalf("coreBarCount = %d, want %d", p.coreBarCount, maxDisplayedCores)
+		}
+		for i := range maxDisplayedCores - 1 {
+			if p.coreBars[i] != 5 {
+				t.Errorf("bar[%d] = %v, want 5", i, p.coreBars[i])
+			}
+		}
+		if p.coreBars[maxDisplayedCores-1] != 96.5 {
+			t.Errorf("final bar[%d] = %v, want 96.5 (from busy core 63)", maxDisplayedCores-1, p.coreBars[maxDisplayedCores-1])
+		}
+	})
+
+	t.Run("128_cores_busy_cores_33_and_127_preserved", func(t *testing.T) {
+		t.Parallel()
+		var dst [maxDisplayedCores]float32
+		cores := make([]float32, collector.MaxLogicalCores)
+		cores[33] = 77
+		cores[127] = 99
+		got := aggregateCoreBars(&dst, cores)
+		if got != maxDisplayedCores {
+			t.Fatalf("count = %d, want %d", got, maxDisplayedCores)
+		}
+		// 128 cores / 32 buckets = 4 cores per bucket:
+		// core 33 -> bucket 8 ([32..35]); core 127 -> bucket 31 ([124..127]).
+		if dst[8] != 77 {
+			t.Errorf("bucket[8] = %v, want 77", dst[8])
+		}
+		if dst[31] != 99 {
+			t.Errorf("bucket[31] = %v, want 99", dst[31])
+		}
+	})
 }
 
 func TestPanelCoreBarFillHeight(t *testing.T) {
