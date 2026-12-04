@@ -1146,6 +1146,7 @@ func (f *fakeProcessProvider) SampleTopProcesses(ctx context.Context) (platform.
 	}
 	return platform.TopProcessesSnapshot{
 		Timestamp:   time.Now(),
+		CPUReady:    true,
 		TopCPUCount: 1,
 		TopCPU: [platform.MaxTopProcesses]platform.ProcessInfo{
 			{PID: n, Name: "chrome", CPUPercent: 18.4, MemBytes: 2 << 30},
@@ -1209,8 +1210,11 @@ func TestCoordinatorDemandGatedProcessSampling(t *testing.T) {
 		t.Fatalf("drained procScratch = %+v, want chrome entry", coord.procScratch)
 	}
 
-	// 4. Switch to TabNet -> disables process sampling.
+	// 4. Switch to TabNet -> disables process sampling and clears stale cached rows.
 	coord.Panel().SetTab(panel.TabNet)
+	if !coord.procScratch.Timestamp.IsZero() || coord.procScratch.TopCPUCount != 0 {
+		t.Fatalf("leaving process tab did not clear stale procScratch: %+v", coord.procScratch)
+	}
 	afterNetCalls := proc.calls.Load()
 	time.Sleep(50 * time.Millisecond)
 	if got := proc.calls.Load(); got != afterNetCalls {
@@ -1224,11 +1228,19 @@ func TestCoordinatorDemandGatedProcessSampling(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for immediate process sample on TabMem")
 	}
+	deadline = time.Now().Add(time.Second)
+	for coord.procScratch.Timestamp.IsZero() && time.Now().Before(deadline) {
+		rt.drainWakes()
+		time.Sleep(5 * time.Millisecond)
+	}
 
-	// 6. Close panel -> disables process sampling even though panel stays on TabMem.
+	// 6. Close panel -> disables process sampling and clears stale rows so reopen never flashes them.
 	coord.TogglePanel(vivaapp.StatusAnchor{})
 	if coord.Panel().Open() {
 		t.Fatal("panel still open after TogglePanel close")
+	}
+	if !coord.procScratch.Timestamp.IsZero() || coord.procScratch.TopMemCount != 0 {
+		t.Fatalf("closing panel did not clear stale procScratch: %+v", coord.procScratch)
 	}
 	afterCloseCalls := proc.calls.Load()
 	time.Sleep(50 * time.Millisecond)

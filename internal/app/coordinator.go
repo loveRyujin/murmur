@@ -762,9 +762,21 @@ func (c *Coordinator) syncProcessSampling(triggerImmediate bool) {
 	}
 }
 
+func (c *Coordinator) clearCachedProcesses() {
+	// Discard any unread snapshot published before panel close or tab leave.
+	_, _ = c.procMailbox.Consume(&c.procScratch)
+	c.procScratch = collector.ProcessSnapshot{}
+	if c.panelView != nil {
+		c.panelView.ClearProcesses()
+	}
+}
+
 func (c *Coordinator) onPanelTabChange(tab panel.Tab) {
 	if c.quitting.Load() {
 		return
+	}
+	if !tab.NeedsProcesses() {
+		c.clearCachedProcesses()
 	}
 	c.syncProcessSampling(tab.NeedsProcesses())
 	if c.panelView != nil && c.panelView.Open() && c.panelInv != nil {
@@ -798,11 +810,9 @@ func (c *Coordinator) quitIfNoVisibleSurfaceWithoutTray() {
 func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 	c.panelView.SetOpen(true)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
+	c.clearCachedProcesses()
 	if snap, ok := c.store.Latest(); ok {
 		c.panelView.ApplyHistories(snap, c.store.PanelHistoryViews())
-	}
-	if !c.procScratch.Timestamp.IsZero() {
-		c.panelView.ApplyProcesses(&c.procScratch)
 	}
 
 	inv := new(vivaapp.Invalidator)
@@ -851,6 +861,7 @@ func (c *Coordinator) closePanel() {
 		c.panelView.SetOpen(false)
 	}
 	c.syncProcessSampling(false)
+	c.clearCachedProcesses()
 	if win != nil && !win.Closed() {
 		win.Close()
 	}
@@ -867,6 +878,7 @@ func (c *Coordinator) handlePanelClosed(seq uint64) {
 		c.panelView.SetOpen(false)
 	}
 	c.syncProcessSampling(false)
+	c.clearCachedProcesses()
 	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
