@@ -134,7 +134,7 @@ func TestPainter_AllStylesValidPNGAndRegions(t *testing.T) {
 			// neutral charcoal backdrop (non-zero, < 255) for legibility on both
 			// light and dark menu bars/taskbars.
 			bgPix := img.RGBAAt(16, 3)
-			if bgPix.A < 220 || bgPix.A >= 255 {
+			if bgPix.A < 220 || bgPix.A == 255 {
 				t.Fatalf("%v charcoal pill backdrop at (16,3) = %+v, want ~94%% alpha", style, bgPix)
 			}
 			if lit := countOpaqueOrTranslucentInRect(img, 0, 0, 31, 31, 1); lit == 0 {
@@ -198,7 +198,7 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 		bgOnly := critImg.RGBAAt(15, 22)
 		zeroTrack := critImg.RGBAAt(22, 22)
-		if zeroTrack.A >= 255 || zeroTrack.R <= bgOnly.R {
+		if zeroTrack.A == 255 || zeroTrack.R <= bgOnly.R {
 			t.Fatalf("0%% MEM bar track pixel (22,22) = %+v vs backdrop %+v, want lighter translucent track", zeroTrack, bgOnly)
 		}
 	})
