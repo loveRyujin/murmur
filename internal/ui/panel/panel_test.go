@@ -10,7 +10,6 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"github.com/vivaui/viva/ui"
 
 	"murmur/internal/collector"
 	"murmur/internal/ui/theme"
@@ -81,6 +80,7 @@ func sampleProcesses() collector.ProcessSnapshot {
 	const mib = uint64(1) << 20
 	return collector.ProcessSnapshot{
 		Timestamp:   time.Now(),
+		CPUReady:    true,
 		TopCPUCount: 5,
 		TopCPU: [collector.MaxTopProcesses]collector.ProcessEntry{
 			{PID: 101, Name: "Google Chrome Helper", CPUPercent: 18.4, MemBytes: 2 * gib},
@@ -348,18 +348,75 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 func TestPanelApplySteadyStateZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
+	p.SetTab(TabCPU)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	// Include a >64-byte adapter name to verify cached netStatusText stays 0 allocs/op.
+	snap.Network.InterfaceName = "Intel(R) Wi-Fi 6E AX211 160MHz Ultra-Long Wireless Network Adapter Name"
 	ps := sampleProcesses()
 	p.ApplyHistories(&snap, hist)
 	p.ApplyProcesses(&ps)
 
 	allocs := testing.AllocsPerRun(1000, func() {
 		p.ApplyHistories(&snap, hist)
-		p.ApplyProcesses(&ps)
+		if p.ApplyProcesses(&ps) {
+			t.Fatal("unchanged ApplyProcesses reported changed=true")
+		}
 	})
 	if allocs != 0 {
 		t.Fatalf("steady-state Panel.ApplyHistories + ApplyProcesses allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestPanelApplyProcessesDirtyGatingAndStates(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	p.SetOpen(true)
+	ps := sampleProcesses()
+
+	// On TabAll (non-process tab), ApplyProcesses updates cache but returns false (skip GPU repaint).
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("ApplyProcesses on TabAll returned true, want false")
+	}
+
+	// Switch to TabCPU with identical snapshot -> already cached, returns false.
+	p.SetTab(TabCPU)
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("unchanged ApplyProcesses on TabCPU returned true, want false")
+	}
+
+	// Mutating only TopMem while on TabCPU must NOT trigger TabCPU repaint.
+	memOnly := ps
+	memOnly.TopMem[0].MemBytes += 512 << 20
+	if p.ApplyProcesses(&memOnly) {
+		t.Fatal("TopMem-only update on TabCPU returned true, want false")
+	}
+
+	// Mutating TopCPU while on TabCPU triggers repaint once, then deduplicates.
+	cpuUpdated := memOnly
+	cpuUpdated.TopCPU[0].CPUPercent = 44.5
+	if !p.ApplyProcesses(&cpuUpdated) {
+		t.Fatal("TopCPU update on TabCPU returned false, want true")
+	}
+	if p.ApplyProcesses(&cpuUpdated) {
+		t.Fatal("repeated TopCPU update on TabCPU returned true, want false")
+	}
+
+	// Unavailable transition reports changed=true once, then deduplicates.
+	unavail := collector.ProcessSnapshot{Timestamp: time.Now(), Unavailable: true}
+	if !p.ApplyProcesses(&unavail) {
+		t.Fatal("Unavailable transition returned false, want true")
+	}
+	if p.ApplyProcesses(&unavail) {
+		t.Fatal("repeated Unavailable returned true, want false")
+	}
+
+	// ClearProcesses resets state back to initial loading cleanly.
+	p.ClearProcesses()
+	if p.hasProcesses || p.procUnavailable || p.procCPUReady || p.cpuProcCount != 0 || p.memProcCount != 0 {
+		t.Fatalf("ClearProcesses left stale fields: has=%v unavail=%v ready=%v counts=(%d,%d)",
+			p.hasProcesses, p.procUnavailable, p.procCPUReady, p.cpuProcCount, p.memProcCount)
 	}
 }
 
@@ -437,6 +494,10 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	if !ok || !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
 		t.Fatalf("Memory Usage progress bar = (%+v, ok=%v), want ~44.4", memBar, ok)
 	}
+	diskBarAll, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
+	if !ok || !diskBarAll.Range.Set || math.Abs(diskBarAll.Range.Now-75.0) > 0.5 {
+		t.Fatalf("TabAll Disk Usage progress bar = (%+v, ok=%v), want ~75.0", diskBarAll, ok)
+	}
 
 	// 2. Click "CPU" segmented tab — initially shows graceful loading state before ApplyProcesses.
 	if err := session.ClickLabel("CPU"); err != nil {
@@ -452,6 +513,24 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 		t.Fatalf("TabCPU loading state controls not named: %v", err)
 	}
 	assertTextsPresent(t, session, "42.3%", "Top Processes", "CPU %", procLoadingMessage)
+
+	// Cold Windows baseline (CPUReady=false, TopMem populated): TabCPU shows measuring message.
+	coldWin := ps
+	coldWin.CPUReady = false
+	coldWin.TopCPUCount = 0
+	p.ApplyProcesses(&coldWin)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabCPU measuring state: %v", err)
+	}
+	assertTextsPresent(t, session, procMeasuringMessage)
+
+	// Unavailable error state renders clear notice instead of hanging on loading forever.
+	unavail := collector.ProcessSnapshot{Timestamp: time.Now(), Unavailable: true}
+	p.ApplyProcesses(&unavail)
+	if err := session.Driver().Paint(); err != nil {
+		t.Fatalf("Paint TabCPU unavailable state: %v", err)
+	}
+	assertTextsPresent(t, session, procUnavailableMessage)
 
 	// Populate Top 5 processes and repaint TabCPU.
 	p.ApplyProcesses(&ps)
@@ -521,6 +600,10 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	assertTextsPresent(t, session,
 		"75%", "Storage", "Used", "384.0 GB", "Free", "128.0 GB", "Read", "45.2 MB/s", "Write", "840 KB/s",
 	)
+	diskBarDetail, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
+	if !ok || !diskBarDetail.Range.Set || math.Abs(diskBarDetail.Range.Now-75.0) > 0.5 {
+		t.Fatalf("TabDisk Disk Usage progress bar = (%+v, ok=%v), want ~75.0", diskBarDetail, ok)
+	}
 
 	if len(tabEvents) != 4 || tabEvents[0] != TabCPU || tabEvents[1] != TabMem || tabEvents[2] != TabNet || tabEvents[3] != TabDisk {
 		t.Errorf("OnTabChange events = %v, want [CPU Mem Net Disk]", tabEvents)
@@ -580,6 +663,46 @@ func TestPanelHeadlessOverviewCardClickAndArrowKeySwitch(t *testing.T) {
 	}
 	if p.Tab() != TabDisk {
 		t.Fatalf("after Left wrap from All, Tab() = %v, want TabDisk", p.Tab())
+	}
+
+	// Focused tab keyboard navigation: clicking "All" focuses the tab strip;
+	// pressing Right moves focus AND selection together to "CPU", so pressing
+	// Space or Enter does NOT revert to "All".
+	if err := session.ClickLabel("All"); err != nil {
+		t.Fatalf("ClickLabel(All): %v", err)
+	}
+	if p.Tab() != TabAll {
+		t.Fatalf("after clicking All, Tab() = %v, want TabAll", p.Tab())
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("focused Keys(right): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("focused Right from All: Tab() = %v, want TabCPU", p.Tab())
+	}
+	if err := session.Keys("space"); err != nil {
+		t.Fatalf("focused Keys(space): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after Space on focused CPU tab, Tab() = %v, want TabCPU (must not revert)", p.Tab())
+	}
+	if err := session.Keys("enter"); err != nil {
+		t.Fatalf("focused Keys(enter): %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("after Enter on focused CPU tab, Tab() = %v, want TabCPU (must not revert)", p.Tab())
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("focused Keys(right) -> Mem: %v", err)
+	}
+	if p.Tab() != TabMem {
+		t.Fatalf("focused Right from CPU: Tab() = %v, want TabMem", p.Tab())
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("focused Keys(left) -> CPU: %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("focused Left from Mem: Tab() = %v, want TabCPU", p.Tab())
 	}
 }
 
@@ -839,30 +962,6 @@ func TestPanelCoreBarFillHeight(t *testing.T) {
 	}
 }
 
-func TestPanelStatusForLoadLevel(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		level theme.LoadLevel
-		want  ui.Status
-	}{
-		{name: "normal", level: theme.LoadNormal, want: ui.StatusDefault},
-		{name: "warning", level: theme.LoadWarning, want: ui.StatusWarning},
-		{name: "critical", level: theme.LoadCritical, want: ui.StatusDanger},
-		{name: "unknown falls back to default", level: theme.LoadLevel(99), want: ui.StatusDefault},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := statusForLoadLevel(tt.level); got != tt.want {
-				t.Errorf("statusForLoadLevel(%v) = %v, want %v", tt.level, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
@@ -917,7 +1016,7 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 
 	tree := session.Tree("")
 	joined := strings.Join(tree, "\n")
-	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", cpuChartLabel, "Memory Usage"} {
+	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", cpuChartLabel, "Memory Usage", "Disk Usage"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("accessibility tree missing %q:\n%s", want, joined)
 		}

@@ -20,23 +20,25 @@ import (
 )
 
 const (
-	offlineLabel        = "Offline"
-	onlineLabel         = "Online"
-	uptimePrefix        = "Up "
-	swapPrefix          = "Swap "
-	uploadPrefix        = "↑ "
-	downloadPrefix      = "↓ "
-	diskReadPrefix      = "R "
-	diskWritePrefix     = "W "
-	cpuChartLabel       = "CPU History"
-	memChartLabel       = "Memory History"
-	netChartLabel       = "Network History"
-	diskChartLabel      = "Disk History"
-	maxDisplayedCores   = 32
-	procLoadingMessage  = "Sampling top processes…"
-	procEmptyMessage    = "No active processes"
-	dashPlaceholder     = "—"
-	detailScratchBuffer = 64
+	offlineLabel           = "Offline"
+	onlineLabel            = "Online"
+	uptimePrefix           = "Up "
+	swapPrefix             = "Swap "
+	uploadPrefix           = "↑ "
+	downloadPrefix         = "↓ "
+	diskReadPrefix         = "R "
+	diskWritePrefix        = "W "
+	cpuChartLabel          = "CPU History"
+	memChartLabel          = "Memory History"
+	netChartLabel          = "Network History"
+	diskChartLabel         = "Disk History"
+	maxDisplayedCores      = 32
+	procLoadingMessage     = "Sampling top processes…"
+	procMeasuringMessage   = "Measuring CPU activity…"
+	procUnavailableMessage = "Process telemetry unavailable"
+	procEmptyMessage       = "No active processes"
+	dashPlaceholder        = "—"
+	detailScratchBuffer    = 64
 )
 
 var (
@@ -144,9 +146,9 @@ func (s *chartRingSync) sync(primary, secondary *collector.RingBuffer, chartVer 
 }
 
 type processRowCache struct {
-	name     string
-	valText  string
-	barRatio float32
+	name       string
+	valText    string
+	barPercent float32
 }
 
 // Panel holds the UI-thread-owned presentation state, cached theme, pre-bound
@@ -160,9 +162,12 @@ type Panel struct {
 	theme   ui.Theme
 	actions Actions
 
-	open          bool
-	widgetsLocked bool
-	activeTab     Tab
+	open            bool
+	widgetsLocked   bool
+	activeTab       Tab
+	tabStripFocused bool
+	hasFocusedTab   bool
+	lastFocusedTab  Tab
 
 	zeroValues [collector.HistoryPoints]float32
 	zeroSingle [1][]float32
@@ -217,6 +222,9 @@ type Panel struct {
 
 	// Cached Network display state.
 	netOnline        bool
+	hasNetStatus     bool
+	lastNetOnline    bool
+	lastNetIface     string
 	netStatusText    string
 	netUpText        string
 	netDownText      string
@@ -230,7 +238,6 @@ type Panel struct {
 	diskPercent       float32
 	diskLevel         theme.LoadLevel
 	diskHeroColor     ui.Color
-	diskAccentColor   ui.Color
 	diskPercentText   string
 	diskFreeShortText string
 	diskUsedText      string
@@ -241,11 +248,13 @@ type Panel struct {
 	diskWriteRateText string
 
 	// Demand-gated Top 5 process caches.
-	hasProcesses bool
-	cpuProcs     [collector.MaxTopProcesses]processRowCache
-	cpuProcCount int
-	memProcs     [collector.MaxTopProcesses]processRowCache
-	memProcCount int
+	hasProcesses    bool
+	procUnavailable bool
+	procCPUReady    bool
+	cpuProcs        [collector.MaxTopProcesses]processRowCache
+	cpuProcCount    int
+	memProcs        [collector.MaxTopProcesses]processRowCache
+	memProcCount    int
 }
 
 // New constructs a [Panel] initialized with Murmur's Apple Graphite Vibrancy
@@ -463,34 +472,90 @@ func (p *Panel) ApplyHistories(snap *collector.Snapshot, history HistoryViews) b
 	return true
 }
 
+// ClearProcesses resets cached Top 5 process rows and status flags so closing
+// the panel or leaving process tabs never flashes stale rows upon reopening.
+func (p *Panel) ClearProcesses() {
+	p.hasProcesses = false
+	p.procUnavailable = false
+	p.procCPUReady = false
+	p.cpuProcCount = 0
+	p.memProcCount = 0
+	clear(p.cpuProcs[:])
+	clear(p.memProcs[:])
+}
+
 // ApplyProcesses updates the cached Top 5 CPU and Memory process rows from ps
-// without allocating on unchanged ticks. When the panel is closed or ps is nil,
-// it returns false immediately with zero work.
+// without allocating on unchanged ticks. It returns true ONLY when the visible
+// state for the currently active tab changed (skipping redundant GPU repaints
+// when closed, on non-process tabs, or when rows are unchanged).
 func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 	if !p.open || ps == nil {
 		return false
 	}
-	var scratch theme.Scratch
+
+	cpuChanged := !p.hasProcesses || p.procUnavailable != ps.Unavailable || p.procCPUReady != ps.CPUReady
+	memChanged := !p.hasProcesses || p.procUnavailable != ps.Unavailable
 
 	p.hasProcesses = true
+	p.procUnavailable = ps.Unavailable
+	p.procCPUReady = ps.CPUReady
 
-	cpuSlice := ps.TopCPUSlice()
-	p.cpuProcCount = len(cpuSlice)
-	var maxCPU float32
-	for _, e := range cpuSlice {
-		if e.CPUPercent > maxCPU {
-			maxCPU = e.CPUPercent
+	if ps.Unavailable {
+		if p.cpuProcCount != 0 {
+			p.cpuProcCount = 0
+			clear(p.cpuProcs[:])
+			cpuChanged = true
 		}
+		if p.memProcCount != 0 {
+			p.memProcCount = 0
+			clear(p.memProcs[:])
+			memChanged = true
+		}
+		return p.activeTabChanged(cpuChanged, memChanged)
 	}
-	cpuScale := max(maxCPU, 25)
-	for i, e := range cpuSlice {
-		p.cpuProcs[i].name = e.Name
-		p.cpuProcs[i].valText = theme.StringIfChanged(p.cpuProcs[i].valText, scratch.Percent(e.CPUPercent, 1))
-		p.cpuProcs[i].barRatio = computeBarRatio(e.CPUPercent, cpuScale)
+
+	var scratch theme.Scratch
+
+	if ps.CPUReady {
+		cpuSlice := ps.TopCPUSlice()
+		if p.cpuProcCount != len(cpuSlice) {
+			if len(cpuSlice) < p.cpuProcCount {
+				clear(p.cpuProcs[len(cpuSlice):p.cpuProcCount])
+			}
+			p.cpuProcCount = len(cpuSlice)
+			cpuChanged = true
+		}
+		var maxCPU float32
+		for _, e := range cpuSlice {
+			if e.CPUPercent > maxCPU {
+				maxCPU = e.CPUPercent
+			}
+		}
+		cpuScale := max(maxCPU, 25)
+		for i, e := range cpuSlice {
+			nextVal := theme.StringIfChanged(p.cpuProcs[i].valText, scratch.Percent(e.CPUPercent, 1))
+			nextBar := computeBarPercent(e.CPUPercent, cpuScale)
+			if p.cpuProcs[i].name != e.Name || p.cpuProcs[i].valText != nextVal || p.cpuProcs[i].barPercent != nextBar {
+				p.cpuProcs[i].name = e.Name
+				p.cpuProcs[i].valText = nextVal
+				p.cpuProcs[i].barPercent = nextBar
+				cpuChanged = true
+			}
+		}
+	} else if p.cpuProcCount != 0 {
+		p.cpuProcCount = 0
+		clear(p.cpuProcs[:])
+		cpuChanged = true
 	}
 
 	memSlice := ps.TopMemSlice()
-	p.memProcCount = len(memSlice)
+	if p.memProcCount != len(memSlice) {
+		if len(memSlice) < p.memProcCount {
+			clear(p.memProcs[len(memSlice):p.memProcCount])
+		}
+		p.memProcCount = len(memSlice)
+		memChanged = true
+	}
 	var maxMem uint64
 	for _, e := range memSlice {
 		if e.MemBytes > maxMem {
@@ -498,19 +563,34 @@ func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 		}
 	}
 	for i, e := range memSlice {
-		p.memProcs[i].name = e.Name
-		p.memProcs[i].valText = theme.StringIfChanged(p.memProcs[i].valText, scratch.Bytes(e.MemBytes))
+		nextVal := theme.StringIfChanged(p.memProcs[i].valText, scratch.Bytes(e.MemBytes))
+		var nextBar float32
 		if maxMem > 0 {
-			p.memProcs[i].barRatio = computeBarRatio(float32(e.MemBytes), float32(maxMem))
-		} else {
-			p.memProcs[i].barRatio = 0
+			nextBar = computeBarPercent(float32(e.MemBytes), float32(maxMem))
+		}
+		if p.memProcs[i].name != e.Name || p.memProcs[i].valText != nextVal || p.memProcs[i].barPercent != nextBar {
+			p.memProcs[i].name = e.Name
+			p.memProcs[i].valText = nextVal
+			p.memProcs[i].barPercent = nextBar
+			memChanged = true
 		}
 	}
 
-	return true
+	return p.activeTabChanged(cpuChanged, memChanged)
 }
 
-func computeBarRatio(val, scale float32) float32 {
+func (p *Panel) activeTabChanged(cpuChanged, memChanged bool) bool {
+	switch p.activeTab {
+	case TabCPU:
+		return cpuChanged
+	case TabMem:
+		return memChanged
+	default:
+		return false
+	}
+}
+
+func computeBarPercent(val, scale float32) float32 {
 	if val <= 0 || scale <= 0 {
 		return 0
 	}
@@ -621,17 +701,19 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.netIfaceRowText = dashPlaceholder
 	}
 
-	if p.netOnline {
-		if p.netIfaceText != "" {
-			buf = append(detailBuf[:0], p.netIfaceText...)
-			buf = append(buf, " · "...)
-			buf = append(buf, onlineLabel...)
-			p.netStatusText = theme.StringIfChanged(p.netStatusText, buf)
+	if !p.hasNetStatus || p.lastNetOnline != p.netOnline || p.lastNetIface != p.netIfaceText {
+		p.hasNetStatus = true
+		p.lastNetOnline = p.netOnline
+		p.lastNetIface = p.netIfaceText
+		if p.netOnline {
+			if p.netIfaceText != "" {
+				p.netStatusText = p.netIfaceText + " · " + onlineLabel
+			} else {
+				p.netStatusText = onlineLabel
+			}
 		} else {
-			p.netStatusText = onlineLabel
+			p.netStatusText = offlineLabel
 		}
-	} else {
-		p.netStatusText = offlineLabel
 	}
 
 	p.netTotalRecvText = theme.StringIfChanged(p.netTotalRecvText, scratch.Bytes(snap.Network.TotalRecvBytes))
@@ -654,7 +736,6 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	p.diskPercent = collector.ClampPercent(snap.Disk.UsedPercent)
 	p.diskLevel = theme.LevelForDisplayed(p.diskPercent, 0)
 	p.diskHeroColor = theme.HeroColorForDisplayed(p.diskPercent, 0)
-	p.diskAccentColor = theme.AccentColorForPercent(p.diskPercent, theme.AccentDisk)
 	p.diskPercentText = theme.StringIfChanged(p.diskPercentText, scratch.Percent(p.diskPercent, 0))
 
 	p.diskUsedText = theme.StringIfChanged(p.diskUsedText, scratch.Bytes(snap.Disk.UsedBytes))
@@ -720,10 +801,15 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 
 // Page declares the Viva UI tree for the multi-tab detail popup panel.
 func (p *Panel) Page(c ui.C) {
-	if ui.Shortcut(c, 0, "left") {
-		p.stepTab(-1)
-	} else if ui.Shortcut(c, 0, "right") {
-		p.stepTab(1)
+	// Only bind page-wide Left/Right shortcuts while keyboard focus is outside
+	// the segmented tab strip. When a tab has focus, FocusGroup(FocusHorizontal)
+	// owns arrow navigation and renderSegmentedBar syncs activeTab to focus.
+	if !p.tabStripFocused {
+		if ui.Shortcut(c, 0, "left") {
+			p.stepTab(-1)
+		} else if ui.Shortcut(c, 0, "right") {
+			p.stepTab(1)
+		}
 	}
 
 	ui.Column(c).Fill().Pad(theme.PanelPadding).Gap(theme.SectionGap).Children(func() {

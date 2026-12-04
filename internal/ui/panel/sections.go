@@ -104,6 +104,7 @@ func pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 
 func (p *Panel) renderSegmentedBar(c ui.C) {
 	prevTab := p.activeTab
+	anyFocused := false
 	ui.Row(c).
 		FillWidth().
 		Pad(2.5).
@@ -114,7 +115,6 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
 			for _, tab := range allTabs {
-				active := p.activeTab == tab
 				btn := ui.TabBase(c.KeyInt(int(tab)), &p.activeTab, tab, tab.String()).
 					Basis(0).
 					Grow(1).
@@ -122,6 +122,15 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 					Radius(segItemRadius).
 					Justify(ui.Center).
 					Items(ui.Center)
+				if btn.State().Focused {
+					anyFocused = true
+					if !p.hasFocusedTab || p.lastFocusedTab != tab {
+						p.hasFocusedTab = true
+						p.lastFocusedTab = tab
+						p.activeTab = tab
+					}
+				}
+				active := p.activeTab == tab
 				if active {
 					btn = btn.Background(segActiveBg)
 				} else {
@@ -137,6 +146,10 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 				})
 			}
 		})
+	p.tabStripFocused = anyFocused
+	if !anyFocused {
+		p.hasFocusedTab = false
+	}
 	if p.activeTab != prevTab && p.actions.OnTabChange != nil {
 		p.actions.OnTabChange(p.activeTab)
 	}
@@ -299,7 +312,7 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 		})
 
 		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
-			renderDiskBar(c, p.diskPercent, p.diskAccentColor)
+			diskProgressBar(c, p.diskPercent/100, p.diskLevel)
 			ui.Text(c, p.diskFreeShortText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
@@ -361,7 +374,7 @@ func (p *Panel) renderCPUTab(c ui.C) {
 		}
 	})
 
-	p.renderProcessTile(c, "CPU %", p.cpuProcs[:p.cpuProcCount], theme.LoadNormalColor, theme.AccentUpload)
+	p.renderProcessTile(c, "CPU %", p.cpuProcs[:p.cpuProcCount], theme.LoadNormalColor, theme.AccentUpload, true)
 }
 
 func (p *Panel) renderMemTab(c ui.C) {
@@ -404,7 +417,7 @@ func (p *Panel) renderMemTab(c ui.C) {
 		})
 	})
 
-	p.renderProcessTile(c, "Memory", p.memProcs[:p.memProcCount], theme.AccentMemory, theme.AccentMemory)
+	p.renderProcessTile(c, "Memory", p.memProcs[:p.memProcCount], theme.AccentMemory, theme.AccentMemory, false)
 }
 
 func (p *Panel) renderNetTab(c ui.C) {
@@ -492,7 +505,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 				Color(p.diskHeroColor)
 		})
 
-		renderDiskBar(c, p.diskPercent, p.diskAccentColor)
+		diskProgressBar(c, p.diskPercent/100, p.diskLevel)
 
 		chart.View(c, diskChartLabel, p.diskChart).
 			FillWidth().
@@ -514,7 +527,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 	})
 }
 
-func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCache, barColor, topValColor ui.Color) {
+func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCache, barColor, topValColor ui.Color, forCPU bool) {
 	growingCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
 			ui.Text(c, "Top Processes").
@@ -529,9 +542,16 @@ func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCac
 				Color(theme.TextMuted)
 		})
 
-		if len(rows) == 0 {
-			msg := procLoadingMessage
-			if p.hasProcesses {
+		if p.procUnavailable || !p.hasProcesses || (forCPU && !p.procCPUReady) || len(rows) == 0 {
+			var msg string
+			switch {
+			case p.procUnavailable:
+				msg = procUnavailableMessage
+			case !p.hasProcesses:
+				msg = procLoadingMessage
+			case forCPU && !p.procCPUReady:
+				msg = procMeasuringMessage
+			default:
 				msg = procEmptyMessage
 			}
 			ui.Column(c).FillWidth().Grow(1).Justify(ui.Center).Items(ui.Center).Children(func() {
@@ -574,10 +594,10 @@ func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCac
 						Background(procBarTrackBg).
 						Clip().
 						Children(func() {
-							if row.barRatio > 0 {
+							if row.barPercent > 0 {
 								ui.Container(c).
 									FillHeight().
-									WidthPercent(row.barRatio).
+									WidthPercent(row.barPercent).
 									Radius(pillRadius).
 									Background(barColor)
 							}
@@ -613,22 +633,19 @@ func renderDetailRow(c ui.C, key, val string, withDivider bool) {
 	}
 }
 
-func renderDiskBar(c ui.C, pct float32, fillColor ui.Color) {
-	ui.Row(c).
+func diskProgressBar(c ui.C, fraction float32, level theme.LoadLevel) ui.Box {
+	bar := ui.Progress(c, fraction).
+		Label("Disk Usage").
 		FillWidth().
-		Height(theme.ProgressTrackHeight).
-		Radius(pillRadius).
-		Background(theme.TrackBackground).
-		Clip().
-		Children(func() {
-			if pct > 0 {
-				ui.Container(c).
-					FillHeight().
-					WidthPercent(pct).
-					Radius(pillRadius).
-					Background(fillColor)
-			}
-		})
+		Height(theme.ProgressTrackHeight)
+	switch level {
+	case theme.LoadWarning:
+		return bar.Status(ui.StatusWarning)
+	case theme.LoadCritical:
+		return bar.Status(ui.StatusDanger)
+	default:
+		return bar.Status(ui.StatusDefault)
+	}
 }
 
 func renderHairline(c ui.C) {
@@ -706,20 +723,24 @@ func clickableTile(c ui.C, label string, body func()) ui.Box {
 }
 
 func clickableDualTile(c ui.C, label string, body func()) ui.Box {
-	return ui.ButtonBase(c, label).
-		Basis(0).
-		Grow(1).
-		FillHeight().
-		PadX(tilePadX).
-		PadY(tilePadY).
-		Radius(theme.CardRadius).
-		Background(theme.CardBackground).
-		Border(theme.BorderWidth, theme.BorderSubtle).
-		Hover(ui.Look{}.Background(theme.CardHoverBackground)).
-		Clip().
-		Children(func() {
-			ui.Column(c).Fill().Gap(theme.ItemGap).Children(body)
-		})
+	var hit ui.Box
+	ui.Stack(c).Basis(0).Grow(1).FillHeight().Children(func() {
+		ui.Column(c).
+			Fill().
+			PadX(tilePadX).
+			PadY(tilePadY).
+			Gap(theme.ItemGap).
+			Radius(theme.CardRadius).
+			Background(theme.CardBackground).
+			Border(theme.BorderWidth, theme.BorderSubtle).
+			Clip().
+			Children(body)
+		hit = ui.ButtonBase(c, label).
+			Fill().
+			Radius(theme.CardRadius).
+			Hover(ui.Look{}.Background(ui.RGBA(255, 255, 255, 0.045)))
+	})
+	return hit
 }
 
 func memProgressStatus(level theme.LoadLevel) ui.Status {
@@ -730,19 +751,6 @@ func memProgressStatus(level theme.LoadLevel) ui.Status {
 		return ui.StatusDanger
 	default:
 		return ui.StatusSuccess
-	}
-}
-
-func statusForLoadLevel(level theme.LoadLevel) ui.Status {
-	switch level {
-	case theme.LoadWarning:
-		return ui.StatusWarning
-	case theme.LoadCritical:
-		return ui.StatusDanger
-	case theme.LoadNormal:
-		return ui.StatusDefault
-	default:
-		return ui.StatusDefault
 	}
 }
 
