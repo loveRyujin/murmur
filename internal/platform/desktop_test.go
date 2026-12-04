@@ -80,6 +80,9 @@ func TestDesktopManager_InvalidInputs(t *testing.T) {
 				if err := item.mgr.ApplyWidgetFrameHints(invalid); !errors.Is(err, platform.ErrInvalidWindowHandle) {
 					t.Fatalf("ApplyWidgetFrameHints(0) err = %v, want ErrInvalidWindowHandle", err)
 				}
+				if err := item.mgr.AttachShellOwner(invalid); !errors.Is(err, platform.ErrInvalidWindowHandle) {
+					t.Fatalf("AttachShellOwner(0) err = %v, want ErrInvalidWindowHandle", err)
+				}
 				if err := item.mgr.SetClickThrough(invalid, true); !errors.Is(err, platform.ErrInvalidWindowHandle) {
 					t.Fatalf("SetClickThrough(0, true) err = %v, want ErrInvalidWindowHandle", err)
 				}

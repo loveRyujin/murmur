@@ -52,6 +52,11 @@ func (m *DesktopManager) ApplyWidgetFrameHints(h WindowHandle) error {
 	return m.validateKnownHandle(h)
 }
 
+// AttachShellOwner validates h and succeeds as a no-op.
+func (m *DesktopManager) AttachShellOwner(h WindowHandle) error {
+	return m.validateKnownHandle(h)
+}
+
 // SetClickThrough validates h and succeeds as a no-op.
 func (m *DesktopManager) SetClickThrough(h WindowHandle, _ bool) error {
 	return m.validateKnownHandle(h)

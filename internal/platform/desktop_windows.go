@@ -39,7 +39,11 @@ const (
 	swpNoSendChanging uintptr = 0x0400 // SWP_NOSENDCHANGING
 
 	swpFrameFlushFlags = swpNoMove | swpNoSize | swpNoZOrder | swpNoOwnerZOrder | swpNoActivate | swpFrameChanged
-	swpBottomZFlags    = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate | swpNoSendChanging
+
+	// swpBottomZFlags includes SWP_NOOWNERZORDER so lowering an owned widget
+	// never reorders Explorer's Progman owner, and SWP_NOSENDCHANGING to skip
+	// redundant WM_WINDOWPOSCHANGING negotiation on pure Z-order placement.
+	swpBottomZFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate | swpNoSendChanging
 
 	// SetLayeredWindowAttributes flags for non-DirectComposition fallback windows.
 	lwaAlpha uintptr = 0x00000002 // LWA_ALPHA
@@ -50,8 +54,7 @@ const (
 )
 
 var (
-	user32DLL   = windows.NewLazySystemDLL("user32.dll")
-	kernel32DLL = windows.NewLazySystemDLL("kernel32.dll")
+	user32DLL = windows.NewLazySystemDLL("user32.dll")
 
 	procFindWindowExW              = user32DLL.NewProc("FindWindowExW")
 	procGetWindowLongPtrW          = user32DLL.NewProc("GetWindowLongPtrW")
@@ -61,8 +64,6 @@ var (
 	procSetWindowPos               = user32DLL.NewProc("SetWindowPos")
 	procShowWindow                 = user32DLL.NewProc("ShowWindow")
 	procSetLayeredWindowAttributes = user32DLL.NewProc("SetLayeredWindowAttributes")
-
-	procSetLastError = kernel32DLL.NewProc("SetLastError")
 )
 
 // DesktopManager implements [WidgetWindowManager] on Windows using pure-Go
@@ -154,25 +155,48 @@ func (m *DesktopManager) ApplyWidgetFrameHints(h WindowHandle) error {
 	}
 
 	nextExStyle := ApplyToolWindowExStyle(exStyle)
-	if nextExStyle != exStyle {
-		if err := applyExStyleWithVisibilityRefresh(h, nextExStyle); err != nil {
-			return err
-		}
+	if nextExStyle == exStyle {
+		return nil
+	}
+	return applyExStyleWithVisibilityRefresh(h, nextExStyle)
+}
+
+// AttachShellOwner sets h's owner (GWLP_HWNDPARENT) to the active Explorer
+// desktop shell window (GetShellWindow()) so Win+D ("Show Desktop") leaves the
+// widget visible while keeping h a top-level window for DWM Acrylic/Mica.
+//
+// Returns [ErrShellOwnerUnavailable] when GetShellWindow() is zero or invalid,
+// and propagates any Win32 SetWindowLongPtrW failure (such as UIPI denial).
+func (m *DesktopManager) AttachShellOwner(h WindowHandle) error {
+	if !h.Valid() {
+		return ErrInvalidWindowHandle
 	}
 
-	shell := uintptr(windows.GetShellWindow())
-	if shell != 0 && shell != uintptr(h) && windows.IsWindow(windows.HWND(shell)) {
-		currentOwner, err := getWindowLongPtr(h, gwlpHwndParent)
-		if err != nil {
-			return fmt.Errorf("platform: get window owner: %w", err)
-		}
-		if currentOwner != shell {
-			if _, err := setWindowLongPtr(h, gwlpHwndParent, shell); err != nil && !windows.IsWindow(windows.HWND(h)) {
-				return fmt.Errorf("platform: set shell owner: %w", err)
-			}
-		}
+	// Read current owner first so an invalid/destroyed h fails deterministically
+	// even in headless environments where Explorer is not running.
+	currentOwner, err := getWindowLongPtr(h, gwlpHwndParent)
+	if err != nil {
+		return fmt.Errorf("platform: get window owner: %w", err)
 	}
 
+	shell := WindowHandle(windows.GetShellWindow())
+	if !shell.Valid() || !windows.IsWindow(windows.HWND(shell)) {
+		return ErrShellOwnerUnavailable
+	}
+	if shell == h {
+		return fmt.Errorf("%w: target window is shell owner", ErrInvalidWindowHandle)
+	}
+
+	return setOwnerWindow(h, shell, currentOwner)
+}
+
+func setOwnerWindow(h, owner WindowHandle, currentOwner uintptr) error {
+	if currentOwner == uintptr(owner) {
+		return nil
+	}
+	if _, err := setWindowLongPtr(h, gwlpHwndParent, uintptr(owner)); err != nil {
+		return fmt.Errorf("platform: attach shell owner: %w", err)
+	}
 	return nil
 }
 
@@ -209,7 +233,8 @@ func (m *DesktopManager) SetClickThrough(h WindowHandle, enabled bool) error {
 }
 
 // SendToBottom places h at HWND_BOTTOM in the top-level Z-order without moving,
-// resizing, or activating it, preserving Windows 11 24H2 DWM backdrops.
+// resizing, reordering its owner, or activating it, preserving Windows 11 24H2
+// DWM backdrops.
 func (m *DesktopManager) SendToBottom(h WindowHandle) error {
 	if !h.Valid() {
 		return ErrInvalidWindowHandle
@@ -244,19 +269,15 @@ func windowLongProcs() (getProc, setProc *windows.LazyProc) {
 	return procGetWindowLongW, procSetWindowLongW
 }
 
+// getWindowLongPtr reads a pointer-sized window attribute per the Win32
+// GetWindowLongPtrW contract. Go's syscall.SyscallN (runtime asmstdcall) zeroes
+// TEB.LastErrorValue immediately before invoking the Win32 procedure and reads
+// it back on the same OS thread, so failure is signaled iff val == 0 && errno != 0.
 func getWindowLongPtr(h WindowHandle, index uintptr) (uintptr, error) {
 	getProc, _ := windowLongProcs()
 	if err := getProc.Find(); err != nil {
 		return 0, err
 	}
-	if err := procSetLastError.Find(); err != nil {
-		return 0, err
-	}
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	_, _, _ = syscall.SyscallN(procSetLastError.Addr(), 0)
 	val, _, errno := syscall.SyscallN(getProc.Addr(), uintptr(h), index)
 	if val == 0 && errno != 0 {
 		return 0, errno
@@ -264,19 +285,14 @@ func getWindowLongPtr(h WindowHandle, index uintptr) (uintptr, error) {
 	return val, nil
 }
 
+// setWindowLongPtr writes a pointer-sized window attribute per the Win32
+// SetWindowLongPtrW contract: relying on syscall.SyscallN's atomic TEB
+// LastErrorValue reset, an error is reported iff prev == 0 && errno != 0.
 func setWindowLongPtr(h WindowHandle, index, newVal uintptr) (uintptr, error) {
 	_, setProc := windowLongProcs()
 	if err := setProc.Find(); err != nil {
 		return 0, err
 	}
-	if err := procSetLastError.Find(); err != nil {
-		return 0, err
-	}
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	_, _, _ = syscall.SyscallN(procSetLastError.Addr(), 0)
 	prev, _, errno := syscall.SyscallN(setProc.Addr(), uintptr(h), index, newVal)
 	if prev == 0 && errno != 0 {
 		return 0, errno

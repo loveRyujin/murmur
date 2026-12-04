@@ -46,7 +46,7 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 		if !ok {
 			t.Fatal("previewState(CPU) missing after FindWidgetWindow")
 		}
-		if st.title != "MurmurWidget_CPU" || st.hasFrameHints || st.isClickThrough || st.isBottomZOrder {
+		if st.title != "MurmurWidget_CPU" || st.hasFrameHints || st.hasShellOwner || st.isClickThrough || st.isBottomZOrder {
 			t.Fatalf("unexpected initial previewState: %+v", st)
 		}
 		if st.exStyle != WSExNoRedirectionBitmap {
@@ -58,8 +58,16 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 		}
 		st, _ = mgr.previewState(cpuHandle)
 		const wantFramed = WSExNoRedirectionBitmap | WSExToolWindow | WSExNoActivate
-		if !st.hasFrameHints || st.exStyle != wantFramed {
-			t.Fatalf("after ApplyWidgetFrameHints: %+v, want hasFrameHints=true exStyle=%#x", st, wantFramed)
+		if !st.hasFrameHints || st.hasShellOwner || st.exStyle != wantFramed {
+			t.Fatalf("after ApplyWidgetFrameHints: %+v, want hasFrameHints=true hasShellOwner=false exStyle=%#x", st, wantFramed)
+		}
+
+		if err := mgr.AttachShellOwner(cpuHandle); err != nil {
+			t.Fatalf("AttachShellOwner unexpected err: %v", err)
+		}
+		st, _ = mgr.previewState(cpuHandle)
+		if !st.hasShellOwner || st.exStyle != wantFramed {
+			t.Fatalf("after AttachShellOwner: %+v, want hasShellOwner=true exStyle=%#x", st, wantFramed)
 		}
 
 		if err := mgr.SetClickThrough(cpuHandle, true); err != nil {
@@ -86,12 +94,12 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 			t.Fatalf("SendToBottom unexpected err: %v", err)
 		}
 		st, _ = mgr.previewState(cpuHandle)
-		if !st.isBottomZOrder || !st.hasFrameHints || st.isClickThrough {
+		if !st.isBottomZOrder || !st.hasFrameHints || !st.hasShellOwner || st.isClickThrough {
 			t.Fatalf("after SendToBottom: %+v", st)
 		}
 
 		memState, ok := mgr.previewState(memHandle)
-		if !ok || memState.hasFrameHints || memState.isClickThrough || memState.isBottomZOrder {
+		if !ok || memState.hasFrameHints || memState.hasShellOwner || memState.isClickThrough || memState.isBottomZOrder {
 			t.Fatalf("Memory widget state mutated by CPU calls: %+v", memState)
 		}
 	})
@@ -103,6 +111,9 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 
 		if err := zero.ApplyWidgetFrameHints(unknown); !errors.Is(err, ErrInvalidWindowHandle) {
 			t.Fatalf("ApplyWidgetFrameHints(unknown) err = %v, want ErrInvalidWindowHandle", err)
+		}
+		if err := zero.AttachShellOwner(unknown); !errors.Is(err, ErrInvalidWindowHandle) {
+			t.Fatalf("AttachShellOwner(unknown) err = %v, want ErrInvalidWindowHandle", err)
 		}
 		if err := zero.SetClickThrough(unknown, true); !errors.Is(err, ErrInvalidWindowHandle) {
 			t.Fatalf("SetClickThrough(unknown, true) err = %v, want ErrInvalidWindowHandle", err)
@@ -135,6 +146,10 @@ func TestDarwinDesktopManager_ConcurrentAccess(t *testing.T) {
 					t.Errorf("ApplyWidgetFrameHints(%#x): %v", h, err)
 					return
 				}
+				if err := mgr.AttachShellOwner(h); err != nil {
+					t.Errorf("AttachShellOwner(%#x): %v", h, err)
+					return
+				}
 				if err := mgr.SetClickThrough(h, i%2 == 0); err != nil {
 					t.Errorf("SetClickThrough(%#x): %v", h, err)
 					return
@@ -159,6 +174,7 @@ func TestDarwinDesktopManager_SteadyStateZeroAllocs(t *testing.T) {
 
 	allocs := testing.AllocsPerRun(1000, func() {
 		_ = mgr.ApplyWidgetFrameHints(h)
+		_ = mgr.AttachShellOwner(h)
 		_ = mgr.SetClickThrough(h, true)
 		_ = mgr.SetClickThrough(h, false)
 		_ = mgr.SendToBottom(h)

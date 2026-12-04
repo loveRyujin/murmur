@@ -53,6 +53,9 @@ func TestWindowsDesktopManagerValidationAndLookupMiss(t *testing.T) {
 	if err := mgr.ApplyWidgetFrameHints(0); !errors.Is(err, ErrInvalidWindowHandle) {
 		t.Fatalf("ApplyWidgetFrameHints(0) err = %v, want ErrInvalidWindowHandle", err)
 	}
+	if err := mgr.AttachShellOwner(0); !errors.Is(err, ErrInvalidWindowHandle) {
+		t.Fatalf("AttachShellOwner(0) err = %v, want ErrInvalidWindowHandle", err)
+	}
 	if err := mgr.SetClickThrough(0, true); !errors.Is(err, ErrInvalidWindowHandle) {
 		t.Fatalf("SetClickThrough(0, true) err = %v, want ErrInvalidWindowHandle", err)
 	}
