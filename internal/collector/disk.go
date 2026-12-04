@@ -37,9 +37,11 @@ type DiskProvider interface {
 	IOCounters(ctx context.Context) ([]DiskIOCounter, error)
 }
 
-type defaultDiskProvider struct{}
+type defaultDiskProvider struct {
+	counters []DiskIOCounter
+}
 
-func (defaultDiskProvider) Usage(ctx context.Context, path string) (DiskUsageSample, error) {
+func (*defaultDiskProvider) Usage(ctx context.Context, path string) (DiskUsageSample, error) {
 	stat, err := gopsutildisk.UsageWithContext(ctx, path)
 	if err != nil {
 		return DiskUsageSample{}, err
@@ -55,23 +57,23 @@ func (defaultDiskProvider) Usage(ctx context.Context, path string) (DiskUsageSam
 	}, nil
 }
 
-func (defaultDiskProvider) IOCounters(ctx context.Context) ([]DiskIOCounter, error) {
+func (d *defaultDiskProvider) IOCounters(ctx context.Context) ([]DiskIOCounter, error) {
 	stats, err := gopsutildisk.IOCountersWithContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]DiskIOCounter, 0, len(stats))
+	d.counters = slices.Grow(d.counters[:0], len(stats))
 	for name, st := range stats {
 		if st.Name != "" {
 			name = st.Name
 		}
-		out = append(out, DiskIOCounter{
+		d.counters = append(d.counters, DiskIOCounter{
 			Name:       name,
 			ReadBytes:  st.ReadBytes,
 			WriteBytes: st.WriteBytes,
 		})
 	}
-	return out, nil
+	if err != nil {
+		return d.counters, err
+	}
+	return d.counters, nil
 }
 
 type diskIOState struct {
@@ -108,7 +110,7 @@ func NewDiskProbe(provider DiskProvider) *DiskProbe {
 // goos and systemDrive (for deterministic cross-platform unit testing).
 func NewDiskProbeWithOS(provider DiskProvider, goos, systemDrive string) *DiskProbe {
 	if provider == nil {
-		provider = defaultDiskProvider{}
+		provider = &defaultDiskProvider{}
 	}
 	primary, fallback := resolvePrimaryVolumePaths(goos, systemDrive)
 	return &DiskProbe{
@@ -120,16 +122,20 @@ func NewDiskProbeWithOS(provider DiskProvider, goos, systemDrive string) *DiskPr
 	}
 }
 
-// Collect samples primary volume usage and physical disk throughput at the
-// current monotonic time.
+// Collect samples primary volume usage and physical disk throughput, capturing
+// the monotonic sample timestamp immediately after reading disk I/O counters.
 func (p *DiskProbe) Collect(ctx context.Context, dst *DiskMetrics) error {
-	return p.CollectAt(ctx, time.Now(), dst)
+	return p.collect(ctx, time.Time{}, false, dst)
 }
 
 // CollectAt samples primary volume usage and computes aggregate physical disk
 // read/write rates using now for deterministic monotonic elapsed-time
 // calculation.
 func (p *DiskProbe) CollectAt(ctx context.Context, now time.Time, dst *DiskMetrics) error {
+	return p.collect(ctx, now, true, dst)
+}
+
+func (p *DiskProbe) collect(ctx context.Context, explicitNow time.Time, hasExplicitNow bool, dst *DiskMetrics) error {
 	if dst == nil {
 		return nil
 	}
@@ -137,10 +143,11 @@ func (p *DiskProbe) CollectAt(ctx context.Context, now time.Time, dst *DiskMetri
 		return err
 	}
 
-	provider := p.provider
-	if provider == nil {
-		provider = defaultDiskProvider{}
+	if p.provider == nil {
+		p.provider = &defaultDiskProvider{}
 	}
+	provider := p.provider
+
 	primary := p.primaryPath
 	fallback := p.fallbackPath
 	if primary == "" {
@@ -167,9 +174,14 @@ func (p *DiskProbe) CollectAt(ctx context.Context, now time.Time, dst *DiskMetri
 	}
 
 	counters, err := provider.IOCounters(ctx)
+	now := explicitNow
+	if !hasExplicitNow {
+		now = time.Now()
+	}
 	if err != nil {
 		ioErr = fmt.Errorf("disk io counters: %w", err)
-	} else {
+	}
+	if err == nil || len(counters) > 0 {
 		p.coalesceIOCounters(counters)
 		if !p.hasPrevIO {
 			p.prevIO, p.currIO = p.currIO, p.prevIO
@@ -265,15 +277,19 @@ func hasDiskCounterReset(prev, curr []diskIOState) bool {
 }
 
 func resolvePrimaryVolumePaths(goos, systemDrive string) (primary, fallback string) {
-	if goos != "windows" {
+	switch goos {
+	case "darwin":
+		return "/System/Volumes/Data", "/"
+	case "windows":
+		trimmed := strings.TrimSpace(systemDrive)
+		if len(trimmed) >= 2 && isDriveLetter(trimmed[0]) && trimmed[1] == ':' {
+			drive := strings.ToUpper(trimmed[:1]) + ":"
+			return drive + `\`, drive
+		}
+		return `C:\`, "C:"
+	default:
 		return "/", ""
 	}
-	trimmed := strings.TrimSpace(systemDrive)
-	if len(trimmed) >= 2 && isDriveLetter(trimmed[0]) && trimmed[1] == ':' {
-		drive := strings.ToUpper(trimmed[:1]) + ":"
-		return drive + `\`, drive
-	}
-	return `C:\`, "C:"
 }
 
 func isDriveLetter(b byte) bool {

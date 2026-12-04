@@ -41,7 +41,7 @@ func (s *stubDiskProvider) IOCounters(ctx context.Context) ([]collector.DiskIOCo
 		return nil, err
 	}
 	if s.ioErr != nil {
-		return nil, s.ioErr
+		return s.counters, s.ioErr
 	}
 	return s.counters, nil
 }
@@ -66,8 +66,23 @@ func TestDiskProbe_PrimaryVolumeResolution(t *testing.T) {
 		wantQueried []string
 	}{
 		{
-			name:        "darwin queries root slash",
+			name:        "darwin queries APFS data volume first",
 			goos:        "darwin",
+			systemDrive: "",
+			usageByPath: map[string]collector.DiskUsageSample{"/System/Volumes/Data": sample},
+			wantQueried: []string{"/System/Volumes/Data"},
+		},
+		{
+			name:        "darwin falls back to root slash when data volume fails",
+			goos:        "darwin",
+			systemDrive: "",
+			usageByPath: map[string]collector.DiskUsageSample{"/": sample},
+			usageErrs:   map[string]error{"/System/Volumes/Data": errors.New("data volume unavailable")},
+			wantQueried: []string{"/System/Volumes/Data", "/"},
+		},
+		{
+			name:        "linux queries root slash",
+			goos:        "linux",
 			systemDrive: "",
 			usageByPath: map[string]collector.DiskUsageSample{"/": sample},
 			wantQueried: []string{"/"},
@@ -133,7 +148,7 @@ func TestDiskProbe_DeltaRatesResetAndHotplug(t *testing.T) {
 
 	provider := &stubDiskProvider{
 		usageByPath: map[string]collector.DiskUsageSample{
-			"/": {
+			"/System/Volumes/Data": {
 				TotalBytes:  500 << 30,
 				UsedBytes:   250 << 30,
 				FreeBytes:   250 << 30,
@@ -223,6 +238,37 @@ func TestDiskProbe_PartialDegradationAndErrors(t *testing.T) {
 		}
 		if dst.TotalBytes != 1000 || dst.UsedPercent != 100 {
 			t.Fatalf("surviving DiskMetrics = %+v, want TotalBytes=1000 UsedPercent=100", dst)
+		}
+	})
+
+	t.Run("IOCounters partial error still aggregates surviving drive counters", func(t *testing.T) {
+		t.Parallel()
+		errLockedDrive := errors.New("drive E: access denied")
+		provider := &stubDiskProvider{
+			usageByPath: map[string]collector.DiskUsageSample{
+				`C:\`: {TotalBytes: 2000, UsedBytes: 1000, FreeBytes: 1000, UsedPercent: 50.0},
+			},
+			counters: []collector.DiskIOCounter{
+				{Name: "C:", ReadBytes: 10_000, WriteBytes: 20_000},
+			},
+			ioErr: errLockedDrive,
+		}
+		probe := collector.NewDiskProbeWithOS(provider, "windows", "C:")
+		base := time.Now()
+		var dst collector.DiskMetrics
+
+		if err := probe.CollectAt(t.Context(), base, &dst); !errors.Is(err, errLockedDrive) {
+			t.Fatalf("tick 1 error = %v, want errors.Is(_, %v)", err, errLockedDrive)
+		}
+		provider.counters = []collector.DiskIOCounter{
+			{Name: "C:", ReadBytes: 18_000, WriteBytes: 32_000},
+		}
+		if err := probe.CollectAt(t.Context(), base.Add(time.Second), &dst); !errors.Is(err, errLockedDrive) {
+			t.Fatalf("tick 2 error = %v, want errors.Is(_, %v)", err, errLockedDrive)
+		}
+		if dst.ReadBytesPerSec != 8_000 || dst.WriteBytesPerSec != 12_000 {
+			t.Fatalf("partial IO surviving rates = (%v, %v), want (8000, 12000)",
+				dst.ReadBytesPerSec, dst.WriteBytesPerSec)
 		}
 	})
 
