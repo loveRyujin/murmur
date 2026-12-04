@@ -202,7 +202,9 @@ func setOwnerWindow(h, owner WindowHandle, currentOwner uintptr) error {
 
 // SetClickThrough toggles cross-process mouse click-through on h by updating
 // GWL_EXSTYLE via [ApplyClickThroughExStyle] and flushing SWP_FRAMECHANGED.
-// Redundant calls where the target bitmask is already active are skipped.
+// When enabling click-through on a window without WS_EX_NOREDIRECTIONBITMAP,
+// opaque LWA_ALPHA=255 is always enforced and verified even if WS_EX_LAYERED
+// was already set prior to a Viva composition fallback.
 func (m *DesktopManager) SetClickThrough(h WindowHandle, enabled bool) error {
 	if !h.Valid() {
 		return ErrInvalidWindowHandle
@@ -214,20 +216,23 @@ func (m *DesktopManager) SetClickThrough(h WindowHandle, enabled bool) error {
 	}
 
 	nextExStyle := ApplyClickThroughExStyle(exStyle, enabled)
-	if nextExStyle == exStyle {
-		return nil
-	}
-
-	if _, err := setWindowLongPtr(h, gwlExStyle, nextExStyle); err != nil {
-		return fmt.Errorf("platform: set click-through exstyle: %w", err)
+	styleChanged := nextExStyle != exStyle
+	if styleChanged {
+		if _, err := setWindowLongPtr(h, gwlExStyle, nextExStyle); err != nil {
+			return fmt.Errorf("platform: set click-through exstyle: %w", err)
+		}
 	}
 
 	if enabled && nextExStyle&WSExNoRedirectionBitmap == 0 {
-		ensureLayeredOpaqueFallback(h)
+		if err := ensureLayeredOpaqueFallback(h); err != nil {
+			return fmt.Errorf("platform: set layered opaque alpha: %w", err)
+		}
 	}
 
-	if err := flushWindowFrame(h); err != nil {
-		return fmt.Errorf("platform: flush click-through frame: %w", err)
+	if styleChanged {
+		if err := flushWindowFrame(h); err != nil {
+			return fmt.Errorf("platform: flush click-through frame: %w", err)
+		}
 	}
 	return nil
 }
@@ -346,15 +351,22 @@ func showWindow(h WindowHandle, cmdShow uintptr) {
 	_, _, _ = syscall.SyscallN(procShowWindow.Addr(), uintptr(h), cmdShow)
 }
 
-func ensureLayeredOpaqueFallback(h WindowHandle) {
-	if procSetLayeredWindowAttributes.Find() != nil {
-		return
+func ensureLayeredOpaqueFallback(h WindowHandle) error {
+	if err := procSetLayeredWindowAttributes.Find(); err != nil {
+		return err
 	}
-	_, _, _ = syscall.SyscallN(
+	ok, _, errno := syscall.SyscallN(
 		procSetLayeredWindowAttributes.Addr(),
 		uintptr(h),
 		0,
 		255,
 		lwaAlpha,
 	)
+	if ok == 0 {
+		if errno != 0 {
+			return errno
+		}
+		return errors.New("setlayeredwindowattributes returned zero")
+	}
+	return nil
 }

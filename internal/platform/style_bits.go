@@ -55,15 +55,17 @@ func ApplyToolWindowExStyle(exStyle uintptr) uintptr {
 //     paint order. A top-level window passes mouse clicks through to other
 //     processes (such as Explorer's desktop icons or background apps) only when
 //     both [WSExLayered] and [WSExTransparent] are present in GWL_EXSTYLE.
-//   - DirectComposition backdrop safety: Viva creates frameless Mica/Acrylic
-//     and transparent windows with [WSExNoRedirectionBitmap] (presenting via
-//     IDXGIFactory2::CreateSwapChainForComposition + IDCompositionTarget) and
-//     never sets [WSExLayered] itself. Adding [WSExLayered] | [WSExTransparent]
-//     preserves [WSExNoRedirectionBitmap] and DWMWA_SYSTEMBACKDROP_TYPE blurs on
-//     Windows 11 22H2/24H2 without needing SetLayeredWindowAttributes (which is
-//     only required as an opaque LWA_ALPHA=255 fallback if DirectComposition
-//     fell back to a classic redirected swapchain lacking
-//     [WSExNoRedirectionBitmap]).
+//   - DirectComposition vs. redirected fallback swapchains: Viva creates
+//     frameless Mica/Acrylic and transparent windows with
+//     [WSExNoRedirectionBitmap] (presenting via CreateSwapChainForComposition +
+//     IDCompositionTarget) and never sets [WSExLayered] itself. Adding
+//     [WSExLayered] | [WSExTransparent] preserves [WSExNoRedirectionBitmap] and
+//     DWMWA_SYSTEMBACKDROP_TYPE backdrops on Windows 11 22H2/24H2. When
+//     [WSExNoRedirectionBitmap] is absent (including after Viva's
+//     restoreWindowRedirection fallback), SetClickThrough also applies
+//     SetLayeredWindowAttributes(LWA_ALPHA=255) so the redirected surface
+//     renders at full opacity; if composition falls back while already locked,
+//     callers should re-apply SetClickThrough(h, true).
 //   - Why disabling clears both [WSExTransparent] and [WSExLayered]: because
 //     Viva never relies on [WSExLayered] for rendering or alpha composition,
 //     clearing both bits restores the exact native Viva extended style, cleanly
