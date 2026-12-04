@@ -36,8 +36,12 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 		t.Fatalf("invalid geometry tokens: radius=%v padding=%v gap=%v",
 			theme.CardRadius, theme.CardPadding, theme.SectionGap)
 	}
+	if theme.ControlHeight <= 0 || theme.ControlPaddingX <= 0 {
+		t.Fatalf("invalid control tokens: height=%v padX=%v",
+			theme.ControlHeight, theme.ControlPaddingX)
+	}
 	if !(theme.CaptionFontSize < theme.BodyFontSize &&
-		theme.BodyFontSize <= theme.TitleFontSize &&
+		theme.BodyFontSize < theme.TitleFontSize &&
 		theme.TitleFontSize < theme.MetricFontSize) {
 		t.Fatalf("unexpected typography hierarchy: caption=%v body=%v title=%v metric=%v",
 			theme.CaptionFontSize, theme.BodyFontSize, theme.TitleFontSize, theme.MetricFontSize)
@@ -190,6 +194,59 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	if glass.Metrics.RadiusSurface != theme.CardRadius || glass.Metrics.PadSurface != theme.CardPadding {
 		t.Fatalf("DarkTheme().Metrics surface tokens = (%v, %v), want (%v, %v)",
 			glass.Metrics.RadiusSurface, glass.Metrics.PadSurface, theme.CardRadius, theme.CardPadding)
+	}
+	if glass.Metrics.ControlHeight != theme.ControlHeight || glass.Metrics.PadControlX != theme.ControlPaddingX {
+		t.Fatalf("DarkTheme().Metrics control tokens = (%v, %v), want (%v, %v)",
+			glass.Metrics.ControlHeight, glass.Metrics.PadControlX, theme.ControlHeight, theme.ControlPaddingX)
+	}
+	// Verify Viva Metrics type scale: FontSizeS < FontSizeM < FontSizeL and
+	// MetricCard value size (FontSizeL - 2) stays strictly larger than body text
+	// and preserves Typography H1 > H2 > H3 > H4 > Body > Caption ordering.
+	m := glass.Metrics
+	if !(m.FontSizeS < m.FontSizeM && m.FontSizeM < m.FontSizeL) {
+		t.Fatalf("DarkTheme().Metrics font scale inverted: S=%v M=%v L=%v",
+			m.FontSizeS, m.FontSizeM, m.FontSizeL)
+	}
+	if m.FontSizeL-2 <= m.FontSizeM {
+		t.Fatalf("MetricCard value FontSizeL-2 (%v) <= FontSizeM (%v)",
+			m.FontSizeL-2, m.FontSizeM)
+	}
+	if m.FontSizeL <= m.FontSizeM+7 {
+		t.Fatalf("Typography H3 (%v) <= H4 (%v)", m.FontSizeL, m.FontSizeM+7)
+	}
+
+	// Verify cyan-harmonized focus ring, selection, input, and motion tokens.
+	zeroColor := gfx.Color{}
+	for name, col := range map[string]gfx.Color{
+		"Primary":             glass.Primary,
+		"Success":             glass.Success,
+		"Input":               glass.Input,
+		"Ring":                glass.Ring,
+		"Selection":           glass.Selection,
+		"SelectionForeground": glass.SelectionForeground,
+		"DangerForeground":    glass.DangerForeground,
+	} {
+		if col == zeroColor {
+			t.Fatalf("DarkTheme().%s must not be zero", name)
+		}
+	}
+	if glass.Transition == (gfx.Motion{}) {
+		t.Fatal("DarkTheme().Transition must preserve non-zero default motion")
+	}
+
+	// Verify all 5 Chart series colors are distinct and never reuse warning/critical hues.
+	for i, c := range glass.Chart {
+		if c == zeroColor {
+			t.Fatalf("DarkTheme().Chart[%d] is zero", i)
+		}
+		if c == theme.LoadWarningColor || c == theme.LoadCriticalColor {
+			t.Fatalf("DarkTheme().Chart[%d] = %+v reuses severity alert color", i, c)
+		}
+		for j := i + 1; j < len(glass.Chart); j++ {
+			if c == glass.Chart[j] {
+				t.Fatalf("DarkTheme().Chart[%d] duplicates Chart[%d]", i, j)
+			}
+		}
 	}
 
 	opaque := theme.OpaqueDarkTheme()

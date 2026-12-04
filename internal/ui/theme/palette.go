@@ -37,11 +37,13 @@ const (
 	SettingsHeight = 520
 )
 
-// Shared layout geometry and spacing tokens in logical pixels.
+// Shared layout geometry, control sizing, and spacing tokens in logical pixels.
 const (
 	PanelPadding        float32 = 12
 	CardRadius          float32 = 10
+	ControlHeight       float32 = 28
 	ControlRadius       float32 = 6
+	ControlPaddingX     float32 = 10
 	CardPadding         float32 = 12
 	SectionGap          float32 = 8
 	ItemGap             float32 = 6
@@ -133,6 +135,10 @@ var (
 	// AccentDiskWrite is the periwinkle-indigo accent for physical disk write
 	// throughput.
 	AccentDiskWrite = gfx.RGB(129, 140, 248)
+
+	// ChartSeriesTeal is a neutral aqua-teal accent used as the fifth multi-series
+	// chart color so ordinary series never borrow warning or critical hues.
+	ChartSeriesTeal = gfx.RGB(45, 212, 191)
 )
 
 // LoadLevel classifies a percentage utilization metric into one of three
@@ -225,29 +231,34 @@ func DarkTheme() gfx.Theme {
 	t.MutedForeground = TextMuted
 	t.Border = BorderSubtle
 	t.Hover = CardHoverBackground
+	t.Input = BorderStrong
 	t.Primary = LoadNormalColor
 	t.PrimaryForeground = PanelBackgroundSolid
+	t.Selection = LoadNormalColor.WithAlpha(0.28)
+	t.SelectionForeground = TextPrimary
 	t.Secondary = CardBackgroundSolid
 	t.SecondaryForeground = TextSecondary
 	t.Accent = CardHoverBackground
 	t.AccentForeground = TextPrimary
+	t.Ring = LoadNormalColor.WithAlpha(0.60)
 	t.Success = AccentDownload
 	t.Warning = LoadWarningColor
 	t.Danger = LoadCriticalColor
+	t.DangerForeground = TextPrimary
 	t.Chart = [5]gfx.Color{
 		LoadNormalColor,
 		AccentDownload,
 		AccentUpload,
-		LoadWarningColor,
-		LoadCriticalColor,
+		AccentDiskWrite,
+		ChartSeriesTeal,
 	}
-	t.Metrics.ControlHeight = 28
+	t.Metrics.ControlHeight = ControlHeight
 	t.Metrics.RadiusControl = ControlRadius
 	t.Metrics.RadiusSurface = CardRadius
 	t.Metrics.FontSizeS = CaptionFontSize
 	t.Metrics.FontSizeM = BodyFontSize
-	t.Metrics.FontSizeL = TitleFontSize
-	t.Metrics.PadControlX = 10
+	t.Metrics.FontSizeL = MetricFontSize
+	t.Metrics.PadControlX = ControlPaddingX
 	t.Metrics.PadSurface = CardPadding
 	t.Metrics.GapItem = ItemGap
 	return t
