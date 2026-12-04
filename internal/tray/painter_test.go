@@ -163,6 +163,7 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RenderRGBA(69/84) error: %v", err)
 		}
+		assertValidPremultipliedRGBA(t, imgBoundary)
 		cpu69 := imgBoundary.RGBAAt(9, 25)
 		mem84 := imgBoundary.RGBAAt(22, 25)
 		if cpu69.A != 255 || cpu69.B <= cpu69.R {
@@ -180,6 +181,7 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		if err != nil || !changed {
 			t.Fatalf("RenderRGBA(85/0) = (changed=%v, err=%v), want (true, nil)", changed, err)
 		}
+		assertValidPremultipliedRGBA(t, critImg)
 		critPix := critImg.RGBAAt(9, 12)
 		if critPix.A != 255 || critPix.R <= critPix.G {
 			t.Fatalf("CPU 85%% critical pixel (9,12) = %+v, want opaque coral red", critPix)
@@ -220,14 +222,67 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		}
 
 		// Verify 0% and 100% boundary sweeps also render cleanly.
-		_, _, err = p.RenderRGBA(model.StyleRing, collector.Snapshot{
+		boundaryImg, _, err := p.RenderRGBA(model.StyleRing, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 0},
 			Memory: collector.MemoryMetrics{UsedPercent: 100},
 		})
 		if err != nil {
 			t.Fatalf("RenderRGBA(0/100) error: %v", err)
 		}
-		assertValidPremultipliedRGBA(t, img)
+		assertValidPremultipliedRGBA(t, boundaryImg)
+
+		// Explicit quadrant/sector pixel checks for 50% (exact pi boundary) and >50% (60%, 90%) sweeps.
+		sweepCases := []struct {
+			name        string
+			cpuPct      float32
+			activePts   [][2]int // expected high-alpha active arc pixels (>= 200)
+			inactivePts [][2]int // expected unlit track-only pixels (1..99)
+		}{
+			{
+				name:        "50_percent_half_circle",
+				cpuPct:      50,
+				activePts:   [][2]int{{28, 15}, {17, 28}},
+				inactivePts: [][2]int{{7, 24}, {3, 15}},
+			},
+			{
+				name:        "60_percent_southwest_sector",
+				cpuPct:      60,
+				activePts:   [][2]int{{28, 15}, {16, 28}, {10, 26}},
+				inactivePts: [][2]int{{4, 21}, {3, 15}},
+			},
+			{
+				name:        "90_percent_northwest_sector",
+				cpuPct:      90,
+				activePts:   [][2]int{{28, 15}, {16, 28}, {3, 15}, {5, 9}},
+				inactivePts: [][2]int{{12, 4}},
+			},
+		}
+
+		for _, sc := range sweepCases {
+			t.Run(sc.name, func(t *testing.T) {
+				sp := tray.NewPainter()
+				ringImg, ok, err := sp.RenderRGBA(model.StyleRing, collector.Snapshot{
+					CPU: collector.CPUMetrics{TotalPercent: sc.cpuPct},
+				})
+				if err != nil || !ok {
+					t.Fatalf("RenderRGBA(%v%%) = (ok=%v, err=%v), want (true, nil)", sc.cpuPct, ok, err)
+				}
+				assertValidPremultipliedRGBA(t, ringImg)
+
+				for _, pt := range sc.activePts {
+					if a := ringImg.RGBAAt(pt[0], pt[1]).A; a < 200 {
+						t.Fatalf("sweep %.0f%% expected active arc at (%d,%d), got alpha=%d (<200)",
+							sc.cpuPct, pt[0], pt[1], a)
+					}
+				}
+				for _, pt := range sc.inactivePts {
+					if a := ringImg.RGBAAt(pt[0], pt[1]).A; a == 0 || a >= 100 {
+						t.Fatalf("sweep %.0f%% expected track-only pixel at (%d,%d), got alpha=%d (want 1..99)",
+							sc.cpuPct, pt[0], pt[1], a)
+					}
+				}
+			})
+		}
 	})
 }
 
