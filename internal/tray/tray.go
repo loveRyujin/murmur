@@ -74,24 +74,37 @@ type Callbacks struct {
 	OnQuit         func()
 }
 
-// Controller manages the lifecycle, dirty-gated icon pushes, tooltip updates,
-// and click handling for Murmur's Viva [app.StatusItem].
+// Controller manages the lifecycle, dirty-gated icon pushes, independent
+// zero-allocation hover tooltip updates, click handling, and dynamic native
+// context menu for Murmur's Viva [app.StatusItem].
+//
+// Platform interaction semantics (Viva v0.6.10):
+//   - Windows & Linux: primary activation invokes [app.StatusItemConfig.OnClick]
+//     with a populated [app.StatusClick.Anchor] for positioning the anchored
+//     details panel, while secondary clicks open [app.StatusItemConfig.Menu].
+//   - macOS: whenever [app.StatusItemConfig.Menu] is non-nil, Viva routes both
+//     primary and secondary clicks to the native menu and does not invoke
+//     OnClick. "Show Details Panel" in the menu invokes
+//     [Callbacks.OnTogglePanel] with a zero [app.StatusAnchor] for macOS
+//     preview positioning since [app.MenuItem.OnSelect] carries no click anchor.
 //
 // UI thread discipline: Controller is NOT safe for concurrent use. Every method
 // MUST be called exclusively on the Viva UI main thread (startup callback,
 // OnWake, OnClick, or menu OnSelect). Do not copy a Controller after creation.
 type Controller struct {
-	noCopy        noCopy
-	painter       *Painter
-	sink          StatusItemSink
-	style         model.TrayStyle
-	widgetsLocked bool
-	callbacks     Callbacks
-	lastSnap      collector.Snapshot
-	hasSnap       bool
-	lastTooltip   string
-	tooltipBuf    [tooltipBufCap]byte
-	closed        bool
+	noCopy           noCopy
+	painter          *Painter
+	sink             StatusItemSink
+	style            model.TrayStyle
+	widgetsLocked    bool
+	callbacks        Callbacks
+	lastSnap         collector.Snapshot
+	hasSnap          bool
+	lastTooltip      string
+	lastTooltipBytes [tooltipBufCap]byte
+	lastTooltipLen   int
+	tooltipBuf       [tooltipBufCap]byte
+	closed           bool
 }
 
 // NewController creates a main-thread status item [Controller] wrapping
@@ -132,6 +145,13 @@ func (c *Controller) Attach(sink StatusItemSink) {
 // into a 32x32 straight-RGBA [app.StatusIcon] and wiring click and dynamic
 // native context menu handlers.
 //
+// On Windows and Linux, Viva invokes OnClick on primary activation with a
+// populated [app.StatusClick.Anchor] and opens Menu on secondary activation.
+// On macOS (Viva v0.6.10), setting Menu causes both mouse buttons to open the
+// native menu instead of calling OnClick, so users open the details panel via
+// the top "Show Details Panel" menu entry (which passes a zero
+// [app.StatusAnchor]).
+//
 // If initialStyle is invalid, c retains its current valid style (or falls back
 // to [model.StyleBars]). The returned Icon.RGBA holds an independent copy of
 // the rendered pixels so subsequent renders on the underlying [Painter] cannot
@@ -150,7 +170,7 @@ func (c *Controller) StatusItemConfig(
 	c.hasSnap = true
 
 	rgba, _, _ := c.ensurePainter().RenderStraightRGBA(c.style, initialSnap)
-	c.lastTooltip = string(c.formatTooltipBuf(initialSnap))
+	c.setCachedTooltip(c.formatTooltipBuf(initialSnap))
 
 	return app.StatusItemConfig{
 		Tooltip: c.lastTooltip,
@@ -163,12 +183,18 @@ func (c *Controller) StatusItemConfig(
 	}
 }
 
-// Update renders snap using the active [model.TrayStyle] and pushes the new
-// straight-RGBA icon and hover tooltip to the attached [StatusItemSink] only
-// when the quantized visual signature changed.
+// Update renders snap using the active [model.TrayStyle] and independently
+// dirty-gates the taskbar icon and hover tooltip:
+//   - [StatusItemSink.SetIcon] is called ONLY when [Painter.RenderStraightRGBA]
+//     reports a changed quantized icon signature.
+//   - [StatusItemSink.SetTooltip] is called ONLY when the formatted tooltip
+//     bytes differ from the previously published tooltip, so styles that hide
+//     some metrics (such as [model.StyleTextNet] or [model.StyleBars]) keep
+//     hover tooltips fresh without forcing redundant icon redraws.
 //
 // Steady-state unchanged ticks short-circuit in 0 heap allocations with zero
-// status-item IPC calls. Calling Update after [Controller.Close] is a no-op
+// status-item IPC calls. Update reports updated == true if either the icon or
+// tooltip changed. Calling Update after [Controller.Close] is a no-op
 // returning (false, nil).
 func (c *Controller) Update(snap collector.Snapshot) (updated bool, err error) {
 	if c.closed {
@@ -179,18 +205,21 @@ func (c *Controller) Update(snap collector.Snapshot) (updated bool, err error) {
 	c.hasSnap = true
 
 	style := c.effectiveStyle()
-	rgba, changed, err := c.ensurePainter().RenderStraightRGBA(style, snap)
+	rgba, iconChanged, err := c.ensurePainter().RenderStraightRGBA(style, snap)
 	if err != nil {
 		return false, err
 	}
-	if !changed {
-		return false, nil
+
+	if iconChanged && c.sink != nil {
+		if err := c.sink.SetIcon(app.StatusIcon{Size: IconSize, RGBA: rgba}); err != nil {
+			// Invalidate cached signature so the next tick retries pushing the icon.
+			c.painter.Reset()
+			return false, fmt.Errorf("tray: set status icon: %w", err)
+		}
 	}
 
-	if err := c.pushIconAndTooltip(rgba, snap); err != nil {
-		return false, err
-	}
-	return true, nil
+	tooltipChanged := c.syncTooltip(snap)
+	return iconChanged || tooltipChanged, nil
 }
 
 // Style returns the currently active [model.TrayStyle].
@@ -256,9 +285,11 @@ func (c *Controller) SetWidgetsLocked(locked bool) {
 // current controller state. Viva invokes this callback on the UI event-loop
 // thread each time the tray menu opens.
 //
-// The top "Show Details Panel" item is always included so macOS users (where
-// Viva routes both mouse buttons to Menu while Menu is set) and Windows/Linux
-// context-menu users alike can toggle the anchored details panel directly.
+// The top "Show Details Panel" item is always included because on macOS
+// (Viva v0.6.10), setting Menu routes both primary and secondary mouse clicks
+// to the menu instead of OnClick. Selecting it passes a zero [app.StatusAnchor]
+// (used for macOS preview fallback positioning), whereas primary clicks on
+// Windows/Linux deliver a live tray anchor via OnClick.
 func (c *Controller) BuildMenu() []app.MenuItem {
 	activeStyle := c.effectiveStyle()
 
@@ -346,6 +377,8 @@ func (c *Controller) selectShowPanel() {
 		return
 	}
 	if c.callbacks.OnTogglePanel != nil {
+		// MenuItem.OnSelect has no StatusClick anchor; pass zero StatusAnchor
+		// (required for macOS preview where Menu handles both click buttons).
 		c.callbacks.OnTogglePanel(app.StatusAnchor{})
 	}
 }
@@ -397,19 +430,25 @@ func (c *Controller) pushIconAndTooltip(rgba []byte, snap collector.Snapshot) er
 			return fmt.Errorf("tray: set status icon: %w", err)
 		}
 	}
-	c.syncTooltip(snap)
+	_ = c.syncTooltip(snap)
 	return nil
 }
 
-func (c *Controller) syncTooltip(snap collector.Snapshot) {
+func (c *Controller) setCachedTooltip(b []byte) {
+	c.lastTooltipLen = copy(c.lastTooltipBytes[:], b)
+	c.lastTooltip = string(c.lastTooltipBytes[:c.lastTooltipLen])
+}
+
+func (c *Controller) syncTooltip(snap collector.Snapshot) bool {
 	next := c.formatTooltipBuf(snap)
-	if bytesEqualString(c.lastTooltip, next) {
-		return
+	if bytes.Equal(c.lastTooltipBytes[:c.lastTooltipLen], next) {
+		return false
 	}
-	c.lastTooltip = string(next)
+	c.setCachedTooltip(next)
 	if c.sink != nil {
 		c.sink.SetTooltip(c.lastTooltip)
 	}
+	return true
 }
 
 func (c *Controller) ensurePainter() *Painter {
@@ -449,18 +488,4 @@ func appendCompactRateTrimmed(dst []byte, arrow rune, bytesPerSec float64) []byt
 		}
 	}
 	return dst
-}
-
-// bytesEqualString compares s and b byte-for-byte without heap allocations
-// regardless of compiler string-conversion optimizations.
-func bytesEqualString(s string, b []byte) bool {
-	if len(s) != len(b) {
-		return false
-	}
-	for i, c := range b {
-		if s[i] != c {
-			return false
-		}
-	}
-	return true
 }

@@ -327,6 +327,71 @@ func TestController_UpdateDirtyShortCircuitAndErrorRecovery(t *testing.T) {
 				sink.setIconCalls, sink.setTooltipCalls)
 		}
 	})
+
+	t.Run("StyleTextNet updates tooltip when CPU rises with zero network traffic", func(t *testing.T) {
+		t.Parallel()
+
+		lowCPU := sampleSnapshot(5, 30, 0, 0)
+		highCPU := sampleSnapshot(95, 30, 0, 0)
+
+		sink := &fakeStatusItemSink{}
+		ctrl := tray.NewController(nil, model.StyleTextNet, false, tray.Callbacks{})
+		_ = ctrl.StatusItemConfig(model.StyleTextNet, lowCPU)
+		ctrl.Attach(sink)
+
+		// Network stayed 0/0 so icon pixels are identical, but CPU jumped 5% -> 95%.
+		updated, err := ctrl.Update(highCPU)
+		if err != nil || !updated {
+			t.Fatalf("Update(highCPU) in StyleTextNet = (%v, %v), want (true, nil)", updated, err)
+		}
+		if sink.setIconCalls != 0 {
+			t.Fatalf("SetIcon calls = %d, want 0 when StyleTextNet icon pixels are unchanged", sink.setIconCalls)
+		}
+		if sink.setTooltipCalls != 1 {
+			t.Fatalf("SetTooltip calls = %d, want 1 when CPU changed from 5%% to 95%%", sink.setTooltipCalls)
+		}
+		wantTip := "Murmur — CPU 95% · MEM 30% · ↑0K ↓0K"
+		if sink.lastTooltip != wantTip || ctrl.Tooltip() != wantTip {
+			t.Fatalf("tooltip = (%q, %q), want %q", sink.lastTooltip, ctrl.Tooltip(), wantTip)
+		}
+
+		// Repeating the same 95% snapshot skips both SetIcon and SetTooltip.
+		updated, err = ctrl.Update(highCPU)
+		if err != nil || updated {
+			t.Fatalf("repeat Update(highCPU) = (%v, %v), want (false, nil)", updated, err)
+		}
+		if sink.setIconCalls != 0 || sink.setTooltipCalls != 1 {
+			t.Fatalf("repeat highCPU sink calls: icon=%d tooltip=%d, want 0/1",
+				sink.setIconCalls, sink.setTooltipCalls)
+		}
+	})
+
+	t.Run("StyleBars updates tooltip when network changes with steady CPU and memory", func(t *testing.T) {
+		t.Parallel()
+
+		idleNet := sampleSnapshot(42, 68, 0, 0)
+		busyNet := sampleSnapshot(42, 68, 1.5*tray.BytesPerMB, 25*tray.BytesPerMB)
+
+		sink := &fakeStatusItemSink{}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+		_ = ctrl.StatusItemConfig(model.StyleBars, idleNet)
+		ctrl.Attach(sink)
+
+		updated, err := ctrl.Update(busyNet)
+		if err != nil || !updated {
+			t.Fatalf("Update(busyNet) in StyleBars = (%v, %v), want (true, nil)", updated, err)
+		}
+		if sink.setIconCalls != 0 {
+			t.Fatalf("SetIcon calls = %d, want 0 when StyleBars pixels are unchanged", sink.setIconCalls)
+		}
+		if sink.setTooltipCalls != 1 {
+			t.Fatalf("SetTooltip calls = %d, want 1 when network speed changed", sink.setTooltipCalls)
+		}
+		wantTip := "Murmur — CPU 42% · MEM 68% · ↑1.5M ↓25M"
+		if sink.lastTooltip != wantTip {
+			t.Fatalf("SetTooltip = %q, want %q", sink.lastTooltip, wantTip)
+		}
+	})
 }
 
 func TestController_CloseIdempotency(t *testing.T) {
