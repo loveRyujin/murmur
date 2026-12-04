@@ -12,7 +12,11 @@
 // thread (for example inside app.Config.OnWake or an Invalidator.Post callback).
 package platform
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 var (
 	// ErrInvalidWindowHandle indicates a zero or uninitialized [WindowHandle].
@@ -42,7 +46,7 @@ func (h WindowHandle) Valid() bool {
 // platform-specific shell integration hints.
 type WidgetWindowManager interface {
 	// FindWindowByClass locates a top-level window belonging to the current
-	// process (os.Getpid()) whose window class name matches className exactly
+	// process (os.Getpid()) whose window class name matches className
 	// (for example, "MurmurWidget_CPU").
 	FindWindowByClass(className string) (WindowHandle, error)
 
@@ -61,4 +65,23 @@ type WidgetWindowManager interface {
 	// without stealing focus or reparenting the window as a child of Progman
 	// (preserving Windows 11 24H2 DWM Acrylic/Mica backdrops).
 	SendToBottom(h WindowHandle) error
+}
+
+var _ WidgetWindowManager = (*DesktopManager)(nil)
+
+// NewDesktopManager returns a ready-to-use platform [DesktopManager].
+func NewDesktopManager() *DesktopManager {
+	return &DesktopManager{}
+}
+
+// validateClassName ensures className is non-empty and free of embedded NUL
+// bytes before passing it to OS window lookup routines.
+func validateClassName(className string) error {
+	if strings.TrimSpace(className) == "" {
+		return fmt.Errorf("%w: empty class name", ErrInvalidClassName)
+	}
+	if strings.IndexByte(className, 0) >= 0 {
+		return fmt.Errorf("%w: contains nul byte", ErrInvalidClassName)
+	}
+	return nil
 }

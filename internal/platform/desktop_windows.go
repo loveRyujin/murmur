@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -68,17 +67,10 @@ var (
 // Its zero value is ready to use.
 type DesktopManager struct{}
 
-var _ WidgetWindowManager = (*DesktopManager)(nil)
-
-// NewDesktopManager returns a ready-to-use [DesktopManager].
-func NewDesktopManager() *DesktopManager {
-	return &DesktopManager{}
-}
-
 // FindWindowByClass locates a top-level HWND belonging to the current process
 // (os.Getpid()) whose registered Win32 window class matches className.
 func (m *DesktopManager) FindWindowByClass(className string) (WindowHandle, error) {
-	if err := validateClassNameWin(className); err != nil {
+	if err := validateClassName(className); err != nil {
 		return 0, err
 	}
 	classPtr, err := windows.UTF16PtrFromString(className)
@@ -223,16 +215,6 @@ func (m *DesktopManager) SendToBottom(h WindowHandle) error {
 			return fmt.Errorf("platform: send window to bottom: %w", errno)
 		}
 		return errors.New("platform: send window to bottom failed")
-	}
-	return nil
-}
-
-func validateClassNameWin(className string) error {
-	if strings.TrimSpace(className) == "" {
-		return fmt.Errorf("%w: empty class name", ErrInvalidClassName)
-	}
-	if strings.IndexByte(className, 0) >= 0 {
-		return fmt.Errorf("%w: contains nul byte", ErrInvalidClassName)
 	}
 	return nil
 }
