@@ -745,6 +745,43 @@ func TestSave_ErrorPathsAndTempCleanup(t *testing.T) {
 			t.Fatalf("Save modified file outside os.Root: got %q, want %q", gotOutside, sentinel)
 		}
 	})
+
+	t.Run("Save sweeps stale .config.json.*.tmp orphans while sparing fresh and unrelated files", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+
+		staleTmp := filepath.Join(dir, ".config.json.deadbeef01234567.tmp")
+		freshTmp := filepath.Join(dir, ".config.json.cafebabe89abcdef.tmp")
+		unrelatedTmp := filepath.Join(dir, "unrelated.tmp")
+
+		for _, p := range []string{staleTmp, freshTmp, unrelatedTmp} {
+			if err := os.WriteFile(p, []byte("leftover"), 0o600); err != nil {
+				t.Fatalf("WriteFile(%q): %v", p, err)
+			}
+		}
+
+		oldTime := time.Now().Add(-5 * time.Minute)
+		if err := os.Chtimes(staleTmp, oldTime, oldTime); err != nil {
+			t.Fatalf("Chtimes(staleTmp): %v", err)
+		}
+		if err := os.Chtimes(unrelatedTmp, oldTime, oldTime); err != nil {
+			t.Fatalf("Chtimes(unrelatedTmp): %v", err)
+		}
+
+		if err := config.Save(dir, config.Default()); err != nil {
+			t.Fatalf("Save(%q): %v", dir, err)
+		}
+
+		if _, err := os.Stat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale temp file %q was not swept; stat err = %v", staleTmp, err)
+		}
+		if _, err := os.Stat(freshTmp); err != nil {
+			t.Fatalf("fresh in-flight temp file %q was unexpectedly removed: %v", freshTmp, err)
+		}
+		if _, err := os.Stat(unrelatedTmp); err != nil {
+			t.Fatalf("unrelated file %q was unexpectedly removed: %v", unrelatedTmp, err)
+		}
+	})
 }
 
 func TestDefaultDir_AndDefaultWrappers(t *testing.T) {

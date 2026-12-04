@@ -22,6 +22,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"murmur/internal/model"
@@ -58,6 +60,8 @@ const (
 	// MaxConfigBytes caps the maximum size of config.json read into memory (1 MiB)
 	// so corrupt or misdirected files cannot exhaust Murmur's RSS budget.
 	MaxConfigBytes = 1 << 20
+
+	staleTempMaxAge = time.Minute
 )
 
 var (
@@ -283,25 +287,17 @@ func Load(dir string) (Config, error) {
 		_ = root.Close()
 	}()
 
-	info, err := root.Stat(FileName)
+	// Pre-open Stat avoids blocking indefinitely if config.json is a named pipe
+	// (FIFO) on Unix; post-open f.Stat re-verifies the opened handle itself.
+	preInfo, err := root.Stat(FileName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Default(), nil
 		}
 		return Default(), fmt.Errorf("config: stat %s in %q: %w", FileName, dir, err)
 	}
-	if !info.Mode().IsRegular() {
-		return Default(), fmt.Errorf("config: %s in %q is not a regular file", FileName, dir)
-	}
-	if info.Size() > MaxConfigBytes {
-		return Default(), fmt.Errorf(
-			"%w: %s in %q has size %d bytes (max %d)",
-			ErrConfigTooLarge,
-			FileName,
-			dir,
-			info.Size(),
-			MaxConfigBytes,
-		)
+	if err := validateConfigFileInfo(preInfo, dir); err != nil {
+		return Default(), err
 	}
 
 	f, err := root.Open(FileName)
@@ -314,6 +310,14 @@ func Load(dir string) (Config, error) {
 	defer func() {
 		_ = f.Close()
 	}()
+
+	openInfo, err := f.Stat()
+	if err != nil {
+		return Default(), fmt.Errorf("config: stat opened %s in %q: %w", FileName, dir, err)
+	}
+	if err := validateConfigFileInfo(openInfo, dir); err != nil {
+		return Default(), err
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
 	if err != nil {
@@ -395,6 +399,8 @@ func Save(dir string, cfg Config) error {
 		_ = root.Close()
 	}()
 
+	sweepStaleTempFiles(root)
+
 	tmpFile, tmpName, err := createTempInRoot(root)
 	if err != nil {
 		return fmt.Errorf("config: create temp file in %q: %w", dir, err)
@@ -411,8 +417,12 @@ func Save(dir string, cfg Config) error {
 		}
 	}()
 
-	if _, err := tmpFile.Write(data); err != nil {
+	n, err := tmpFile.Write(data)
+	if err != nil {
 		return fmt.Errorf("config: write temp file in %q: %w", dir, err)
+	}
+	if n != len(data) {
+		return fmt.Errorf("config: write temp file in %q: %w", dir, io.ErrShortWrite)
 	}
 	if err := tmpFile.Sync(); err != nil {
 		return fmt.Errorf("config: sync temp file in %q: %w", dir, err)
@@ -421,7 +431,7 @@ func Save(dir string, cfg Config) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("config: close temp file in %q: %w", dir, err)
 	}
-	if err := root.Rename(tmpName, FileName); err != nil {
+	if err := commitTempInRoot(root, tmpName); err != nil {
 		return fmt.Errorf("config: commit %s in %q: %w", FileName, dir, err)
 	}
 	committed = true
@@ -435,6 +445,74 @@ func SaveDefault(cfg Config) error {
 		return err
 	}
 	return Save(dir, cfg)
+}
+
+func validateConfigFileInfo(info fs.FileInfo, dir string) error {
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("config: %s in %q is not a regular file", FileName, dir)
+	}
+	if info.Size() > MaxConfigBytes {
+		return fmt.Errorf(
+			"%w: %s in %q has size %d bytes (max %d)",
+			ErrConfigTooLarge,
+			FileName,
+			dir,
+			info.Size(),
+			MaxConfigBytes,
+		)
+	}
+	return nil
+}
+
+func commitTempInRoot(root *os.Root, tmpName string) error {
+	err := root.Rename(tmpName, FileName)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+
+	// On Windows, antivirus scanners, Search Indexer, or cloud-sync clients can
+	// briefly hold newly written files without FILE_SHARE_DELETE, triggering
+	// transient sharing/access errors during atomic replacement.
+	backoff := 5 * time.Millisecond
+	for range 4 {
+		time.Sleep(backoff)
+		if err = root.Rename(tmpName, FileName); err == nil {
+			return nil
+		}
+		backoff *= 2 // 5ms, 10ms, 20ms, 40ms
+	}
+	return err
+}
+
+func sweepStaleTempFiles(root *os.Root) {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !isConfigTempName(name) {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if time.Since(info.ModTime()) >= staleTempMaxAge {
+			_ = root.Remove(name)
+		}
+	}
+}
+
+func isConfigTempName(name string) bool {
+	const prefix = "." + FileName + "."
+	const suffix = ".tmp"
+	mid, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	token, ok := strings.CutSuffix(mid, suffix)
+	return ok && len(token) > 0
 }
 
 func createTempInRoot(root *os.Root) (*os.File, string, error) {
