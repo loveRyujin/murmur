@@ -41,6 +41,9 @@ type Runtime interface {
 	OpenWindow(cfg vivaapp.Config, canvas *gfx.Canvas) (Window, error)
 	OpenPageWindow(cfg vivaapp.Config, page ui.PageConfig) (Window, error)
 	AddStatusItem(cfg vivaapp.StatusItemConfig) (tray.StatusItemSink, error)
+	// Wake triggers inv.Invalidate() so Viva wakes the owning window's OnWake
+	// callback on the UI thread without allocating or queuing closures.
+	Wake(inv *vivaapp.Invalidator)
 	Post(fn func())
 	Quit()
 }
@@ -62,7 +65,11 @@ func (r *VivaRuntime) OpenWindow(cfg vivaapp.Config, canvas *gfx.Canvas) (Window
 	if r == nil || r.App == nil {
 		return nil, ErrNilApplication
 	}
-	return r.App.OpenWindow(cfg, canvas)
+	win, err := r.App.OpenWindow(cfg, canvas)
+	if err != nil || win == nil {
+		return nil, err
+	}
+	return win, nil
 }
 
 // OpenPageWindow opens a retained Viva UI page window via [ui.OpenWindow].
@@ -70,7 +77,11 @@ func (r *VivaRuntime) OpenPageWindow(cfg vivaapp.Config, page ui.PageConfig) (Wi
 	if r == nil || r.App == nil {
 		return nil, ErrNilApplication
 	}
-	return ui.OpenWindow(r.App, cfg, page)
+	win, err := ui.OpenWindow(r.App, cfg, page)
+	if err != nil || win == nil {
+		return nil, err
+	}
+	return win, nil
 }
 
 // AddStatusItem creates a native taskbar/menu-bar status item on r.App.
@@ -78,7 +89,20 @@ func (r *VivaRuntime) AddStatusItem(cfg vivaapp.StatusItemConfig) (tray.StatusIt
 	if r == nil || r.App == nil {
 		return nil, ErrNilApplication
 	}
-	return r.App.AddStatusItem(cfg)
+	item, err := r.App.AddStatusItem(cfg)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+// Wake calls inv.Invalidate() to schedule a zero-allocation OnWake callback on
+// Viva's UI thread for the window owning inv.
+func (r *VivaRuntime) Wake(inv *vivaapp.Invalidator) {
+	if r == nil || r.App == nil || inv == nil {
+		return
+	}
+	inv.Invalidate()
 }
 
 // Post schedules fn to execute on Viva's main event-loop thread.
@@ -107,5 +131,9 @@ func (o runtimeWidgetOpener) OpenWindow(cfg vivaapp.Config, page ui.PageConfig) 
 	if o.rt == nil {
 		return nil, ErrNilRuntime
 	}
-	return o.rt.OpenPageWindow(cfg, page)
+	win, err := o.rt.OpenPageWindow(cfg, page)
+	if err != nil || win == nil {
+		return nil, err
+	}
+	return win, nil
 }

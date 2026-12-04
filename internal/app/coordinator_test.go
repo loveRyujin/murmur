@@ -176,6 +176,13 @@ func (r *fakeRuntime) AddStatusItem(cfg vivaapp.StatusItemConfig) (tray.StatusIt
 	return item, nil
 }
 
+func (r *fakeRuntime) Wake(inv *vivaapp.Invalidator) {
+	if inv == nil {
+		return
+	}
+	inv.Invalidate()
+}
+
 func (r *fakeRuntime) Post(fn func()) {
 	if fn == nil {
 		return
