@@ -8,46 +8,75 @@ import (
 	"murmur/internal/tray"
 )
 
-func BenchmarkPainter_RenderRGBA_Bars(b *testing.B) {
-	p := tray.NewPainter()
+func BenchmarkPainter_RenderCacheHit(b *testing.B) {
 	snap := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 48},
-		Memory: collector.MemoryMetrics{UsedPercent: 74},
+		CPU:    collector.CPUMetrics{TotalPercent: 42},
+		Memory: collector.MemoryMetrics{UsedPercent: 68},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   420 * tray.BytesPerKB,
+			DownloadBytesPerSec: 2.4 * tray.BytesPerMB,
+		},
 	}
-	b.ReportAllocs()
 
-	for b.Loop() {
-		snap.CPU.TotalPercent = float32(int(snap.CPU.TotalPercent+1) % 101)
-		_, _ = p.RenderRGBA(model.StyleBars, snap)
+	for _, style := range model.AllTrayStyles() {
+		b.Run(style.String(), func(b *testing.B) {
+			p := tray.NewPainter()
+			_, _, _ = p.Render(style, snap)
+			b.ReportAllocs()
+
+			for b.Loop() {
+				_, _, _ = p.Render(style, snap)
+			}
+		})
 	}
 }
 
-func BenchmarkPainter_RenderRGBA_Ring(b *testing.B) {
-	p := tray.NewPainter()
-	snap := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 62},
-		Memory: collector.MemoryMetrics{UsedPercent: 85},
-	}
-	b.ReportAllocs()
+func BenchmarkPainter_RenderRGBA(b *testing.B) {
+	for _, style := range model.AllTrayStyles() {
+		b.Run(style.String(), func(b *testing.B) {
+			p := tray.NewPainter()
+			var tick int
+			b.ReportAllocs()
 
-	for b.Loop() {
-		snap.CPU.TotalPercent = float32(int(snap.CPU.TotalPercent+1) % 101)
-		_, _ = p.RenderRGBA(model.StyleRing, snap)
+			for b.Loop() {
+				tick++
+				pct := float32(tick % 101)
+				snap := collector.Snapshot{
+					CPU:    collector.CPUMetrics{TotalPercent: pct},
+					Memory: collector.MemoryMetrics{UsedPercent: 100 - pct},
+					Network: collector.NetworkMetrics{
+						UploadBytesPerSec:   float64(tick%999) * tray.BytesPerKB,
+						DownloadBytesPerSec: float64((tick*7)%999) * tray.BytesPerMB,
+					},
+				}
+				_, _ = p.RenderRGBA(style, snap)
+			}
+		})
 	}
 }
 
-func BenchmarkPainter_RenderPNG_Bars(b *testing.B) {
-	p := tray.NewPainter()
-	snap := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 48},
-		Memory: collector.MemoryMetrics{UsedPercent: 74},
-	}
-	// Warm encoder buffer pool once outside timed loop.
-	_, _, _ = p.Render(model.StyleBars, snap)
-	b.ReportAllocs()
+func BenchmarkPainter_RenderPNGDirty(b *testing.B) {
+	for _, style := range model.AllTrayStyles() {
+		b.Run(style.String(), func(b *testing.B) {
+			p := tray.NewPainter()
+			var tick int
+			// Warm encoder buffer pool once before measurement.
+			_, _, _ = p.Render(style, collector.Snapshot{})
+			b.ReportAllocs()
 
-	for b.Loop() {
-		snap.CPU.TotalPercent = float32(int(snap.CPU.TotalPercent+1) % 101)
-		_, _, _ = p.Render(model.StyleBars, snap)
+			for b.Loop() {
+				tick++
+				pct := float32(tick % 101)
+				snap := collector.Snapshot{
+					CPU:    collector.CPUMetrics{TotalPercent: pct},
+					Memory: collector.MemoryMetrics{UsedPercent: 100 - pct},
+					Network: collector.NetworkMetrics{
+						UploadBytesPerSec:   float64(tick%999) * tray.BytesPerKB,
+						DownloadBytesPerSec: float64((tick*7)%999) * tray.BytesPerMB,
+					},
+				}
+				_, _, _ = p.Render(style, snap)
+			}
+		})
 	}
 }

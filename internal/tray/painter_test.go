@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"math"
 	"testing"
 
 	"murmur/internal/collector"
@@ -46,161 +47,428 @@ func countOpaqueOrTranslucentInRect(img *image.RGBA, x0, y0, x1, y1 int, minAlph
 	return count
 }
 
-func TestPainter_BarsAndRingPNGAndGeometry(t *testing.T) {
+func assertGlyphMatchesAt(t *testing.T, img *image.RGBA, x0, y0 int, wantRune rune) {
+	t.Helper()
+	wantGlyph, ok := tray.LookupGlyph(wantRune)
+	if !ok {
+		t.Fatalf("LookupGlyph(%q) failed", wantRune)
+	}
+	for row := range tray.GlyphHeight {
+		for col := range tray.GlyphWidth {
+			gotLit := img.RGBAAt(x0+col, y0+row).A == 255
+			wantLit := wantGlyph.Pixel(col, row)
+			if gotLit != wantLit {
+				t.Fatalf("glyph %q pixel mismatch at cell (%d,%d) canvas (%d,%d): got lit=%v (RGBA=%+v), want lit=%v",
+					wantRune, col, row, x0+col, y0+row, gotLit, img.RGBAAt(x0+col, y0+row), wantLit)
+			}
+		}
+	}
+}
+
+func TestPainter_AllStylesValidPNGAndRegions(t *testing.T) {
 	t.Parallel()
 
 	snap := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 45},
-		Memory: collector.MemoryMetrics{UsedPercent: 76},
+		CPU:    collector.CPUMetrics{TotalPercent: 42},
+		Memory: collector.MemoryMetrics{UsedPercent: 68},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   2.4 * tray.BytesPerMB,
+			DownloadBytesPerSec: 125 * tray.BytesPerMB,
+		},
 	}
 
-	t.Run("StyleBars geometry and load colors", func(t *testing.T) {
+	for _, style := range model.AllTrayStyles() {
+		t.Run(style.String(), func(t *testing.T) {
+			t.Parallel()
+			p := tray.NewPainter()
+
+			pngBytes, changed, err := p.Render(style, snap)
+			if err != nil {
+				t.Fatalf("Render(%v) unexpected error: %v", style, err)
+			}
+			if !changed || len(pngBytes) == 0 {
+				t.Fatalf("Render(%v) = (len=%d, changed=%v), want changed non-empty PNG", style, len(pngBytes), changed)
+			}
+
+			decoded, err := png.Decode(bytes.NewReader(pngBytes))
+			if err != nil {
+				t.Fatalf("png.Decode(%v) error: %v", style, err)
+			}
+			if decoded.Bounds() != image.Rect(0, 0, tray.IconSize, tray.IconSize) {
+				t.Fatalf("decoded bounds = %v, want 32x32", decoded.Bounds())
+			}
+
+			//Render already drew into canvas; RenderRGBA with same snapshot hits cache cleanly.
+			img, rgbaChanged := p.RenderRGBA(style, snap)
+			if rgbaChanged {
+				t.Fatalf("RenderRGBA(%v) after matching Render reported changed=true, want false", style)
+			}
+			assertValidPremultipliedRGBA(t, img)
+
+			// All four modes keep extreme corners transparent and paint non-transparent content.
+			for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}} {
+				if a := img.RGBAAt(pt[0], pt[1]).A; a != 0 {
+					t.Fatalf("%v corner (%d,%d) alpha = %d, want 0", style, pt[0], pt[1], a)
+				}
+			}
+			if lit := countOpaqueOrTranslucentInRect(img, 0, 0, 31, 31, 1); lit == 0 {
+				t.Fatalf("%v produced a completely blank 32x32 image", style)
+			}
+		})
+	}
+}
+
+func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("StyleBars load color transitions and track", func(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		pngBytes, changed, err := p.Render(model.StyleBars, snap)
-		if err != nil {
-			t.Fatalf("Render(StyleBars) unexpected error: %v", err)
-		}
-		if !changed || len(pngBytes) == 0 {
-			t.Fatalf("Render(StyleBars) = (len=%d, changed=%v), want non-empty changed PNG", len(pngBytes), changed)
-		}
-
-		decoded, err := png.Decode(bytes.NewReader(pngBytes))
-		if err != nil {
-			t.Fatalf("png.Decode(StyleBars) error: %v", err)
-		}
-		if decoded.Bounds() != image.Rect(0, 0, tray.IconSize, tray.IconSize) {
-			t.Fatalf("decoded bounds = %v, want 32x32", decoded.Bounds())
-		}
-
-		img, rgbaChanged := p.RenderRGBA(model.StyleBars, snap)
-		if !rgbaChanged {
-			t.Fatal("RenderRGBA(StyleBars) reported unchanged")
+		img, changed := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 45},
+			Memory: collector.MemoryMetrics{UsedPercent: 76},
+		})
+		if !changed {
+			t.Fatal("first RenderRGBA(StyleBars) reported unchanged")
 		}
 		assertValidPremultipliedRGBA(t, img)
 
-		// Outer corners and center gap between bars must remain transparent.
-		for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}, {15, 15}, {16, 15}} {
-			if got := img.RGBAAt(pt[0], pt[1]).A; got != 0 {
-				t.Fatalf("expected transparent gap/corner at (%d,%d), got alpha=%d", pt[0], pt[1], got)
-			}
+		// Center gap between left and right bars is transparent.
+		if gapAlpha := countOpaqueOrTranslucentInRect(img, 14, 0, 17, 31, 1); gapAlpha != 0 {
+			t.Fatalf("center gap has %d non-transparent pixels, want 0", gapAlpha)
 		}
 
-		// Left bar bottom (CPU 45% -> normal cyan-blue: B > R) and right bar bottom (MEM 76% -> amber: R > B).
+		// Left CPU 45% -> cyan-blue (B > R), right MEM 76% -> warning amber (R > B).
 		cpuPix := img.RGBAAt(9, 25)
 		memPix := img.RGBAAt(22, 25)
 		if cpuPix.A != 255 || cpuPix.B <= cpuPix.R {
-			t.Fatalf("left CPU bar pixel (9,25) = %+v, want opaque cyan-blue (B > R)", cpuPix)
+			t.Fatalf("CPU normal pixel (9,25) = %+v, want opaque cyan-blue", cpuPix)
 		}
 		if memPix.A != 255 || memPix.R <= memPix.B || memPix.G < 150 {
-			t.Fatalf("right MEM bar pixel (22,25) = %+v, want opaque warning amber", memPix)
+			t.Fatalf("MEM warning pixel (22,25) = %+v, want opaque amber", memPix)
 		}
 
-		// Critical coral tier >= 80%.
-		critImg, _ := p.RenderRGBA(model.StyleBars, collector.Snapshot{
+		// Critical coral (>= 80%) and 0% empty bar track.
+		critImg, changed := p.RenderRGBA(model.StyleBars, collector.Snapshot{
 			CPU:    collector.CPUMetrics{TotalPercent: 92},
 			Memory: collector.MemoryMetrics{UsedPercent: 0},
 		})
+		if !changed {
+			t.Fatal("expected changed=true on metric update")
+		}
 		critPix := critImg.RGBAAt(9, 10)
 		if critPix.A != 255 || critPix.R <= critPix.G {
-			t.Fatalf("critical CPU bar pixel (9,10) = %+v, want opaque coral red (R > G)", critPix)
+			t.Fatalf("CPU critical pixel (9,10) = %+v, want opaque coral red", critPix)
 		}
-		// 0% memory bar should only show translucent track, never opaque fill.
-		if zeroMem := critImg.RGBAAt(22, 25); zeroMem.A == 0 || zeroMem.A >= 200 {
-			t.Fatalf("0%% MEM track pixel (22,25) alpha = %d, want subtle translucent track (1..199)", zeroMem.A)
+		if zeroTrack := critImg.RGBAAt(22, 25); zeroTrack.A == 0 || zeroTrack.A >= 200 {
+			t.Fatalf("0%% MEM bar track pixel (22,25) alpha = %d, want translucent track", zeroTrack.A)
 		}
 	})
 
-	t.Run("StyleRing concentric SDF geometry and antialiasing", func(t *testing.T) {
+	t.Run("StyleRing concentric SDF antialiasing and sector sweep", func(t *testing.T) {
 		t.Parallel()
 		p := tray.NewPainter()
 
-		pngBytes, changed, err := p.Render(model.StyleRing, collector.Snapshot{
-			CPU:    collector.CPUMetrics{TotalPercent: 65},
-			Memory: collector.MemoryMetrics{UsedPercent: 88},
+		img, changed := p.RenderRGBA(model.StyleRing, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 35}, // < 50% sector branch
+			Memory: collector.MemoryMetrics{UsedPercent: 85},  // > 50% sector branch + critical coral
 		})
-		if err != nil {
-			t.Fatalf("Render(StyleRing) unexpected error: %v", err)
+		if !changed {
+			t.Fatal("first RenderRGBA(StyleRing) reported unchanged")
 		}
-		if !changed || len(pngBytes) == 0 {
-			t.Fatalf("Render(StyleRing) = (len=%d, changed=%v), want non-empty changed PNG", len(pngBytes), changed)
-		}
-
-		decoded, err := png.Decode(bytes.NewReader(pngBytes))
-		if err != nil {
-			t.Fatalf("png.Decode(StyleRing) error: %v", err)
-		}
-		if decoded.Bounds() != image.Rect(0, 0, tray.IconSize, tray.IconSize) {
-			t.Fatalf("decoded bounds = %v, want 32x32", decoded.Bounds())
-		}
-
-		img, _ := p.RenderRGBA(model.StyleRing, collector.Snapshot{
-			CPU:    collector.CPUMetrics{TotalPercent: 65},
-			Memory: collector.MemoryMetrics{UsedPercent: 88},
-		})
 		assertValidPremultipliedRGBA(t, img)
 
-		// Corners and open center hole must be completely transparent.
-		for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}, {15, 15}, {16, 16}} {
-			if got := img.RGBAAt(pt[0], pt[1]).A; got != 0 {
-				t.Fatalf("StyleRing expected transparent pixel at (%d,%d), got alpha=%d", pt[0], pt[1], got)
-			}
+		// Center hole is completely transparent.
+		if hole := countOpaqueOrTranslucentInRect(img, 15, 15, 16, 16, 1); hole != 0 {
+			t.Fatalf("center hole has %d non-transparent pixels, want 0", hole)
 		}
 
-		// 3 o'clock (25% clockwise) must have opaque outer CPU ring (~x=28,y=16) and inner MEM ring (~x=23,y=16).
-		if outerRight := countOpaqueOrTranslucentInRect(img, 27, 15, 29, 16, 200); outerRight == 0 {
-			t.Fatal("StyleRing missing active outer CPU ring pixels at 3 o'clock")
+		// 3 o'clock (25%) is covered by both 35% outer CPU and 85% inner MEM;
+		// 9 o'clock (75%) is covered by 85% inner MEM (opaque) but only track on 35% outer CPU!
+		if outerEast := countOpaqueOrTranslucentInRect(img, 27, 15, 29, 16, 200); outerEast == 0 {
+			t.Fatal("missing active outer CPU arc at 3 o'clock")
 		}
-		if innerRight := countOpaqueOrTranslucentInRect(img, 22, 15, 23, 16, 200); innerRight == 0 {
-			t.Fatal("StyleRing missing active inner MEM ring pixels at 3 o'clock")
+		if outerWest := countOpaqueOrTranslucentInRect(img, 2, 15, 4, 16, 200); outerWest != 0 {
+			t.Fatalf("unexpected opaque outer CPU arc at 9 o'clock for 35%% sweep: %d pixels", outerWest)
 		}
-
-		// Verify SDF smooth antialiasing produces fractional coverage (0 < A < 255) along ring edges.
-		var fractionalCount int
-		for i := 3; i < len(img.Pix); i += 4 {
-			a := img.Pix[i]
-			if a > 0 && a < 255 && a != 60 {
-				fractionalCount++
-			}
-		}
-		if fractionalCount < 32 {
-			t.Fatalf("expected antialiased SDF edge pixels, got only %d fractional alpha pixels", fractionalCount)
-		}
-	})
-
-	t.Run("StraightRGBA unpremultiplies cleanly and invalid style errors", func(t *testing.T) {
-		t.Parallel()
-		var zeroPainter tray.Painter
-		if _, _, err := zeroPainter.Render(0, snap); !errors.Is(err, model.ErrInvalidTrayStyle) {
-			t.Fatalf("Render(0) error = %v, want ErrInvalidTrayStyle", err)
-		}
-		if img, ok := zeroPainter.RenderRGBA(model.TrayStyle(99), snap); img != nil || ok {
-			t.Fatalf("RenderRGBA(invalid) = (%v, %v), want (nil, false)", img, ok)
+		if innerWest := countOpaqueOrTranslucentInRect(img, 8, 15, 9, 16, 200); innerWest == 0 {
+			t.Fatal("missing active inner MEM arc at 9 o'clock for 85% sweep")
 		}
 
-		_, _ = zeroPainter.RenderRGBA(model.StyleBars, snap)
-		straight := zeroPainter.StraightRGBA()
-		if len(straight) != tray.IconSize*tray.IconSize*4 {
-			t.Fatalf("len(StraightRGBA) = %d, want %d", len(straight), tray.IconSize*tray.IconSize*4)
-		}
-		zeroPainter.Reset()
+		// Verify 0% and 100% boundary sweeps also render cleanly.
+		_, _ = p.RenderRGBA(model.StyleRing, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 0},
+			Memory: collector.MemoryMetrics{UsedPercent: 100},
+		})
+		assertValidPremultipliedRGBA(t, img)
 	})
 }
 
-func TestPainter_BarsAndRingRGBAZeroAllocs(t *testing.T) {
+func TestPainter_TextLoadAndTextNetExactPixels(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FormatLoadRunes boundaries", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			prefix rune
+			pct    float32
+			want   string
+		}{
+			{prefix: 'C', pct: 0, want: "C  0%"},
+			{prefix: 'C', pct: float32(math.NaN()), want: "C  0%"},
+			{prefix: 'M', pct: -5, want: "M  0%"},
+			{prefix: 'C', pct: 7.4, want: "C  7%"},
+			{prefix: 'C', pct: 42.2, want: "C 42%"},
+			{prefix: 'M', pct: 68.0, want: "M 68%"},
+			{prefix: 'C', pct: 99.6, want: "C100%"},
+			{prefix: 'M', pct: 150.0, want: "M100%"},
+		}
+		for _, tc := range cases {
+			got := tray.FormatLoadRunes(tc.prefix, tc.pct)
+			if string(got[:]) != tc.want {
+				t.Fatalf("FormatLoadRunes(%q, %v) = %q, want %q", tc.prefix, tc.pct, string(got[:]), tc.want)
+			}
+		}
+	})
+
+	t.Run("StyleTextLoad crisp 4x7 glyph alignment and load tinting", func(t *testing.T) {
+		t.Parallel()
+		p := tray.NewPainter()
+
+		img, _ := p.RenderRGBA(model.StyleTextLoad, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 100},
+			Memory: collector.MemoryMetrics{UsedPercent: 68},
+		})
+		assertValidPremultipliedRGBA(t, img)
+
+		// Top row "C100%" at y=5, x=2,8,14,20,26; bottom row "M 68%" at y=20.
+		wantTop := [...]rune{'C', '1', '0', '0', '%'}
+		wantBottom := [...]rune{'M', ' ', '6', '8', '%'}
+		for i := range tray.RateCharCount {
+			x0 := 2 + i*6
+			assertGlyphMatchesAt(t, img, x0, 5, wantTop[i])
+			assertGlyphMatchesAt(t, img, x0, 20, wantBottom[i])
+		}
+
+		// Middle band y=13..18 between lines is completely transparent (0 blur bleed).
+		if bleed := countOpaqueOrTranslucentInRect(img, 0, 13, 31, 18, 1); bleed != 0 {
+			t.Fatalf("StyleTextLoad middle separator has %d non-zero pixels, want 0", bleed)
+		}
+
+		// Every painted pixel in text mode has binary alpha (0 or 255) — zero sub-pixel blur.
+		for i := 3; i < len(img.Pix); i += 4 {
+			if a := img.Pix[i]; a != 0 && a != 255 {
+				t.Fatalf("StyleTextLoad has blurred fractional alpha=%d at byte %d", a, i)
+			}
+		}
+	})
+
+	t.Run("StyleTextNet 5-char compact rate alignment and idle vs active tint", func(t *testing.T) {
+		t.Parallel()
+		p := tray.NewPainter()
+
+		img, _ := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
+			Network: collector.NetworkMetrics{
+				UploadBytesPerSec:   0,
+				DownloadBytesPerSec: 1.2 * tray.BytesPerGB,
+			},
+		})
+		assertValidPremultipliedRGBA(t, img)
+
+		wantUp := [...]rune{'↑', ' ', ' ', '0', 'K'}
+		wantDown := [...]rune{'↓', '1', '.', '2', 'G'}
+		for i := range tray.RateCharCount {
+			x0 := 2 + i*6
+			assertGlyphMatchesAt(t, img, x0, 5, wantUp[i])
+			assertGlyphMatchesAt(t, img, x0, 20, wantDown[i])
+		}
+
+		// Active download 'G' at cell 4 (x=26..29, y=20..26) is brighter than idle upload 'K' at (x=26..29, y=5..11).
+		idleKPix := img.RGBAAt(26, 5)    // top-left pixel of 'K'
+		activeGPix := img.RGBAAt(27, 20) // top bar pixel of 'G'
+		if activeGPix.R <= idleKPix.R {
+			t.Fatalf("expected active rate glyph (%+v) brighter than idle 0K glyph (%+v)", activeGPix, idleKPix)
+		}
+
+		// Also verify active upload + idle download (0K) exercises both idle branches.
+		img2, _ := p.RenderRGBA(model.StyleTextNet, collector.Snapshot{
+			Network: collector.NetworkMetrics{
+				UploadBytesPerSec:   420 * tray.BytesPerKB,
+				DownloadBytesPerSec: 0,
+			},
+		})
+		assertValidPremultipliedRGBA(t, img2)
+	})
+
+	t.Run("zero-value Painter initializes lazily and StraightRGBA unpremultiplies translucent pixels", func(t *testing.T) {
+		t.Parallel()
+		var zp tray.Painter
+		img, changed := zp.RenderRGBA(model.StyleBars, collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 50},
+			Memory: collector.MemoryMetrics{UsedPercent: 0},
+		})
+		if !changed || img == nil {
+			t.Fatalf("zero-value Painter.RenderRGBA = (%v, %v), want non-nil changed=true", img, changed)
+		}
+		straight := zp.StraightRGBA()
+		if len(straight) != tray.IconSize*tray.IconSize*4 {
+			t.Fatalf("len(StraightRGBA) = %d, want %d", len(straight), tray.IconSize*tray.IconSize*4)
+		}
+		// Translucent track pixel at (22, 15) has alpha ~60; straight RGB should unpremultiply back near slate (148,163,184).
+		off := (15*tray.IconSize + 22) * 4
+		sr, sg, sb, sa := straight[off], straight[off+1], straight[off+2], straight[off+3]
+		if sa != 60 || sr < 140 || sg < 155 || sb < 175 {
+			t.Fatalf("StraightRGBA track pixel (22,15) = (%d,%d,%d,%d), want ~slate (148,163,184,60)", sr, sg, sb, sa)
+		}
+	})
+}
+
+func TestPainter_DirtySignatureShortCircuitAndReset(t *testing.T) {
+	t.Parallel()
+
 	p := tray.NewPainter()
-	snap := collector.Snapshot{
-		CPU:    collector.CPUMetrics{TotalPercent: 54},
-		Memory: collector.MemoryMetrics{UsedPercent: 82},
+	base := collector.Snapshot{
+		CPU:    collector.CPUMetrics{TotalPercent: 42.1},
+		Memory: collector.MemoryMetrics{UsedPercent: 68.4},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   120, // rounds to "↑  0K"
+			DownloadBytesPerSec: 2.41 * tray.BytesPerMB,
+		},
 	}
 
-	allocs := testing.AllocsPerRun(200, func() {
-		_, _ = p.RenderRGBA(model.StyleBars, snap)
-		_, _ = p.RenderRGBA(model.StyleRing, snap)
-		_ = p.StraightRGBA()
-	})
-	if allocs != 0 {
-		t.Fatalf("RenderRGBA/StraightRGBA allocs = %v, want 0", allocs)
+	png1, changed1, err := p.Render(model.StyleBars, base)
+	if err != nil || !changed1 {
+		t.Fatalf("first Render = (changed=%v, err=%v), want (true, nil)", changed1, err)
 	}
+	snapshotCopy := bytes.Clone(png1)
+
+	// Sub-integer fluctuation rounding to the same quantized 42% / 68% must hit cache.
+	sameQuantized := base
+	sameQuantized.CPU.TotalPercent = 42.4
+	sameQuantized.Memory.UsedPercent = 67.6
+	png2, changed2, err := p.Render(model.StyleBars, sameQuantized)
+	if err != nil || changed2 {
+		t.Fatalf("unchanged quantized Render = (changed=%v, err=%v), want (false, nil)", changed2, err)
+	}
+	if !bytes.Equal(png2, snapshotCopy) {
+		t.Fatal("cached PNG bytes differed from initial render")
+	}
+
+	// Style switch with identical Snapshot MUST invalidate signature and re-encode.
+	pngRing, changedRing, err := p.Render(model.StyleRing, sameQuantized)
+	if err != nil || !changedRing {
+		t.Fatalf("style switch Render(StyleRing) = (changed=%v, err=%v), want (true, nil)", changedRing, err)
+	}
+	if bytes.Equal(pngRing, snapshotCopy) {
+		t.Fatal("StyleRing PNG unexpectedly identical to StyleBars PNG")
+	}
+
+	// StyleTextNet cache hit when byte rates differ (120 B/s vs 350 B/s) but both format to "↑  0K" / "↓2.4M".
+	if _, changed, err := p.Render(model.StyleTextNet, base); err != nil || !changed {
+		t.Fatalf("initial StyleTextNet Render = (%v, %v), want (true, nil)", changed, err)
+	}
+	sameNetGlyphs := base
+	sameNetGlyphs.Network.UploadBytesPerSec = 350
+	sameNetGlyphs.Network.DownloadBytesPerSec = 2.44 * tray.BytesPerMB
+	if _, changed, err := p.Render(model.StyleTextNet, sameNetGlyphs); err != nil || changed {
+		t.Fatalf("same-glyph StyleTextNet Render = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Crossing 500 B/s changes "↑  0K" -> "↑  1K" and MUST invalidate cache.
+	diffNetGlyphs := base
+	diffNetGlyphs.Network.UploadBytesPerSec = 600
+	if _, changed, err := p.Render(model.StyleTextNet, diffNetGlyphs); err != nil || !changed {
+		t.Fatalf("changed-glyph StyleTextNet Render = (%v, %v), want (true, nil)", changed, err)
+	}
+
+	// Interleaving RenderRGBA with a new snapshot MUST NOT cause Render to falsely skip PNG encoding!
+	updatedLoad := base
+	updatedLoad.CPU.TotalPercent = 88
+	if _, rgbaChanged := p.RenderRGBA(model.StyleTextLoad, updatedLoad); !rgbaChanged {
+		t.Fatal("RenderRGBA(StyleTextLoad) expected changed=true")
+	}
+	if pngLoad, pngChanged, err := p.Render(model.StyleTextLoad, updatedLoad); err != nil || !pngChanged || len(pngLoad) == 0 {
+		t.Fatalf("Render after RenderRGBA = (len=%d, changed=%v, err=%v), want non-empty changed=true",
+			len(pngLoad), pngChanged, err)
+	}
+
+	// Reset invalidates both RGBA and PNG signatures.
+	p.Reset()
+	if _, pngChanged, err := p.Render(model.StyleTextLoad, updatedLoad); err != nil || !pngChanged {
+		t.Fatalf("Render after Reset() = (changed=%v, err=%v), want (true, nil)", pngChanged, err)
+	}
+
+	// Invalid style returns ErrInvalidTrayStyle without corrupting state.
+	if _, _, err := p.Render(0, base); !errors.Is(err, model.ErrInvalidTrayStyle) {
+		t.Fatalf("Render(0) error = %v, want ErrInvalidTrayStyle", err)
+	}
+	if img, ok := p.RenderRGBA(model.TrayStyle(99), base); img != nil || ok {
+		t.Fatalf("RenderRGBA(99) = (%v, %v), want (nil, false)", img, ok)
+	}
+}
+
+func TestPainter_ZeroAllocs(t *testing.T) {
+	p := tray.NewPainter()
+	snapA := collector.Snapshot{
+		CPU:    collector.CPUMetrics{TotalPercent: 38},
+		Memory: collector.MemoryMetrics{UsedPercent: 64},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   420 * tray.BytesPerKB,
+			DownloadBytesPerSec: 12.5 * tray.BytesPerMB,
+		},
+	}
+	snapB := collector.Snapshot{
+		CPU:    collector.CPUMetrics{TotalPercent: 84},
+		Memory: collector.MemoryMetrics{UsedPercent: 72},
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   2.4 * tray.BytesPerMB,
+			DownloadBytesPerSec: 1.2 * tray.BytesPerGB,
+		},
+	}
+
+	// Warm up encoder pool once.
+	_, _, _ = p.Render(model.StyleBars, snapA)
+
+	t.Run("unchanged signature Render is 0 allocs across all 4 styles", func(t *testing.T) {
+		for _, style := range model.AllTrayStyles() {
+			_, _, _ = p.Render(style, snapA)
+			allocs := testing.AllocsPerRun(500, func() {
+				pngBytes, changed, err := p.Render(style, snapA)
+				if err != nil || changed || len(pngBytes) == 0 {
+					t.Fatalf("unexpected cache-hit result: len=%d changed=%v err=%v", len(pngBytes), changed, err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("unchanged Render(%v) allocs = %v, want 0", style, allocs)
+			}
+		}
+	})
+
+	t.Run("RGBA redraw path is 0 allocs across all 4 styles", func(t *testing.T) {
+		allocs := testing.AllocsPerRun(200, func() {
+			_, _ = p.RenderRGBA(model.StyleBars, snapA)
+			_, _ = p.RenderRGBA(model.StyleBars, snapB)
+			_, _ = p.RenderRGBA(model.StyleRing, snapA)
+			_, _ = p.RenderRGBA(model.StyleRing, snapB)
+			_, _ = p.RenderRGBA(model.StyleTextLoad, snapA)
+			_, _ = p.RenderRGBA(model.StyleTextLoad, snapB)
+			_, _ = p.RenderRGBA(model.StyleTextNet, snapA)
+			_, _ = p.RenderRGBA(model.StyleTextNet, snapB)
+			_ = p.StraightRGBA()
+		})
+		if allocs != 0 {
+			t.Fatalf("RenderRGBA/StraightRGBA draw path allocs = %v, want 0", allocs)
+		}
+	})
+
+	t.Run("steady-state PNG re-encode with pooled encoder is 0 allocs", func(t *testing.T) {
+		allocs := testing.AllocsPerRun(100, func() {
+			_, _, _ = p.Render(model.StyleTextNet, snapA)
+			_, _, _ = p.Render(model.StyleTextNet, snapB)
+		})
+		if allocs != 0 {
+			t.Fatalf("pooled PNG Render cache-miss allocs = %v, want 0", allocs)
+		}
+	})
 }

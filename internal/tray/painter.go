@@ -24,6 +24,13 @@ const (
 
 	initialPNGCap = 2048
 	trackAlpha    = 60
+
+	// 5-character 4x7 text grid coordinates on the 32x32 canvas:
+	// 5 * 4px glyphs + 4 * 2px gaps = 28px width, centered with 2px left/right margins.
+	textStartX  = 2
+	textStrideX = GlyphWidth + 2 // 6px per character cell
+	textTopY    = 5              // rows 5..11 (upper half < 16)
+	textBottomY = 20             // rows 20..26 (lower half >= 16)
 )
 
 type rgbColor struct {
@@ -36,6 +43,8 @@ var (
 	colorNormalMem  = rgbColor{r: 45, g: 212, b: 191}  // Cyan-teal (#2DD4BF)
 	colorWarnAmber  = rgbColor{r: 251, g: 191, b: 36}  // Warning amber (#FBBF24)
 	colorCritCoral  = rgbColor{r: 248, g: 113, b: 113} // Critical coral (#F87171)
+	colorTextBright = rgbColor{r: 226, g: 232, b: 240} // Crisp ice-white (#E2E8F0)
+	colorTextMuted  = rgbColor{r: 148, g: 163, b: 184} // Idle muted slate (#94A3B8)
 )
 
 // noCopy flags accidental value copies under `go vet` copylocks.
@@ -61,7 +70,8 @@ func (p *singleEncoderPool) Put(b *png.EncoderBuffer) {
 }
 
 // Painter renders Murmur's four 32x32 taskbar status icon modes onto a
-// preallocated RGBA canvas and encodes PNG output with reusable buffers.
+// preallocated RGBA canvas and encodes PNG output with reusable buffers and a
+// deterministic uint64 dirty-signature short-circuit.
 //
 // Painter is NOT safe for concurrent use; own and invoke it from a single
 // goroutine. Do not copy a Painter after first use.
@@ -72,6 +82,10 @@ type Painter struct {
 	cachedPNG []byte
 	pool      singleEncoderPool
 	enc       png.Encoder
+	rgbaSig   uint64
+	pngSig    uint64
+	hasRGBA   bool
+	hasPNG    bool
 	straight  [IconSize * IconSize * 4]byte
 }
 
@@ -103,18 +117,59 @@ func (p *Painter) ensureInit() {
 	}
 }
 
-// Reset clears cached render state while retaining preallocated pixel and PNG
-// buffers for subsequent renders.
+// Reset invalidates cached dirty-detection signatures and clears buffered state
+// while retaining preallocated pixel and PNG buffers for subsequent renders.
 func (p *Painter) Reset() {
 	p.ensureInit()
 	clear(p.canvas.Pix)
 	p.pngBuf.Reset()
 	p.cachedPNG = p.cachedPNG[:0]
+	p.rgbaSig = 0
+	p.pngSig = 0
+	p.hasRGBA = false
+	p.hasPNG = false
+}
+
+// quantizedFrame holds the pre-quantized display primitives for a single frame
+// along with its collision-free uint64 visual dirty signature.
+type quantizedFrame struct {
+	sig       uint64
+	cpuPct    int
+	memPct    int
+	upRunes   [RateCharCount]rune
+	downRunes [RateCharCount]rune
+}
+
+func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFrame {
+	var f quantizedFrame
+	styleHeader := uint64(style) << 60
+
+	switch style {
+	case model.StyleBars, model.StyleRing, model.StyleTextLoad:
+		f.cpuPct = quantizePercent(snap.CPU.TotalPercent)
+		f.memPct = quantizePercent(snap.Memory.UsedPercent)
+		f.sig = styleHeader | (uint64(f.cpuPct) << 8) | uint64(f.memPct)
+	case model.StyleTextNet:
+		f.upRunes = FormatCompactRateRunes('↑', snap.Network.UploadBytesPerSec)
+		f.downRunes = FormatCompactRateRunes('↓', snap.Network.DownloadBytesPerSec)
+		var packed uint64
+		for _, r := range f.upRunes {
+			idx, _ := glyphIndex(r)
+			packed = (packed << 5) | uint64(idx&0x1f)
+		}
+		for _, r := range f.downRunes {
+			idx, _ := glyphIndex(r)
+			packed = (packed << 5) | uint64(idx&0x1f)
+		}
+		f.sig = styleHeader | packed
+	}
+	return f
 }
 
 // RenderRGBA renders snap using style onto the reusable 32x32 *image.RGBA
-// canvas and returns (canvas, changed). If style is invalid, RenderRGBA returns
-// (nil, false).
+// canvas and returns (canvas, changed). When the quantized visual signature
+// matches the previous RenderRGBA state, redrawing is skipped and changed is
+// false (0 allocs/op). If style is invalid, RenderRGBA returns (nil, false).
 //
 // The returned *image.RGBA is owned by p and overwritten on subsequent renders;
 // callers must not mutate or retain it across ticks.
@@ -123,24 +178,41 @@ func (p *Painter) RenderRGBA(style model.TrayStyle, snap collector.Snapshot) (*i
 		return nil, false
 	}
 	p.ensureInit()
-	if !p.drawStyle(style, snap) {
-		return nil, false
+
+	frame := quantizeFrame(style, snap)
+	if p.hasRGBA && p.rgbaSig == frame.sig {
+		return p.canvas, false
 	}
+
+	p.drawFrame(style, &frame)
+	p.rgbaSig = frame.sig
+	p.hasRGBA = true
 	return p.canvas, true
 }
 
 // Render renders snap using style and returns the encoded 32x32 PNG bytes,
-// whether the icon changed since the previous Render, and any error.
+// whether the rendered visual signature changed since the previous Render, and
+// any error.
 //
-// The returned byte slice is backed by p's internal cache and remains valid
-// until the next call to Render or Reset.
+// When the quantized visual signature matches the previous Render call, Render
+// immediately returns (cachedPNG, false, nil) with 0 heap allocations. The
+// returned slice aliases p's internal cache and remains valid until the next
+// Render or Reset call.
 func (p *Painter) Render(style model.TrayStyle, snap collector.Snapshot) ([]byte, bool, error) {
 	if !style.Valid() {
 		return nil, false, fmt.Errorf("%w: %d", model.ErrInvalidTrayStyle, uint8(style))
 	}
 	p.ensureInit()
-	if !p.drawStyle(style, snap) {
-		return nil, false, fmt.Errorf("%w: %v", model.ErrInvalidTrayStyle, style)
+
+	frame := quantizeFrame(style, snap)
+	if p.hasPNG && p.pngSig == frame.sig {
+		return p.cachedPNG, false, nil
+	}
+
+	if !p.hasRGBA || p.rgbaSig != frame.sig {
+		p.drawFrame(style, &frame)
+		p.rgbaSig = frame.sig
+		p.hasRGBA = true
 	}
 
 	p.pngBuf.Reset()
@@ -148,6 +220,8 @@ func (p *Painter) Render(style model.TrayStyle, snap collector.Snapshot) ([]byte
 		return nil, false, fmt.Errorf("tray: encode png: %w", err)
 	}
 	p.cachedPNG = append(p.cachedPNG[:0], p.pngBuf.Bytes()...)
+	p.pngSig = frame.sig
+	p.hasPNG = true
 	return p.cachedPNG, true, nil
 }
 
@@ -183,22 +257,25 @@ func (p *Painter) StraightRGBA() []byte {
 	return dst
 }
 
-func (p *Painter) drawStyle(style model.TrayStyle, snap collector.Snapshot) bool {
+// FormatLoadRunes formats a utilization percentage [0, 100] with a single-rune
+// label prefix ('C' or 'M') into a fixed 5-character grid (for example,
+// "C  0%", "C 42%", "C100%").
+func FormatLoadRunes(prefix rune, percent float32) [RateCharCount]rune {
+	return formatRightAligned3(prefix, quantizePercent(percent), '%')
+}
+
+func (p *Painter) drawFrame(style model.TrayStyle, frame *quantizedFrame) {
 	clear(p.canvas.Pix)
 
 	switch style {
 	case model.StyleBars:
-		cpuPct := quantizePercent(snap.CPU.TotalPercent)
-		memPct := quantizePercent(snap.Memory.UsedPercent)
-		p.drawBars(cpuPct, memPct)
-		return true
+		p.drawBars(frame.cpuPct, frame.memPct)
 	case model.StyleRing:
-		cpuPct := quantizePercent(snap.CPU.TotalPercent)
-		memPct := quantizePercent(snap.Memory.UsedPercent)
-		p.drawRings(cpuPct, memPct)
-		return true
-	default:
-		return false
+		p.drawRings(frame.cpuPct, frame.memPct)
+	case model.StyleTextLoad:
+		p.drawTextLoad(frame.cpuPct, frame.memPct)
+	case model.StyleTextNet:
+		p.drawTextNet(frame.upRunes, frame.downRunes)
 	}
 }
 
@@ -215,6 +292,16 @@ func loadColor(pct int, normal rgbColor) rgbColor {
 		return colorWarnAmber
 	}
 	return normal
+}
+
+func loadTextColor(pct int) rgbColor {
+	if pct >= LoadCritPercent {
+		return colorCritCoral
+	}
+	if pct >= LoadWarnPercent {
+		return colorWarnAmber
+	}
+	return colorTextBright
 }
 
 func barFillPixels(pct int) int {
@@ -381,6 +468,78 @@ func (p *Painter) shadeRingPixel(x, y int, px, py, dist float64, spec *ringSpec)
 	arcCov := min(trackCov, clamp01(0.5-dArc))
 	if arcCov > 0 {
 		p.blendPixel(x, y, spec.col, uint8(math.Round(arcCov*255)))
+	}
+}
+
+// drawTextLoad renders dual-line 4x7 integer pixel load text:
+// top line CPU ("C 42%", "C100%"), bottom line MEM ("M 68%").
+func (p *Painter) drawTextLoad(cpuPct, memPct int) {
+	cpuLine := formatRightAligned3('C', cpuPct, '%')
+	memLine := formatRightAligned3('M', memPct, '%')
+
+	p.drawGlyphLine(textTopY, cpuLine, loadColor(cpuPct, colorNormalCPU), loadTextColor(cpuPct))
+	p.drawGlyphLine(textBottomY, memLine, loadColor(memPct, colorNormalMem), loadTextColor(memPct))
+}
+
+// drawTextNet renders dual-line 5-char compact network throughput:
+// top line upload ("↑2.4M"), bottom line download ("↓125M").
+func (p *Painter) drawTextNet(upLine, downLine [RateCharCount]rune) {
+	upValCol := colorTextBright
+	if isIdleRateLine(upLine) {
+		upValCol = colorTextMuted
+	}
+	downValCol := colorTextBright
+	if isIdleRateLine(downLine) {
+		downValCol = colorTextMuted
+	}
+
+	p.drawGlyphLine(textTopY, upLine, colorNormalCPU, upValCol)
+	p.drawGlyphLine(textBottomY, downLine, colorNormalMem, downValCol)
+}
+
+func isIdleRateLine(line [RateCharCount]rune) bool {
+	return line[1] == ' ' && line[2] == ' ' && line[3] == '0' && line[4] == 'K'
+}
+
+func (p *Painter) drawGlyphLine(y0 int, line [RateCharCount]rune, prefixCol, bodyCol rgbColor) {
+	for i, r := range line {
+		g, ok := LookupGlyph(r)
+		if !ok {
+			continue
+		}
+		col := bodyCol
+		if i == 0 {
+			col = prefixCol
+		}
+		x0 := textStartX + i*textStrideX
+		p.drawGlyph(x0, y0, g, col)
+	}
+}
+
+func (p *Painter) drawGlyph(x0, y0 int, g Glyph, col rgbColor) {
+	for row := range GlyphHeight {
+		bits := g[row]
+		if bits == 0 {
+			continue
+		}
+		y := y0 + row
+		if uint(y) >= IconSize {
+			continue
+		}
+		for colIdx := range GlyphWidth {
+			if (bits & (0b1000 >> uint(colIdx))) == 0 {
+				continue
+			}
+			x := x0 + colIdx
+			if uint(x) < IconSize {
+				off := (y*IconSize + x) * 4
+				pix := p.canvas.Pix[off : off+4 : off+4]
+				pix[0] = col.r
+				pix[1] = col.g
+				pix[2] = col.b
+				pix[3] = 255
+			}
+		}
 	}
 }
 
