@@ -15,6 +15,10 @@ const (
 	// DefaultProcessSampleInterval is the on-demand process refresh cadence
 	// while the detail panel is actively displaying a process-aware tab.
 	DefaultProcessSampleInterval = 2 * time.Second
+
+	// DefaultProcessSampleTimeout bounds any individual top-process scan so a
+	// slow OS process enumeration cannot hang indefinitely.
+	DefaultProcessSampleTimeout = 1500 * time.Millisecond
 )
 
 // ProcessProvider supplies on-demand top-process snapshots.
@@ -35,6 +39,8 @@ type ProcessEntry struct {
 // [ProcessMailbox].
 type ProcessSnapshot struct {
 	Timestamp   time.Time
+	CPUReady    bool
+	Unavailable bool
 	TopCPU      [MaxTopProcesses]ProcessEntry
 	TopCPUCount uint8
 	TopMem      [MaxTopProcesses]ProcessEntry
@@ -62,6 +68,8 @@ func (s *ProcessSnapshot) TopMemSlice() []ProcessEntry {
 func fillProcessSnapshot(dst *ProcessSnapshot, src platform.TopProcessesSnapshot) {
 	*dst = ProcessSnapshot{
 		Timestamp:   src.Timestamp,
+		CPUReady:    src.CPUReady,
+		Unavailable: false,
 		TopCPUCount: min(src.TopCPUCount, MaxTopProcesses),
 		TopMemCount: min(src.TopMemCount, MaxTopProcesses),
 	}

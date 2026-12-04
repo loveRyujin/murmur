@@ -59,6 +59,11 @@ type SamplerConfig struct {
 	// (2s); non-zero values below [MinSampleInterval] are clamped.
 	ProcessInterval time.Duration
 
+	// ProcessTimeout bounds each individual demand-gated process scan. Zero
+	// defaults to [DefaultProcessSampleTimeout] (1500ms); non-zero values
+	// below [MinSampleInterval] are clamped.
+	ProcessTimeout time.Duration
+
 	// OnSample is an optional hook invoked synchronously on the sampling
 	// goroutine after Mailbox.Publish with a pointer to the reusable scratch
 	// Snapshot (typically for tray icon dirty-checking and conditional
@@ -116,8 +121,12 @@ type Sampler struct {
 	mailbox         *SnapshotMailbox
 	procMailbox     *ProcessMailbox
 	procInterval    time.Duration
+	procTimeout     time.Duration
 	procEnabled     atomic.Bool
+	procStateCh     chan struct{}
 	procTriggerCh   chan struct{}
+	procScanMu      sync.Mutex
+	procScanCancel  context.CancelFunc
 	onSample        func(*Snapshot)
 	onProcessSample func(*ProcessSnapshot)
 	onError         func(error)
@@ -144,6 +153,7 @@ func NewSampler(cfg SamplerConfig) *Sampler {
 		mailbox:         cfg.Mailbox,
 		procMailbox:     cfg.ProcessMailbox,
 		procInterval:    normalizeProcessInterval(cfg.ProcessInterval),
+		procTimeout:     normalizeProcessTimeout(cfg.ProcessTimeout),
 		onSample:        cfg.OnSample,
 		onProcessSample: cfg.OnProcessSample,
 		onError:         cfg.OnError,
@@ -167,9 +177,13 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 	s.initOnce.Do(func() {
 		s.intervalNs.Store(int64(initial))
 		s.intervalCh = make(chan struct{}, 1)
+		s.procStateCh = make(chan struct{}, 1)
 		s.procTriggerCh = make(chan struct{}, 1)
 		if s.procInterval <= 0 {
 			s.procInterval = DefaultProcessSampleInterval
+		}
+		if s.procTimeout <= 0 {
+			s.procTimeout = DefaultProcessSampleTimeout
 		}
 		if s.procMailbox == nil {
 			s.procMailbox = NewProcessMailbox()
@@ -198,6 +212,13 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 func normalizeProcessInterval(d time.Duration) time.Duration {
 	if d == 0 {
 		return DefaultProcessSampleInterval
+	}
+	return max(d, MinSampleInterval)
+}
+
+func normalizeProcessTimeout(d time.Duration) time.Duration {
+	if d == 0 {
+		return DefaultProcessSampleTimeout
 	}
 	return max(d, MinSampleInterval)
 }
@@ -241,15 +262,23 @@ func (s *Sampler) ProcessMailbox() *ProcessMailbox {
 }
 
 // SetProcessSampling enables or disables demand-gated top-process sampling.
-// When disabled, [Sampler] performs zero process syscalls and zero allocations.
-// Safe for concurrent calls from any goroutine (including the UI thread).
+// When disabled, any in-flight process scan context is canceled immediately and
+// [Sampler] performs zero process syscalls and zero allocations. Safe for
+// concurrent calls from any goroutine (including the UI thread).
 func (s *Sampler) SetProcessSampling(enabled bool) {
 	s.ensureInit()
 	prev := s.procEnabled.Swap(enabled)
-	if prev && !enabled {
-		// Nudge the Run loop to disarm any active process refresh timer.
+	if !enabled {
+		s.procScanMu.Lock()
+		cancel := s.procScanCancel
+		s.procScanMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	if prev != enabled {
 		select {
-		case s.procTriggerCh <- struct{}{}:
+		case s.procStateCh <- struct{}{}:
 		default:
 		}
 	}
@@ -317,10 +346,57 @@ func (s *Sampler) Run(ctx context.Context) {
 	}()
 	s.ensureInit()
 
-	// Drain any stale interval-change or process-trigger signals queued prior to
-	// Run startup so the loop starts cleanly with current settings.
+	// Drain any stale interval-change signal queued prior to Run startup so the
+	// ticker below starts cleanly with current settings.
 	select {
 	case <-s.intervalCh:
+	default:
+	}
+
+	// Isolate demand-gated process sampling in its own child goroutine so a slow
+	// OS process scan can never stall the core 1 Hz telemetry loop.
+	var procWG sync.WaitGroup
+	procWG.Go(func() {
+		s.runProcessLoop(ctx)
+	})
+	defer procWG.Wait()
+
+	s.runTick(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+
+	currentInterval := s.Interval()
+	ticker := time.NewTicker(currentInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.intervalCh:
+			next := s.Interval()
+			if next != currentInterval {
+				currentInterval = next
+				ticker.Reset(currentInterval)
+			}
+		case <-ticker.C:
+			if next := s.Interval(); next != currentInterval {
+				currentInterval = next
+				ticker.Reset(currentInterval)
+			}
+			s.runTick(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Sampler) runProcessLoop(ctx context.Context) {
+	// Drain any stale pre-start signals; if already enabled at startup, sample once below.
+	select {
+	case <-s.procStateCh:
 	default:
 	}
 	select {
@@ -350,31 +426,25 @@ func (s *Sampler) Run(ctx context.Context) {
 		procCh = nil
 	}
 
-	s.runTick(ctx)
-	if ctx.Err() != nil {
-		return
-	}
 	if s.procEnabled.Load() {
 		s.runProcessTick(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		armProcTimer()
+		if s.procEnabled.Load() {
+			armProcTimer()
+		}
 	}
-
-	currentInterval := s.Interval()
-	ticker := time.NewTicker(currentInterval)
-	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.intervalCh:
-			next := s.Interval()
-			if next != currentInterval {
-				currentInterval = next
-				ticker.Reset(currentInterval)
+		case <-s.procStateCh:
+			if !s.procEnabled.Load() {
+				stopProcTimer()
+			} else if procCh == nil {
+				armProcTimer()
 			}
 		case <-s.procTriggerCh:
 			if !s.procEnabled.Load() {
@@ -385,7 +455,11 @@ func (s *Sampler) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			armProcTimer()
+			if s.procEnabled.Load() {
+				armProcTimer()
+			} else {
+				stopProcTimer()
+			}
 		case <-procCh:
 			if !s.procEnabled.Load() {
 				stopProcTimer()
@@ -395,25 +469,9 @@ func (s *Sampler) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			armProcTimer()
-		case <-ticker.C:
-			if next := s.Interval(); next != currentInterval {
-				currentInterval = next
-				ticker.Reset(currentInterval)
-			}
-			s.runTick(ctx)
-			if ctx.Err() != nil {
-				return
-			}
 			if s.procEnabled.Load() {
-				if procCh == nil {
-					s.runProcessTick(ctx)
-					if ctx.Err() != nil {
-						return
-					}
-					armProcTimer()
-				}
-			} else if procCh != nil {
+				armProcTimer()
+			} else {
 				stopProcTimer()
 			}
 		}
@@ -424,11 +482,35 @@ func (s *Sampler) runProcessTick(ctx context.Context) {
 	if ctx.Err() != nil || !s.procEnabled.Load() {
 		return
 	}
-	raw, err := s.process.SampleTopProcesses(ctx)
-	if err != nil || ctx.Err() != nil || !s.procEnabled.Load() {
+
+	scanCtx, cancel := context.WithTimeout(ctx, s.procTimeout)
+	s.procScanMu.Lock()
+	if !s.procEnabled.Load() || ctx.Err() != nil {
+		s.procScanMu.Unlock()
+		cancel()
 		return
 	}
-	fillProcessSnapshot(&s.procScratch, raw)
+	s.procScanCancel = cancel
+	s.procScanMu.Unlock()
+
+	raw, err := s.process.SampleTopProcesses(scanCtx)
+
+	s.procScanMu.Lock()
+	s.procScanCancel = nil
+	s.procScanMu.Unlock()
+	cancel()
+
+	if ctx.Err() != nil || !s.procEnabled.Load() {
+		return
+	}
+	if err != nil {
+		s.procScratch = ProcessSnapshot{
+			Timestamp:   time.Now(),
+			Unavailable: true,
+		}
+	} else {
+		fillProcessSnapshot(&s.procScratch, raw)
+	}
 	if s.procMailbox != nil {
 		s.procMailbox.Publish(&s.procScratch)
 	}

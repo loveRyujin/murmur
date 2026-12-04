@@ -201,6 +201,7 @@ func (p *stubProcessProvider) SampleTopProcesses(ctx context.Context) (platform.
 	s := p.snap
 	s.Timestamp = time.Now()
 	if s.TopCPUCount == 0 {
+		s.CPUReady = true
 		s.TopCPUCount = 1
 		s.TopCPU[0] = platform.ProcessInfo{PID: n, Name: "chrome", CPUPercent: 18.4, MemBytes: 2 << 30}
 		s.TopMemCount = 1
@@ -291,7 +292,9 @@ func TestSampler_SynctestDemandGatedProcessSampling(t *testing.T) {
 			t.Fatalf("process calls after disabling = %d, want 2", got)
 		}
 
-		// Provider error while enabled does not crash or publish stale/zero snapshot.
+		// Provider error while enabled publishes Unavailable: true so the UI
+		// displays an unavailable notice instead of hanging on loading forever,
+		// then clears Unavailable on the next successful sample.
 		proc.mu.Lock()
 		proc.err = errors.New("access denied")
 		proc.mu.Unlock()
@@ -301,8 +304,115 @@ func TestSampler_SynctestDemandGatedProcessSampling(t *testing.T) {
 		if got := proc.calls.Load(); got != 3 {
 			t.Fatalf("process calls on error trigger = %d, want 3", got)
 		}
-		if seq, ok := sampler.ProcessMailbox().Consume(&procSnap); ok || seq != 2 {
-			t.Fatalf("ProcessMailbox mutated on provider error: (%d, %v), want (2, false)", seq, ok)
+		if seq, ok := sampler.ProcessMailbox().Consume(&procSnap); !ok || seq != 3 || !procSnap.Unavailable {
+			t.Fatalf("ProcessMailbox after error = (seq=%d, ok=%v, unavailable=%v), want (3, true, true)", seq, ok, procSnap.Unavailable)
+		}
+
+		proc.mu.Lock()
+		proc.err = nil
+		proc.mu.Unlock()
+		time.Sleep(collector.DefaultProcessSampleInterval)
+		synctest.Wait()
+		if seq, ok := sampler.ProcessMailbox().Consume(&procSnap); !ok || seq != 4 || procSnap.Unavailable || !procSnap.CPUReady {
+			t.Fatalf("ProcessMailbox after recovery = (seq=%d, ok=%v, unavailable=%v, cpuReady=%v), want (4, true, false, true)",
+				seq, ok, procSnap.Unavailable, procSnap.CPUReady)
+		}
+
+		cancel()
+		wg.Wait()
+	})
+}
+
+type blockingProcessProvider struct {
+	entered   chan struct{}
+	cancelCnt atomic.Int32
+}
+
+func (b *blockingProcessProvider) SampleTopProcesses(ctx context.Context) (platform.TopProcessesSnapshot, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	b.cancelCnt.Add(1)
+	return platform.TopProcessesSnapshot{}, ctx.Err()
+}
+
+func TestSampler_SynctestSlowProcessScanDoesNotStall1HzAndCancels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newMockRig()
+		proc := &blockingProcessProvider{entered: make(chan struct{}, 4)}
+		var coreSamples atomic.Int32
+		var procSamples atomic.Int32
+
+		cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+		cfg.Interval = time.Second
+		cfg.Process = proc
+		cfg.ProcessInterval = 2 * time.Second
+		cfg.ProcessTimeout = collector.DefaultProcessSampleTimeout
+		cfg.OnSample = func(_ *collector.Snapshot) {
+			coreSamples.Add(1)
+		}
+		cfg.OnProcessSample = func(_ *collector.ProcessSnapshot) {
+			procSamples.Add(1)
+		}
+		sampler := collector.NewSampler(cfg)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			sampler.Run(ctx)
+		})
+
+		// Startup core tick #1 at t=0.
+		synctest.Wait()
+		if got := coreSamples.Load(); got != 1 {
+			t.Fatalf("startup coreSamples = %d, want 1", got)
+		}
+
+		// Enable process sampling and trigger immediately: blocking provider enters immediately.
+		sampler.SetProcessSampling(true)
+		sampler.TriggerProcessSample()
+		<-proc.entered
+		synctest.Wait()
+
+		// Advance 1s while process scan is STILL blocked (timeout is 1500ms):
+		// core 1 Hz metrics MUST tick on schedule without stalling!
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := coreSamples.Load(); got != 2 {
+			t.Fatalf("coreSamples at t=1s during blocked process scan = %d, want 2", got)
+		}
+		if got := proc.cancelCnt.Load(); got != 0 {
+			t.Fatalf("process scan canceled early at t=1s (timeout 1500ms)")
+		}
+
+		// Advance 500ms to hit 1500ms per-scan timeout: scan aborts and publishes Unavailable=true.
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if got := proc.cancelCnt.Load(); got != 1 {
+			t.Fatalf("cancelCnt after 1500ms timeout = %d, want 1", got)
+		}
+		var ps collector.ProcessSnapshot
+		if _, ok := sampler.ProcessMailbox().Consume(&ps); !ok || !ps.Unavailable {
+			t.Fatalf("after timeout ProcessMailbox = (ok=%v, unavailable=%v), want (true, true)", ok, ps.Unavailable)
+		}
+
+		// Trigger a second blocked scan, then immediately call SetProcessSampling(false):
+		// in-flight scanCtx MUST cancel immediately without publishing spurious Unavailable.
+		sampler.TriggerProcessSample()
+		<-proc.entered
+		synctest.Wait()
+		beforeDisablePub := procSamples.Load()
+		sampler.SetProcessSampling(false)
+		synctest.Wait()
+		if got := proc.cancelCnt.Load(); got != 2 {
+			t.Fatalf("SetProcessSampling(false) did not immediately cancel in-flight scan: cancelCnt = %d, want 2", got)
+		}
+		if got := procSamples.Load(); got != beforeDisablePub {
+			t.Fatalf("SetProcessSampling(false) published spurious snapshot: %d -> %d", beforeDisablePub, got)
 		}
 
 		cancel()
