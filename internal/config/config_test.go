@@ -517,6 +517,33 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 			t.Fatalf("Load(%q) on error = %+v, want Default()", cfgDir, got)
 		}
 	})
+
+	t.Run("unreadable config.json returns Default and permission error", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX read-bit removal does not block owner reads on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses 0o000 file read permissions")
+		}
+
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, config.FileName)
+		if err := os.WriteFile(cfgPath, []byte(`{"auto_start": true}`), 0o000); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(cfgPath, 0o600)
+		})
+
+		got, err := config.Load(dir)
+		if err == nil {
+			t.Fatalf("Load(%q) succeeded on 0o000 %s, want error", dir, config.FileName)
+		}
+		if !got.Equal(config.Default()) {
+			t.Fatalf("Load(%q) on error = %+v, want Default()", dir, got)
+		}
+	})
 }
 
 func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
@@ -622,31 +649,62 @@ func TestSave_AtomicConcurrentReadersAndWriters(t *testing.T) {
 	dir := t.TempDir()
 	styles := model.AllTrayStyles()
 
+	// Deterministic self-consistent non-default state keyed by stateID >= 1 so
+	// readers can verify they never see Default() or cross-writer torn fields.
+	writerState := func(stateID int) config.Config {
+		cfg := config.Default()
+		cfg.SampleIntervalMS = 250 + ((stateID % 80) * 100)
+		cfg.TrayStyle = styles[stateID%len(styles)]
+		cfg.WidgetsLocked = stateID%2 == 1
+		cfg.AutoStart = true
+		cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{
+			Enabled:     stateID%3 == 0,
+			X:           stateID * 3,
+			Y:           -stateID * 2,
+			HasPosition: true,
+		}
+		cfg.Widgets[model.WidgetDisk] = config.WidgetPlacement{
+			Enabled:     true,
+			X:           stateID,
+			Y:           -stateID,
+			HasPosition: true,
+		}
+		return cfg
+	}
+
+	// Seed an initial non-default state before launching concurrent readers.
+	if err := config.Save(dir, writerState(1)); err != nil {
+		t.Fatalf("seed Save(%q): %v", dir, err)
+	}
+
 	var wg sync.WaitGroup
 	for writerID := range 3 {
 		wg.Go(func() {
-			for i := range 20 {
-				cfg := config.Default()
-				cfg.SampleIntervalMS = 250 + ((writerID*20 + i) * 100)
-				cfg.TrayStyle = styles[(writerID+i)%len(styles)]
-				cfg.WidgetsLocked = i%2 == 0
-				if err := config.Save(dir, cfg); err != nil {
-					t.Errorf("concurrent Save failed: %v", err)
+			for i := range 25 {
+				stateID := writerID*100 + i + 2
+				if err := config.Save(dir, writerState(stateID)); err != nil {
+					t.Errorf("concurrent Save(stateID=%d) failed: %v", stateID, err)
 					return
 				}
 			}
 		})
 	}
-	for range 3 {
+	for range 4 {
 		wg.Go(func() {
-			for range 25 {
+			for range 35 {
 				cfg, err := config.Load(dir)
 				if err != nil {
 					t.Errorf("concurrent Load observed torn or invalid config: %v", err)
 					return
 				}
-				if !cfg.TrayStyle.Valid() {
-					t.Errorf("concurrent Load returned invalid TrayStyle: %v", cfg.TrayStyle)
+				disk := cfg.Widgets[model.WidgetDisk]
+				if !disk.Enabled || !disk.HasPosition || disk.X < 1 {
+					t.Errorf("concurrent Load fell back to Default or lost Disk state: %+v", cfg)
+					return
+				}
+				want := writerState(disk.X)
+				if !cfg.Equal(want) {
+					t.Errorf("concurrent Load observed incoherent state:\ngot:  %+v\nwant: %+v", cfg, want)
 					return
 				}
 			}
@@ -782,6 +840,33 @@ func TestSave_ErrorPathsAndTempCleanup(t *testing.T) {
 			t.Fatalf("unrelated file %q was unexpectedly removed: %v", unrelatedTmp, err)
 		}
 	})
+
+	t.Run("Save atomically replaces read-only 0o400 config.json on POSIX", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("read-only target attribute blocks replace without chmod on Windows")
+		}
+
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, config.FileName)
+		if err := os.WriteFile(cfgPath, []byte(`{}`), 0o400); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		updated := config.Default()
+		updated.AutoStart = true
+		if err := config.Save(dir, updated); err != nil {
+			t.Fatalf("Save(%q) over 0o400 %s failed: %v", dir, config.FileName, err)
+		}
+
+		got, err := config.Load(dir)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", dir, err)
+		}
+		if !got.Equal(updated) {
+			t.Fatalf("Load(%q) = %+v, want %+v", dir, got, updated)
+		}
+	})
 }
 
 func TestDefaultDir_AndDefaultWrappers(t *testing.T) {
@@ -854,4 +939,70 @@ func assertNoTempFiles(t *testing.T, dir string) {
 			t.Fatalf("leftover temporary file %q found in %q", entry.Name(), dir)
 		}
 	}
+}
+
+func FuzzLoad(f *testing.F) {
+	seeds := [][]byte{
+		[]byte(`{}`),
+		[]byte(`null`),
+		[]byte(`[]`),
+		[]byte(`{"sample_interval_ms": 0, "tray_style": "sparkline"}`),
+		[]byte(`{"sample_interval_ms": -5, "tray_style": null, "widgets": null}`),
+		[]byte(`{"sample_interval_ms": 100, "tray_style": "ring", "widgets": {"cpu": null, "gpu": {"enabled": true}}}`),
+		[]byte(`{"sample_interval_ms": 999999, "widgets": {"disk": {"enabled": true, "x": 99999, "y": -99999, "has_position": true}}}`),
+		[]byte(`{"tray_style": 2}`),
+		[]byte(`{"auto_start": true, "auto_start": false}`),
+	}
+	for _, seed := range seeds {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, payload []byte) {
+		inDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(inDir, config.FileName), payload, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		got, err := config.Load(inDir)
+		if err != nil {
+			if !got.Equal(config.Default()) {
+				t.Fatalf("Load error did not return Default(): %+v (err=%v)", got, err)
+			}
+			return
+		}
+
+		norm := got.Clone()
+		norm.Normalize()
+		if !got.Equal(norm) {
+			t.Fatalf("Load returned unnormalized Config: got %+v, norm %+v", got, norm)
+		}
+
+		rtDir := t.TempDir()
+		if err := config.Save(rtDir, got); err != nil {
+			t.Fatalf("Save(got) failed: %v", err)
+		}
+		firstBytes, err := os.ReadFile(filepath.Join(rtDir, config.FileName))
+		if err != nil {
+			t.Fatalf("ReadFile(first): %v", err)
+		}
+
+		reloaded, err := config.Load(rtDir)
+		if err != nil {
+			t.Fatalf("Load(roundtrip) failed: %v", err)
+		}
+		if !reloaded.Equal(got) {
+			t.Fatalf("roundtrip mismatch: got %+v, want %+v", reloaded, got)
+		}
+
+		if err := config.Save(rtDir, reloaded); err != nil {
+			t.Fatalf("second Save failed: %v", err)
+		}
+		secondBytes, err := os.ReadFile(filepath.Join(rtDir, config.FileName))
+		if err != nil {
+			t.Fatalf("ReadFile(second): %v", err)
+		}
+		if !bytes.Equal(firstBytes, secondBytes) {
+			t.Fatalf("Save not byte-idempotent:\n%s\nvs\n%s", firstBytes, secondBytes)
+		}
+	})
 }
