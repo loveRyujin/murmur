@@ -12,7 +12,43 @@ import (
 	"murmur/internal/model"
 )
 
-const tooltipBufCap = 96
+const (
+	tooltipBufCap = 96
+
+	menuTitleShowPanel   = "Show Details Panel"
+	menuTitleLockWidgets = "Lock Desktop Widgets"
+	menuTitlePreferences = "Preferences..."
+	menuTitleQuit        = "Quit Murmur"
+
+	menuIDShowPanel   = "panel.toggle"
+	menuIDLockWidgets = "widgets.lock"
+	menuIDPreferences = "settings.open"
+	menuIDQuit        = "app.quit"
+)
+
+type styleMenuEntry struct {
+	style model.TrayStyle
+	title string
+	id    string
+}
+
+var styleMenuEntries = [...]styleMenuEntry{
+	{style: model.StyleBars, title: "Dual Bars", id: "style.bars"},
+	{style: model.StyleRing, title: "Concentric Rings", id: "style.ring"},
+	{style: model.StyleTextLoad, title: "CPU / Memory %", id: "style.text_load"},
+	{style: model.StyleTextNet, title: "Network Speed", id: "style.text_net"},
+}
+
+// StyleLabel returns the human-readable menu label for style, or an empty
+// string if style is not a supported [model.TrayStyle].
+func StyleLabel(style model.TrayStyle) string {
+	for _, entry := range styleMenuEntries {
+		if entry.style == style {
+			return entry.title
+		}
+	}
+	return ""
+}
 
 // StatusItemSink is the minimal consumer-side contract natively satisfied by
 // [*app.StatusItem]. Unit tests supply an in-memory fake so tray controller
@@ -93,7 +129,8 @@ func (c *Controller) Attach(sink StatusItemSink) {
 
 // StatusItemConfig builds the initial [app.StatusItemConfig] for
 // [app.Application.AddStatusItem] by rendering initialSnap with initialStyle
-// into a 32x32 straight-RGBA [app.StatusIcon] and wiring click handling.
+// into a 32x32 straight-RGBA [app.StatusIcon] and wiring click and dynamic
+// native context menu handlers.
 //
 // If initialStyle is invalid, c retains its current valid style (or falls back
 // to [model.StyleBars]). The returned Icon.RGBA holds an independent copy of
@@ -122,6 +159,7 @@ func (c *Controller) StatusItemConfig(
 			RGBA: bytes.Clone(rgba),
 		},
 		OnClick: c.handleClick,
+		Menu:    c.BuildMenu,
 	}
 }
 
@@ -160,6 +198,116 @@ func (c *Controller) Style() model.TrayStyle {
 	return c.effectiveStyle()
 }
 
+// SetStyle switches the active [model.TrayStyle], immediately re-renders and
+// pushes the updated icon when a [StatusItemSink] is attached, and refreshes
+// the native context menu checkmarks.
+//
+// SetStyle does not invoke Callbacks.OnStyleChange so external callers (such as
+// the Preferences window) can synchronize tray state without feedback loops.
+// Invalid styles return an error wrapping [ErrUnsupportedTrayStyle].
+func (c *Controller) SetStyle(style model.TrayStyle) error {
+	if !style.Valid() {
+		return fmt.Errorf("%w: %d", ErrUnsupportedTrayStyle, uint8(style))
+	}
+	if style == c.style {
+		return nil
+	}
+	c.style = style
+
+	if c.closed || c.sink == nil {
+		return nil
+	}
+
+	rgba, changed, err := c.ensurePainter().RenderStraightRGBA(style, c.lastSnap)
+	if err != nil {
+		return err
+	}
+
+	var pushErr error
+	if changed {
+		pushErr = c.pushIconAndTooltip(rgba, c.lastSnap)
+	}
+	c.sink.RefreshMenu()
+	return pushErr
+}
+
+// WidgetsLocked reports whether desktop widgets are currently marked locked
+// (click-through).
+func (c *Controller) WidgetsLocked() bool {
+	return c.widgetsLocked
+}
+
+// SetWidgetsLocked updates the desktop widget lock checkmark state and
+// refreshes the native menu when the state changed.
+//
+// SetWidgetsLocked does not invoke Callbacks.OnToggleLock so external callers
+// can synchronize tray state without feedback loops.
+func (c *Controller) SetWidgetsLocked(locked bool) {
+	if c.widgetsLocked == locked {
+		return
+	}
+	c.widgetsLocked = locked
+	if !c.closed && c.sink != nil {
+		c.sink.RefreshMenu()
+	}
+}
+
+// BuildMenu constructs the dynamic native context menu snapshot for the
+// current controller state. Viva invokes this callback on the UI event-loop
+// thread each time the tray menu opens.
+//
+// The top "Show Details Panel" item is always included so macOS users (where
+// Viva routes both mouse buttons to Menu while Menu is set) and Windows/Linux
+// context-menu users alike can toggle the anchored details panel directly.
+func (c *Controller) BuildMenu() []app.MenuItem {
+	activeStyle := c.effectiveStyle()
+
+	items := make([]app.MenuItem, 0, len(styleMenuEntries)+7)
+	items = append(items,
+		app.MenuItem{
+			ID:       menuIDShowPanel,
+			Title:    menuTitleShowPanel,
+			OnSelect: c.selectShowPanel,
+		},
+		app.MenuItem{Separator: true},
+	)
+
+	for _, entry := range styleMenuEntries {
+		style := entry.style
+		items = append(items, app.MenuItem{
+			ID:      entry.id,
+			Title:   entry.title,
+			Checked: activeStyle == style,
+			OnSelect: func() {
+				c.selectStyleFromMenu(style)
+			},
+		})
+	}
+
+	items = append(items,
+		app.MenuItem{Separator: true},
+		app.MenuItem{
+			ID:       menuIDLockWidgets,
+			Title:    menuTitleLockWidgets,
+			Checked:  c.widgetsLocked,
+			OnSelect: c.selectToggleLock,
+		},
+		app.MenuItem{
+			ID:       menuIDPreferences,
+			Title:    menuTitlePreferences,
+			OnSelect: c.selectOpenSettings,
+		},
+		app.MenuItem{Separator: true},
+		app.MenuItem{
+			ID:       menuIDQuit,
+			Title:    menuTitleQuit,
+			OnSelect: c.selectQuit,
+		},
+	)
+
+	return items
+}
+
 // Tooltip returns the last formatted hover tooltip text.
 func (c *Controller) Tooltip() string {
 	return c.lastTooltip
@@ -190,6 +338,54 @@ func (c *Controller) handleClick(click app.StatusClick) {
 	}
 	if c.callbacks.OnTogglePanel != nil {
 		c.callbacks.OnTogglePanel(click.Anchor)
+	}
+}
+
+func (c *Controller) selectShowPanel() {
+	if c.closed {
+		return
+	}
+	if c.callbacks.OnTogglePanel != nil {
+		c.callbacks.OnTogglePanel(app.StatusAnchor{})
+	}
+}
+
+func (c *Controller) selectStyleFromMenu(style model.TrayStyle) {
+	if c.closed || c.effectiveStyle() == style {
+		return
+	}
+	_ = c.SetStyle(style)
+	if c.callbacks.OnStyleChange != nil {
+		c.callbacks.OnStyleChange(style)
+	}
+}
+
+func (c *Controller) selectToggleLock() {
+	if c.closed {
+		return
+	}
+	next := !c.widgetsLocked
+	c.SetWidgetsLocked(next)
+	if c.callbacks.OnToggleLock != nil {
+		c.callbacks.OnToggleLock(next)
+	}
+}
+
+func (c *Controller) selectOpenSettings() {
+	if c.closed {
+		return
+	}
+	if c.callbacks.OnOpenSettings != nil {
+		c.callbacks.OnOpenSettings()
+	}
+}
+
+func (c *Controller) selectQuit() {
+	if c.closed {
+		return
+	}
+	if c.callbacks.OnQuit != nil {
+		c.callbacks.OnQuit()
 	}
 }
 

@@ -141,6 +141,9 @@ func TestController_StatusItemConfig(t *testing.T) {
 			if cfg.OnClick == nil {
 				t.Fatal("cfg.OnClick is nil, want handler")
 			}
+			if cfg.Menu == nil {
+				t.Fatal("cfg.Menu is nil, want dynamic menu builder")
+			}
 
 			// Verify Icon.RGBA matches a reference Painter render for wantStyle.
 			ref := tray.NewPainter()
@@ -357,6 +360,433 @@ func TestController_CloseIdempotency(t *testing.T) {
 	if secondSink.removeCalls != 0 {
 		t.Fatalf("Attach after Close should be ignored, got Remove()=%d", secondSink.removeCalls)
 	}
+}
+
+func findMenuItemByTitle(t *testing.T, items []app.MenuItem, title string) app.MenuItem {
+	t.Helper()
+	for _, item := range items {
+		if !item.Separator && item.Title == title {
+			return item
+		}
+	}
+	t.Fatalf("menu item %q not found in %+v", title, items)
+	return app.MenuItem{}
+}
+
+func TestStyleLabel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		style model.TrayStyle
+		want  string
+	}{
+		{name: "bars", style: model.StyleBars, want: "Dual Bars"},
+		{name: "ring", style: model.StyleRing, want: "Concentric Rings"},
+		{name: "text_load", style: model.StyleTextLoad, want: "CPU / Memory %"},
+		{name: "text_net", style: model.StyleTextNet, want: "Network Speed"},
+		{name: "invalid zero", style: model.TrayStyle(0), want: ""},
+		{name: "invalid out of range", style: model.TrayStyle(99), want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tray.StyleLabel(tt.style); got != tt.want {
+				t.Fatalf("StyleLabel(%v) = %q, want %q", tt.style, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestController_MenuStructureAndCheckedStates(t *testing.T) {
+	t.Parallel()
+
+	type expectedEntry struct {
+		title     string
+		separator bool
+	}
+
+	wantLayout := []expectedEntry{
+		{title: "Show Details Panel"},
+		{separator: true},
+		{title: "Dual Bars"},
+		{title: "Concentric Rings"},
+		{title: "CPU / Memory %"},
+		{title: "Network Speed"},
+		{separator: true},
+		{title: "Lock Desktop Widgets"},
+		{title: "Preferences..."},
+		{separator: true},
+		{title: "Quit Murmur"},
+	}
+
+	tests := []struct {
+		name           string
+		style          model.TrayStyle
+		widgetsLocked  bool
+		wantCheckedLbl string
+	}{
+		{name: "bars unlocked", style: model.StyleBars, widgetsLocked: false, wantCheckedLbl: "Dual Bars"},
+		{name: "ring locked", style: model.StyleRing, widgetsLocked: true, wantCheckedLbl: "Concentric Rings"},
+		{name: "text_load unlocked", style: model.StyleTextLoad, widgetsLocked: false, wantCheckedLbl: "CPU / Memory %"},
+		{name: "text_net locked", style: model.StyleTextNet, widgetsLocked: true, wantCheckedLbl: "Network Speed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := tray.NewController(nil, tt.style, tt.widgetsLocked, tray.Callbacks{})
+			cfg := ctrl.StatusItemConfig(tt.style, sampleSnapshot(35, 55, 0, 0))
+			items := cfg.Menu()
+
+			if len(items) != len(wantLayout) {
+				t.Fatalf("len(Menu()) = %d, want %d", len(items), len(wantLayout))
+			}
+
+			seenIDs := make(map[string]struct{}, len(items))
+			checkedStyleCount := 0
+			for i, want := range wantLayout {
+				got := items[i]
+				if got.Separator != want.separator {
+					t.Fatalf("item[%d].Separator = %v, want %v", i, got.Separator, want.separator)
+				}
+				if want.separator {
+					continue
+				}
+				if got.Title != want.title {
+					t.Fatalf("item[%d].Title = %q, want %q", i, got.Title, want.title)
+				}
+				if got.ID == "" {
+					t.Fatalf("item[%d] (%q) has empty ID", i, got.Title)
+				}
+				if _, dup := seenIDs[got.ID]; dup {
+					t.Fatalf("duplicate menu item ID %q", got.ID)
+				}
+				seenIDs[got.ID] = struct{}{}
+				if got.OnSelect == nil {
+					t.Fatalf("item[%d] (%q) has nil OnSelect", i, got.Title)
+				}
+
+				switch got.Title {
+				case "Dual Bars", "Concentric Rings", "CPU / Memory %", "Network Speed":
+					wantChecked := got.Title == tt.wantCheckedLbl
+					if got.Checked != wantChecked {
+						t.Fatalf("style item %q Checked = %v, want %v", got.Title, got.Checked, wantChecked)
+					}
+					if got.Checked {
+						checkedStyleCount++
+					}
+				case "Lock Desktop Widgets":
+					if got.Checked != tt.widgetsLocked {
+						t.Fatalf("Lock Desktop Widgets Checked = %v, want %v", got.Checked, tt.widgetsLocked)
+					}
+				default:
+					if got.Checked {
+						t.Fatalf("item %q Checked = true, want false", got.Title)
+					}
+				}
+			}
+			if checkedStyleCount != 1 {
+				t.Fatalf("checked style items = %d, want 1", checkedStyleCount)
+			}
+		})
+	}
+}
+
+func TestController_MenuActions(t *testing.T) {
+	t.Parallel()
+
+	snap := sampleSnapshot(42, 68, 420*tray.BytesPerKB, 2.4*tray.BytesPerMB)
+
+	t.Run("style selection updates icon, refreshes menu, and invokes OnStyleChange", func(t *testing.T) {
+		t.Parallel()
+
+		var styleEvents []model.TrayStyle
+		sink := &fakeStatusItemSink{capturePixels: true}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{
+			OnStyleChange: func(s model.TrayStyle) {
+				styleEvents = append(styleEvents, s)
+			},
+		})
+		cfg := ctrl.StatusItemConfig(model.StyleBars, snap)
+		ctrl.Attach(sink)
+
+		// Clicking the already-active style is a no-op.
+		findMenuItemByTitle(t, cfg.Menu(), "Dual Bars").OnSelect()
+		if len(styleEvents) != 0 || sink.setIconCalls != 0 || sink.refreshMenuCalls != 0 {
+			t.Fatalf("clicking active style caused side effects: events=%v icon=%d refresh=%d",
+				styleEvents, sink.setIconCalls, sink.refreshMenuCalls)
+		}
+
+		// Cycle through every style via menu selection.
+		transitions := []struct {
+			title string
+			style model.TrayStyle
+		}{
+			{title: "Concentric Rings", style: model.StyleRing},
+			{title: "CPU / Memory %", style: model.StyleTextLoad},
+			{title: "Network Speed", style: model.StyleTextNet},
+			{title: "Dual Bars", style: model.StyleBars},
+		}
+
+		refPainter := tray.NewPainter()
+		for i, tr := range transitions {
+			findMenuItemByTitle(t, cfg.Menu(), tr.title).OnSelect()
+
+			if ctrl.Style() != tr.style {
+				t.Fatalf("step %d: ctrl.Style() = %v, want %v", i, ctrl.Style(), tr.style)
+			}
+			if sink.setIconCalls != i+1 {
+				t.Fatalf("step %d: SetIcon calls = %d, want %d", i, sink.setIconCalls, i+1)
+			}
+			if sink.refreshMenuCalls != i+1 {
+				t.Fatalf("step %d: RefreshMenu calls = %d, want %d", i, sink.refreshMenuCalls, i+1)
+			}
+			if sink.setTooltipCalls != 0 {
+				t.Fatalf("step %d: SetTooltip calls = %d, want 0 (snapshot text unchanged)", i, sink.setTooltipCalls)
+			}
+
+			wantRGBA, _, err := refPainter.RenderStraightRGBA(tr.style, snap)
+			if err != nil {
+				t.Fatalf("reference RenderStraightRGBA(%v) error: %v", tr.style, err)
+			}
+			if !bytes.Equal(sink.lastIconCopy, wantRGBA) {
+				t.Fatalf("step %d: pushed icon pixels do not match Painter for %v", i, tr.style)
+			}
+
+			// Re-opening the menu immediately reflects the new Checked state.
+			if !findMenuItemByTitle(t, cfg.Menu(), tr.title).Checked {
+				t.Fatalf("step %d: menu item %q not checked after selection", i, tr.title)
+			}
+		}
+
+		wantEvents := []model.TrayStyle{
+			model.StyleRing,
+			model.StyleTextLoad,
+			model.StyleTextNet,
+			model.StyleBars,
+		}
+		if len(styleEvents) != len(wantEvents) {
+			t.Fatalf("OnStyleChange events = %v, want %v", styleEvents, wantEvents)
+		}
+		for i, want := range wantEvents {
+			if styleEvents[i] != want {
+				t.Fatalf("styleEvents[%d] = %v, want %v", i, styleEvents[i], want)
+			}
+		}
+	})
+
+	t.Run("panel toggle, lock toggle, preferences, and quit actions", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			panelCalls    int
+			panelAnchor   app.StatusAnchor
+			lockEvents    []bool
+			settingsCalls int
+			quitCalls     int
+		)
+
+		sink := &fakeStatusItemSink{}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{
+			OnTogglePanel: func(anchor app.StatusAnchor) {
+				panelCalls++
+				panelAnchor = anchor
+			},
+			OnToggleLock: func(locked bool) {
+				lockEvents = append(lockEvents, locked)
+			},
+			OnOpenSettings: func() {
+				settingsCalls++
+			},
+			OnQuit: func() {
+				quitCalls++
+			},
+		})
+		cfg := ctrl.StatusItemConfig(model.StyleBars, snap)
+		ctrl.Attach(sink)
+
+		// Show Details Panel triggers OnTogglePanel with zero StatusAnchor.
+		findMenuItemByTitle(t, cfg.Menu(), "Show Details Panel").OnSelect()
+		if panelCalls != 1 || panelAnchor != (app.StatusAnchor{}) {
+			t.Fatalf("Show Details Panel: calls=%d anchor=%+v, want 1 and zero anchor", panelCalls, panelAnchor)
+		}
+
+		// Lock Desktop Widgets toggles false -> true -> false.
+		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").OnSelect()
+		if !ctrl.WidgetsLocked() || !findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").Checked {
+			t.Fatal("Lock Desktop Widgets did not transition to locked=true")
+		}
+		if sink.refreshMenuCalls != 1 {
+			t.Fatalf("RefreshMenu calls after first lock toggle = %d, want 1", sink.refreshMenuCalls)
+		}
+
+		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").OnSelect()
+		if ctrl.WidgetsLocked() || findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").Checked {
+			t.Fatal("Lock Desktop Widgets did not transition back to locked=false")
+		}
+		if sink.refreshMenuCalls != 2 {
+			t.Fatalf("RefreshMenu calls after second lock toggle = %d, want 2", sink.refreshMenuCalls)
+		}
+		if len(lockEvents) != 2 || !lockEvents[0] || lockEvents[1] {
+			t.Fatalf("OnToggleLock events = %v, want [true false]", lockEvents)
+		}
+
+		// Preferences...
+		findMenuItemByTitle(t, cfg.Menu(), "Preferences...").OnSelect()
+		if settingsCalls != 1 {
+			t.Fatalf("OnOpenSettings calls = %d, want 1", settingsCalls)
+		}
+
+		// Quit Murmur
+		findMenuItemByTitle(t, cfg.Menu(), "Quit Murmur").OnSelect()
+		if quitCalls != 1 {
+			t.Fatalf("OnQuit calls = %d, want 1", quitCalls)
+		}
+	})
+
+	t.Run("menu actions are no-ops after Close and safe with nil callbacks", func(t *testing.T) {
+		t.Parallel()
+
+		// Nil callbacks must not panic.
+		nilCtrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+		nilCfg := nilCtrl.StatusItemConfig(model.StyleBars, snap)
+		for _, item := range nilCfg.Menu() {
+			if !item.Separator {
+				item.OnSelect()
+			}
+		}
+
+		// After Close(), retained menu closures must not fire callbacks or touch sink.
+		var callbackCalls int
+		sink := &fakeStatusItemSink{}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{
+			OnTogglePanel:  func(app.StatusAnchor) { callbackCalls++ },
+			OnStyleChange:  func(model.TrayStyle) { callbackCalls++ },
+			OnToggleLock:   func(bool) { callbackCalls++ },
+			OnOpenSettings: func() { callbackCalls++ },
+			OnQuit:         func() { callbackCalls++ },
+		})
+		cfg := ctrl.StatusItemConfig(model.StyleBars, snap)
+		ctrl.Attach(sink)
+		staleMenu := cfg.Menu()
+
+		ctrl.Close()
+		for _, item := range staleMenu {
+			if !item.Separator {
+				item.OnSelect()
+			}
+		}
+
+		if callbackCalls != 0 {
+			t.Fatalf("stale menu actions fired %d callbacks after Close, want 0", callbackCalls)
+		}
+		if sink.setIconCalls != 0 || sink.refreshMenuCalls != 0 {
+			t.Fatalf("stale menu actions touched sink after Close: icon=%d refresh=%d",
+				sink.setIconCalls, sink.refreshMenuCalls)
+		}
+	})
+}
+
+func TestController_SetStyleAndSetWidgetsLocked(t *testing.T) {
+	t.Parallel()
+
+	snap := sampleSnapshot(60, 75, 100*tray.BytesPerKB, 5*tray.BytesPerMB)
+
+	t.Run("SetStyle forces immediate SetIcon without firing OnStyleChange", func(t *testing.T) {
+		t.Parallel()
+
+		var styleCallbackCalls int
+		sink := &fakeStatusItemSink{capturePixels: true}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{
+			OnStyleChange: func(model.TrayStyle) { styleCallbackCalls++ },
+		})
+		_ = ctrl.StatusItemConfig(model.StyleBars, snap)
+		ctrl.Attach(sink)
+
+		if err := ctrl.SetStyle(model.StyleTextLoad); err != nil {
+			t.Fatalf("SetStyle(StyleTextLoad) error = %v", err)
+		}
+		if ctrl.Style() != model.StyleTextLoad {
+			t.Fatalf("ctrl.Style() = %v, want StyleTextLoad", ctrl.Style())
+		}
+		if sink.setIconCalls != 1 || sink.refreshMenuCalls != 1 {
+			t.Fatalf("SetStyle sink calls: icon=%d refresh=%d, want 1/1", sink.setIconCalls, sink.refreshMenuCalls)
+		}
+		if styleCallbackCalls != 0 {
+			t.Fatalf("programmatic SetStyle invoked OnStyleChange %d times, want 0", styleCallbackCalls)
+		}
+
+		// Calling SetStyle again with the same style is an idempotent no-op.
+		if err := ctrl.SetStyle(model.StyleTextLoad); err != nil {
+			t.Fatalf("repeat SetStyle error = %v", err)
+		}
+		if sink.setIconCalls != 1 || sink.refreshMenuCalls != 1 {
+			t.Fatalf("repeat SetStyle caused extra sink calls: icon=%d refresh=%d", sink.setIconCalls, sink.refreshMenuCalls)
+		}
+
+		// Invalid style returns ErrUnsupportedTrayStyle without mutating state.
+		err := ctrl.SetStyle(model.TrayStyle(0))
+		if !errors.Is(err, tray.ErrUnsupportedTrayStyle) || !errors.Is(err, model.ErrInvalidTrayStyle) {
+			t.Fatalf("SetStyle(0) err = %v, want wrapping ErrUnsupportedTrayStyle/ErrInvalidTrayStyle", err)
+		}
+		if ctrl.Style() != model.StyleTextLoad {
+			t.Fatalf("ctrl.Style() mutated on invalid SetStyle: got %v", ctrl.Style())
+		}
+	})
+
+	t.Run("SetStyle error resets painter so subsequent Update retries", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("icon upload failed")
+		sink := &fakeStatusItemSink{setIconErr: boom}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+		_ = ctrl.StatusItemConfig(model.StyleBars, snap)
+		ctrl.Attach(sink)
+
+		err := ctrl.SetStyle(model.StyleRing)
+		if !errors.Is(err, boom) {
+			t.Fatalf("SetStyle(StyleRing) err = %v, want wrapping %v", err, boom)
+		}
+		if sink.refreshMenuCalls != 1 {
+			t.Fatalf("RefreshMenu calls on SetStyle icon error = %d, want 1", sink.refreshMenuCalls)
+		}
+
+		sink.setIconErr = nil
+		updated, err := ctrl.Update(snap)
+		if err != nil || !updated {
+			t.Fatalf("Update after failed SetStyle = (%v, %v), want (true, nil)", updated, err)
+		}
+		if sink.setIconCalls != 2 {
+			t.Fatalf("SetIcon calls after recovery = %d, want 2", sink.setIconCalls)
+		}
+	})
+
+	t.Run("SetWidgetsLocked refreshes menu only on change without firing OnToggleLock", func(t *testing.T) {
+		t.Parallel()
+
+		var lockCallbackCalls int
+		sink := &fakeStatusItemSink{}
+		ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{
+			OnToggleLock: func(bool) { lockCallbackCalls++ },
+		})
+		ctrl.Attach(sink)
+
+		ctrl.SetWidgetsLocked(false)
+		if sink.refreshMenuCalls != 0 {
+			t.Fatalf("unchanged SetWidgetsLocked(false) called RefreshMenu %d times, want 0", sink.refreshMenuCalls)
+		}
+
+		ctrl.SetWidgetsLocked(true)
+		if !ctrl.WidgetsLocked() || sink.refreshMenuCalls != 1 {
+			t.Fatalf("SetWidgetsLocked(true): locked=%v refresh=%d, want true/1", ctrl.WidgetsLocked(), sink.refreshMenuCalls)
+		}
+		if lockCallbackCalls != 0 {
+			t.Fatalf("programmatic SetWidgetsLocked fired OnToggleLock %d times, want 0", lockCallbackCalls)
+		}
+	})
 }
 
 func TestController_UpdateUnchangedZeroAllocs(t *testing.T) {
