@@ -1,0 +1,976 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	vivaapp "github.com/vivaui/viva/app"
+
+	"murmur/internal/collector"
+	"murmur/internal/config"
+	"murmur/internal/model"
+	"murmur/internal/platform"
+	"murmur/internal/tray"
+	"murmur/internal/ui/panel"
+	"murmur/internal/ui/settings"
+	"murmur/internal/ui/widget"
+)
+
+const (
+	// AppID is Murmur's canonical reverse-DNS application identifier (matching
+	// viva.toml) used for per-user single-instance coordination.
+	AppID = "io.github.loveryujin.murmur"
+
+	keeperWindowTitle = "MurmurHost"
+)
+
+// Options configures a Murmur application [Coordinator].
+type Options struct {
+	// ConfigDir specifies the per-user directory holding config.json. Ignored
+	// when LoadConfig and SaveConfig are both supplied.
+	ConfigDir string
+
+	// LoadConfig overrides config loading on startup (defaults to
+	// config.Load(ConfigDir)).
+	LoadConfig func() (config.Config, error)
+
+	// SaveConfig overrides background config persistence (defaults to
+	// config.Save(ConfigDir, cfg)).
+	SaveConfig func(config.Config) error
+
+	// Platform applies OS-specific desktop widget window hints. Nil disables
+	// native patching.
+	Platform platform.WidgetWindowManager
+
+	// AutoStart manages per-user launch-at-login registration. Nil disables OS
+	// auto-start reconciliation and toggles.
+	AutoStart platform.AutoStartManager
+
+	// SamplerConfig provides optional collector probes and error hooks.
+	// Interval, Mailbox, and OnSample are always wired by Coordinator.
+	SamplerConfig collector.SamplerConfig
+
+	// DisableSampler skips spawning the background sampler goroutine (for
+	// deterministic unit tests and benchmarks driving snapshots directly).
+	DisableSampler bool
+
+	// PositionDebounce overrides the desktop widget drag settle window
+	// (forwarded to [widget.Options.PositionDebounce]).
+	PositionDebounce time.Duration
+
+	// Logger receives structured lifecycle warnings and errors. Nil disables
+	// logging.
+	Logger *slog.Logger
+}
+
+// Coordinator owns Murmur's UI-thread application state and coordinates the
+// background metrics sampler, zero-allocation mailbox wake handoff, async
+// coalescing config persistence, taskbar status item, anchored detail panel,
+// desktop floating widgets, and preferences window.
+//
+// Threading model:
+//   - [Coordinator.Start], UI interaction methods, and [Coordinator.Shutdown]
+//     run on Viva's UI main thread (or after RunApplication returns).
+//   - [Coordinator.HandleSecondLaunch] and [Coordinator.PublishSnapshot] are
+//     safe to invoke from any background goroutine and wake the UI thread via
+//     [Runtime.Post].
+//
+// Do not copy a Coordinator after construction.
+type Coordinator struct {
+	noCopy noCopy
+	opts   Options
+	logger *slog.Logger
+
+	cfg   config.Config
+	saver *ConfigSaver
+
+	runtime     Runtime
+	platformMgr platform.WidgetWindowManager
+	autoStart   platform.AutoStartManager
+
+	store         *MetricsStore
+	mailbox       *collector.SnapshotMailbox
+	sampler       *collector.Sampler
+	samplerCancel context.CancelFunc
+	samplerWG     sync.WaitGroup
+
+	trayCtrl *tray.Controller
+
+	panelView *panel.Panel
+	panelWin  Window
+	panelInv  *vivaapp.Invalidator
+	panelSeq  uint64
+
+	widgetMgr *widget.Manager
+
+	settingsView *settings.Settings
+	settingsWin  Window
+	settingsSeq  uint64
+
+	keeperWin Window
+
+	// Coalesced zero-allocation wake state. drainFn is bound once in
+	// NewCoordinator so background ticks never allocate a per-tick closure.
+	wakePending    atomic.Bool
+	drainFn        func()
+	secondLaunchFn func()
+	openSettingsFn func()
+	scratch        collector.Snapshot
+
+	// Cross-goroutine launch/lifecycle synchronization for single-instance
+	// notifications that may arrive before Start completes or during Shutdown.
+	launchMu            sync.Mutex
+	launchRuntime       Runtime
+	pendingSecondLaunch bool
+
+	started      atomic.Bool
+	quitting     atomic.Bool
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// NewCoordinator constructs an unstarted [Coordinator] with pre-allocated
+// UI-thread store, mailbox, and bound wakeup callbacks.
+func NewCoordinator(opts Options) *Coordinator {
+	c := &Coordinator{
+		opts:        opts,
+		logger:      opts.Logger,
+		platformMgr: opts.Platform,
+		autoStart:   opts.AutoStart,
+		store:       NewMetricsStore(),
+		mailbox:     collector.NewSnapshotMailbox(),
+	}
+	c.drainFn = c.drainMailbox
+	c.secondLaunchFn = c.handleSecondLaunchUI
+	c.openSettingsFn = c.OpenSettings
+	return c
+}
+
+// Start initializes Murmur on Viva's UI main thread: loads and reconciles
+// configuration, opens the hidden event-loop keeper window (required by Viva
+// v0.6.10 because StatusItem alone does not keep RunApplication alive when 0
+// windows are open on Windows or macOS), attaches the status item, restores
+// enabled desktop widgets, and launches the background metrics sampler.
+func (c *Coordinator) Start(rt Runtime) error {
+	if rt == nil {
+		return ErrNilRuntime
+	}
+	if !c.started.CompareAndSwap(false, true) {
+		return ErrAlreadyStarted
+	}
+	c.runtime = rt
+
+	cfg := c.loadInitialConfig()
+	c.cfg = cfg
+	c.reconcileAutoStartStartup()
+
+	// Viva v0.6.10 exits RunApplication on both Windows (application.windows == 0)
+	// and macOS (viva_application_windows.count == 0) whenever zero windows exist,
+	// and requires at least one OpenWindow during startup (else ErrNoWindows).
+	// A 1x1 transparent, immediately hidden WindowNotification keeps the native
+	// loop alive with zero taskbar/Alt+Tab presence, zero focus theft, and zero
+	// steady-state GPU redraws even when all desktop widgets are disabled.
+	keeper, err := rt.OpenWindow(vivaapp.Config{
+		Title:       keeperWindowTitle,
+		Width:       1,
+		Height:      1,
+		MinWidth:    1,
+		MinHeight:   1,
+		WindowMode:  vivaapp.WindowNotification,
+		Transparent: true,
+		ClearColor:  vivaapp.Color{},
+		OnCloseRequest: func(allow func()) {
+			if c.quitting.Load() {
+				allow()
+			}
+		},
+	}, nil)
+	if err != nil {
+		c.started.Store(false)
+		c.runtime = nil
+		return fmt.Errorf("app: open keep-alive window: %w", err)
+	}
+	keeper.Hide()
+	c.keeperWin = keeper
+
+	c.saver = c.newConfigSaver()
+
+	c.panelView = panel.New(panel.Actions{
+		OnCycleTrayStyle:    c.cycleTrayStyle,
+		OnToggleWidgetsLock: c.toggleWidgetsLockFromPanel,
+		OnOpenSettings:      c.postOpenSettings,
+	})
+	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
+
+	c.settingsView = settings.New(c.cfg, settings.Callbacks{
+		OnChange:               c.onSettingsChange,
+		OnResetWidgetPositions: c.onSettingsResetWidgetPositions,
+		OnToggleAutoStart:      c.onSettingsToggleAutoStart,
+	})
+	if c.autoStart != nil {
+		c.settingsView.SetAutoStartSupported(c.autoStart.Supported())
+	}
+	c.settingsView.SetAutoStart(c.cfg.AutoStart)
+
+	c.widgetMgr = widget.NewManager(widget.Options{
+		Opener:            runtimeWidgetOpener{rt: rt},
+		Platform:          c.platformMgr,
+		PositionDebounce:  c.opts.PositionDebounce,
+		OnPositionChanged: c.onWidgetPositionChanged,
+		OnError:           c.onWidgetError,
+	})
+
+	c.trayCtrl = tray.NewController(nil, c.cfg.TrayStyle, c.cfg.WidgetsLocked, tray.Callbacks{
+		OnTogglePanel:  c.TogglePanel,
+		OnStyleChange:  c.onTrayStyleChange,
+		OnToggleLock:   c.onTrayToggleLock,
+		OnOpenSettings: c.OpenSettings,
+		OnQuit:         c.RequestQuit,
+	})
+
+	hasStatusItem := false
+	statusCfg := c.trayCtrl.StatusItemConfig(c.cfg.TrayStyle, collector.Snapshot{})
+	sink, statusErr := rt.AddStatusItem(statusCfg)
+	if statusErr != nil {
+		c.logWarn("status item unavailable", slog.Any("err", statusErr))
+	} else if sink != nil {
+		c.trayCtrl.Attach(sink)
+		hasStatusItem = true
+	}
+
+	if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
+		c.logWarn("initial widget sync incomplete", slog.Any("err", err))
+	}
+	c.hydrateOpenWidgets()
+
+	// If no status area is available and no desktop widgets are visible, open
+	// Preferences so the user has an interactive window.
+	if !hasStatusItem && c.widgetMgr.OpenCount() == 0 {
+		c.OpenSettings()
+	}
+
+	if !c.opts.DisableSampler {
+		samplerCfg := c.opts.SamplerConfig
+		samplerCfg.Interval = c.cfg.SampleInterval()
+		samplerCfg.Mailbox = c.mailbox
+		samplerCfg.OnSample = c.onSample
+		if samplerCfg.Logger == nil {
+			samplerCfg.Logger = c.logger
+		}
+		c.sampler = collector.NewSampler(samplerCfg)
+		samplerCtx, cancel := context.WithCancel(context.Background())
+		c.samplerCancel = cancel
+		c.samplerWG.Go(func() {
+			c.sampler.Run(samplerCtx)
+		})
+	}
+
+	c.launchMu.Lock()
+	c.launchRuntime = rt
+	pendingLaunch := c.pendingSecondLaunch
+	c.pendingSecondLaunch = false
+	c.launchMu.Unlock()
+	if pendingLaunch {
+		rt.Post(c.secondLaunchFn)
+	}
+
+	return nil
+}
+
+// Config returns a deep copy of the active UI-thread configuration.
+func (c *Coordinator) Config() config.Config {
+	return c.cfg.Clone()
+}
+
+// Store returns Murmur's UI-thread [MetricsStore].
+func (c *Coordinator) Store() *MetricsStore {
+	return c.store
+}
+
+// Mailbox returns Murmur's zero-allocation cross-thread [collector.SnapshotMailbox].
+func (c *Coordinator) Mailbox() *collector.SnapshotMailbox {
+	return c.mailbox
+}
+
+// Tray returns Murmur's taskbar [tray.Controller] after [Coordinator.Start].
+func (c *Coordinator) Tray() *tray.Controller {
+	return c.trayCtrl
+}
+
+// Panel returns Murmur's details popup [panel.Panel] after [Coordinator.Start].
+func (c *Coordinator) Panel() *panel.Panel {
+	return c.panelView
+}
+
+// Widgets returns Murmur's desktop [widget.Manager] after [Coordinator.Start].
+func (c *Coordinator) Widgets() *widget.Manager {
+	return c.widgetMgr
+}
+
+// Settings returns Murmur's preferences [settings.Settings] after
+// [Coordinator.Start].
+func (c *Coordinator) Settings() *settings.Settings {
+	return c.settingsView
+}
+
+// Sampler returns Murmur's background [collector.Sampler], or nil when
+// [Options.DisableSampler] is set or before [Coordinator.Start].
+func (c *Coordinator) Sampler() *collector.Sampler {
+	return c.sampler
+}
+
+// PublishSnapshot publishes snap into the coordinator's mailbox and schedules
+// a coalesced UI-thread wakeup without allocating per-tick closures. Safe to
+// call from any goroutine after [Coordinator.Start].
+func (c *Coordinator) PublishSnapshot(snap *collector.Snapshot) {
+	if snap == nil || c.quitting.Load() {
+		return
+	}
+	c.mailbox.Publish(snap)
+	c.onSample(snap)
+}
+
+// HandleSecondLaunch is safe to pass directly to
+// [github.com/vivaui/viva/app/singleinstance.SingleInstance]. It schedules a
+// UI-thread wakeup that focuses the open Preferences or Details Panel window,
+// or opens the Details Panel when neither is open. If invoked before
+// [Coordinator.Start] completes, the wakeup is deferred until startup finishes.
+func (c *Coordinator) HandleSecondLaunch(_ []string) {
+	if c.quitting.Load() {
+		return
+	}
+	c.launchMu.Lock()
+	rt := c.launchRuntime
+	if rt == nil {
+		c.pendingSecondLaunch = true
+		c.launchMu.Unlock()
+		return
+	}
+	c.launchMu.Unlock()
+	rt.Post(c.secondLaunchFn)
+}
+
+// TogglePanel opens the tray-anchored detail popup panel when closed, or
+// closes it when already open. Must run on Viva's UI main thread.
+func (c *Coordinator) TogglePanel(anchor vivaapp.StatusAnchor) {
+	if c.quitting.Load() || c.runtime == nil || c.panelView == nil {
+		return
+	}
+	if c.panelView.Open() || (c.panelWin != nil && !c.panelWin.Closed()) {
+		c.closePanel()
+		return
+	}
+	c.openPanel(anchor)
+}
+
+// OpenSettings opens Murmur's single Preferences window or raises/focuses it
+// when already open, reconciling OS auto-start state before display. Must run
+// on Viva's UI main thread.
+func (c *Coordinator) OpenSettings() {
+	if c.quitting.Load() || c.runtime == nil || c.settingsView == nil {
+		return
+	}
+
+	c.reconcileAutoStart()
+
+	if c.settingsWin != nil && !c.settingsWin.Closed() {
+		c.settingsWin.Show()
+		return
+	}
+
+	c.settingsView.SetConfig(c.cfg)
+	if c.autoStart != nil {
+		c.settingsView.SetAutoStartSupported(c.autoStart.Supported())
+	}
+	c.settingsView.SetAutoStart(c.cfg.AutoStart)
+
+	inv := new(vivaapp.Invalidator)
+	seq := c.settingsSeq + 1
+	c.settingsSeq = seq
+
+	winCfg := c.settingsView.WindowConfig(inv, nil, func() {
+		c.handleSettingsClosed(seq)
+	})
+	prevActivate := winCfg.OnActivate
+	winCfg.OnActivate = func() {
+		c.reconcileAutoStart()
+		if prevActivate != nil {
+			prevActivate()
+		}
+	}
+
+	win, err := c.runtime.OpenWindow(winCfg, nil)
+	if err != nil {
+		c.logWarn("open preferences window failed", slog.Any("err", err))
+		return
+	}
+	if win == nil {
+		return
+	}
+	if c.settingsSeq != seq {
+		if !win.Closed() {
+			win.Close()
+		}
+		return
+	}
+	c.settingsWin = win
+}
+
+// ResetWidgetPositions clears saved widget coordinates across configuration,
+// preferences, and open desktop widgets, reopening active widgets at OS default
+// placement and persisting the change asynchronously. Must run on Viva's UI
+// main thread.
+func (c *Coordinator) ResetWidgetPositions() error {
+	if c.quitting.Load() {
+		return nil
+	}
+	for _, id := range model.AllWidgetIDs() {
+		placement := c.cfg.Widgets[id]
+		placement.X = 0
+		placement.Y = 0
+		placement.HasPosition = false
+		c.cfg.Widgets[id] = placement
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	var err error
+	if c.widgetMgr != nil {
+		err = c.widgetMgr.ResetPositions()
+		c.hydrateOpenWidgets()
+	}
+	c.persistConfig()
+	return err
+}
+
+// ReattachShellOwners re-applies desktop shell ownership and bottom Z-order
+// across all open desktop widgets (for example after Explorer restarts). Must
+// run on Viva's UI main thread.
+func (c *Coordinator) ReattachShellOwners() error {
+	if c.quitting.Load() || c.widgetMgr == nil {
+		return nil
+	}
+	return c.widgetMgr.ReattachShellOwners()
+}
+
+// FlushConfig waits for all pending asynchronous configuration saves to finish
+// on disk.
+func (c *Coordinator) FlushConfig(ctx context.Context) error {
+	if c.saver == nil {
+		return nil
+	}
+	return c.saver.Flush(ctx)
+}
+
+// RequestQuit triggers a graceful shutdown and exits Viva's event loop. Must
+// run on Viva's UI main thread.
+func (c *Coordinator) RequestQuit() {
+	_ = c.Shutdown()
+}
+
+// Shutdown stops the background sampler, flushes pending widget positions,
+// closes all open windows, removes the status item, flushes and closes the
+// async config saver, and signals Viva's event loop to exit. Shutdown is
+// idempotent.
+func (c *Coordinator) Shutdown() error {
+	c.shutdownOnce.Do(func() {
+		c.quitting.Store(true)
+
+		c.launchMu.Lock()
+		rt := c.launchRuntime
+		c.launchRuntime = nil
+		c.pendingSecondLaunch = false
+		c.launchMu.Unlock()
+
+		// 1. Stop background sampler before closing UI state so no further
+		//    snapshots publish or wake the loop.
+		if c.samplerCancel != nil {
+			c.samplerCancel()
+		}
+		c.samplerWG.Wait()
+
+		// 2. Close desktop widgets first so any unsaved drag coordinates flush
+		//    through onWidgetPositionChanged into ConfigSaver before it closes.
+		if c.widgetMgr != nil {
+			c.widgetMgr.CloseAll()
+		}
+
+		// 3. Close transient and host windows.
+		c.closePanel()
+		c.closeSettings()
+		c.closeKeeper()
+
+		// 4. Remove OS status item cleanly.
+		if c.trayCtrl != nil {
+			c.trayCtrl.Close()
+		}
+
+		// 5. Flush and close the background config saver.
+		if c.saver != nil {
+			c.shutdownErr = c.saver.Close()
+		}
+
+		// 6. End Viva's event loop if running.
+		if rt == nil {
+			rt = c.runtime
+		}
+		if rt != nil {
+			rt.Quit()
+		}
+	})
+	return c.shutdownErr
+}
+
+func (c *Coordinator) loadInitialConfig() config.Config {
+	var (
+		cfg config.Config
+		err error
+	)
+	switch {
+	case c.opts.LoadConfig != nil:
+		cfg, err = c.opts.LoadConfig()
+	case c.opts.ConfigDir != "":
+		cfg, err = config.Load(c.opts.ConfigDir)
+	default:
+		cfg = config.Default()
+	}
+	if err != nil {
+		c.logWarn("failed to load configuration; using defaults", slog.Any("err", err))
+		cfg = config.Default()
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+func (c *Coordinator) newConfigSaver() *ConfigSaver {
+	onErr := func(err error) {
+		c.logWarn("failed to persist configuration", slog.Any("err", err))
+	}
+	if c.opts.SaveConfig != nil {
+		return NewConfigSaver(c.opts.SaveConfig, onErr)
+	}
+	return NewDirConfigSaver(c.opts.ConfigDir, onErr)
+}
+
+func (c *Coordinator) reconcileAutoStartStartup() {
+	if c.autoStart == nil {
+		return
+	}
+	if c.autoStart.Supported() {
+		enabled, err := c.autoStart.Enabled()
+		if err != nil {
+			c.logWarn("failed to query OS auto-start state", slog.Any("err", err))
+			return
+		}
+		c.cfg.AutoStart = enabled
+		return
+	}
+	if err := c.autoStart.SetEnabled(c.cfg.AutoStart); err != nil {
+		c.logWarn("failed to seed preview auto-start state", slog.Any("err", err))
+	}
+}
+
+func (c *Coordinator) reconcileAutoStart() {
+	if c.autoStart == nil || !c.autoStart.Supported() {
+		return
+	}
+	enabled, err := c.autoStart.Enabled()
+	if err != nil {
+		c.logWarn("failed to query OS auto-start state", slog.Any("err", err))
+		return
+	}
+	c.cfg.AutoStart = enabled
+	if c.settingsView != nil {
+		c.settingsView.SetAutoStart(enabled)
+	}
+}
+
+func (c *Coordinator) onSample(_ *collector.Snapshot) {
+	if c.quitting.Load() {
+		return
+	}
+	if !c.wakePending.CompareAndSwap(false, true) {
+		return
+	}
+	if c.runtime == nil {
+		c.wakePending.Store(false)
+		return
+	}
+	c.runtime.Post(c.drainFn)
+}
+
+func (c *Coordinator) drainMailbox() {
+	// Clear wakePending BEFORE Consume so any concurrent Publish racing with
+	// Consume either is observed by this Consume or triggers a fresh Post.
+	c.wakePending.Store(false)
+	if c.quitting.Load() {
+		return
+	}
+	if _, ok := c.mailbox.Consume(&c.scratch); !ok {
+		return
+	}
+	c.applySnapshot(&c.scratch)
+}
+
+func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
+	c.store.Ingest(snap)
+
+	if c.trayCtrl != nil {
+		if _, err := c.trayCtrl.Update(*snap); err != nil {
+			c.logWarn("tray update failed", slog.Any("err", err))
+		}
+	}
+
+	if c.panelView != nil && c.panelView.Open() {
+		if c.panelView.Apply(snap, c.store.CPUHistory()) && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+
+	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
+		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+	}
+}
+
+func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
+	c.panelView.SetOpen(true)
+	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
+	if snap, ok := c.store.Latest(); ok {
+		c.panelView.Apply(snap, c.store.CPUHistory())
+	}
+
+	inv := new(vivaapp.Invalidator)
+	seq := c.panelSeq + 1
+	c.panelSeq = seq
+	c.panelInv = inv
+
+	winCfg := c.panelView.WindowConfig(anchor, inv, nil, func() {
+		c.handlePanelClosed(seq)
+	})
+	win, err := c.runtime.OpenWindow(winCfg, nil)
+	if err != nil {
+		c.panelView.SetOpen(false)
+		if c.panelSeq == seq {
+			c.panelInv = nil
+		}
+		c.logWarn("open details panel failed", slog.Any("err", err))
+		return
+	}
+	if win == nil {
+		c.panelView.SetOpen(false)
+		if c.panelSeq == seq {
+			c.panelInv = nil
+		}
+		return
+	}
+	if c.panelSeq != seq || !c.panelView.Open() {
+		if !win.Closed() {
+			win.Close()
+		}
+		return
+	}
+	c.panelWin = win
+}
+
+func (c *Coordinator) closePanel() {
+	win := c.panelWin
+	c.panelSeq++
+	c.panelWin = nil
+	c.panelInv = nil
+	if c.panelView != nil {
+		c.panelView.SetOpen(false)
+	}
+	if win != nil && !win.Closed() {
+		win.Close()
+	}
+}
+
+func (c *Coordinator) handlePanelClosed(seq uint64) {
+	if c.panelSeq != seq {
+		return
+	}
+	c.panelSeq++
+	c.panelWin = nil
+	c.panelInv = nil
+	if c.panelView != nil {
+		c.panelView.SetOpen(false)
+	}
+}
+
+func (c *Coordinator) closeSettings() {
+	win := c.settingsWin
+	c.settingsSeq++
+	c.settingsWin = nil
+	if win != nil && !win.Closed() {
+		win.Close()
+	}
+}
+
+func (c *Coordinator) handleSettingsClosed(seq uint64) {
+	if c.settingsSeq != seq {
+		return
+	}
+	c.settingsSeq++
+	c.settingsWin = nil
+}
+
+func (c *Coordinator) closeKeeper() {
+	win := c.keeperWin
+	c.keeperWin = nil
+	if win != nil && !win.Closed() {
+		win.Close()
+	}
+}
+
+func (c *Coordinator) postOpenSettings() {
+	if c.quitting.Load() || c.runtime == nil {
+		return
+	}
+	// Defer opening Settings to the next UI loop turn so Panel's button-click
+	// paint pass finishes cleanly before Settings activates and dismisses Panel.
+	c.runtime.Post(c.openSettingsFn)
+}
+
+func (c *Coordinator) handleSecondLaunchUI() {
+	if c.quitting.Load() || c.runtime == nil {
+		return
+	}
+	if c.settingsWin != nil && !c.settingsWin.Closed() {
+		c.settingsWin.Show()
+		return
+	}
+	if c.panelWin != nil && !c.panelWin.Closed() {
+		c.panelWin.Show()
+		return
+	}
+	if c.panelView != nil {
+		c.openPanel(vivaapp.StatusAnchor{})
+		if c.panelWin != nil {
+			return
+		}
+	}
+	c.OpenSettings()
+}
+
+func (c *Coordinator) onTrayStyleChange(style model.TrayStyle) {
+	if c.quitting.Load() || !style.Valid() || c.cfg.TrayStyle == style {
+		return
+	}
+	c.cfg.TrayStyle = style
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func (c *Coordinator) cycleTrayStyle() {
+	if c.quitting.Load() {
+		return
+	}
+	next := nextTrayStyle(c.cfg.TrayStyle)
+	c.cfg.TrayStyle = next
+	if c.trayCtrl != nil {
+		if err := c.trayCtrl.SetStyle(next); err != nil {
+			c.logWarn("update tray style failed", slog.Any("err", err))
+		}
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func nextTrayStyle(cur model.TrayStyle) model.TrayStyle {
+	switch cur {
+	case model.StyleBars:
+		return model.StyleRing
+	case model.StyleRing:
+		return model.StyleTextLoad
+	case model.StyleTextLoad:
+		return model.StyleTextNet
+	default:
+		return model.StyleBars
+	}
+}
+
+func (c *Coordinator) onTrayToggleLock(locked bool) {
+	if c.quitting.Load() {
+		return
+	}
+	c.applyWidgetsLocked(locked, false)
+}
+
+func (c *Coordinator) toggleWidgetsLockFromPanel() {
+	if c.quitting.Load() {
+		return
+	}
+	c.applyWidgetsLocked(!c.cfg.WidgetsLocked, true)
+}
+
+func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
+	c.cfg.WidgetsLocked = locked
+	if syncTray && c.trayCtrl != nil {
+		c.trayCtrl.SetWidgetsLocked(locked)
+	}
+	if c.panelView != nil {
+		c.panelView.SetWidgetsLocked(locked)
+		if c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.widgetMgr != nil {
+		if err := c.widgetMgr.SetLocked(locked); err != nil {
+			c.logWarn("update widget click-through lock failed", slog.Any("err", err))
+		}
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
+	if c.quitting.Load() {
+		return
+	}
+	next := nextCfg.Clone()
+	next.Normalize()
+
+	prev := c.cfg
+	styleChanged := next.TrayStyle != prev.TrayStyle
+	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
+	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
+	widgetsChanged := !maps.Equal(next.Widgets, prev.Widgets)
+	enablementChanged := widgetEnablementChanged(prev.Widgets, next.Widgets)
+
+	c.cfg = next
+
+	if styleChanged && c.trayCtrl != nil {
+		if err := c.trayCtrl.SetStyle(next.TrayStyle); err != nil {
+			c.logWarn("update tray style failed", slog.Any("err", err))
+		}
+	}
+	if lockChanged {
+		if c.trayCtrl != nil {
+			c.trayCtrl.SetWidgetsLocked(next.WidgetsLocked)
+		}
+		if c.panelView != nil {
+			c.panelView.SetWidgetsLocked(next.WidgetsLocked)
+			if c.panelView.Open() && c.panelInv != nil {
+				c.panelInv.Invalidate()
+			}
+		}
+	}
+	if intervalChanged && c.sampler != nil {
+		c.sampler.SetInterval(next.SampleInterval())
+	}
+
+	// Settings.resetWidgetPositions emits OnChange (clearing HasPosition only)
+	// immediately followed by OnResetWidgetPositions. Skip SyncConfig here when
+	// only saved coordinates were cleared so widgets do not close and reopen
+	// twice before onSettingsResetWidgetPositions calls widgetMgr.ResetPositions.
+	onlyPositionsCleared := widgetsChanged && !enablementChanged && !lockChanged && allPositionsClearedOnly(prev.Widgets, next.Widgets)
+	if c.widgetMgr != nil && (lockChanged || (widgetsChanged && !onlyPositionsCleared)) {
+		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
+			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
+		}
+		c.hydrateOpenWidgets()
+	}
+
+	c.persistConfig()
+}
+
+func (c *Coordinator) onSettingsResetWidgetPositions() {
+	if c.quitting.Load() || c.widgetMgr == nil {
+		return
+	}
+	if err := c.widgetMgr.ResetPositions(); err != nil {
+		c.logWarn("reset widget positions failed", slog.Any("err", err))
+	}
+	c.hydrateOpenWidgets()
+}
+
+func (c *Coordinator) onSettingsToggleAutoStart(enabled bool) error {
+	if c.quitting.Load() || c.autoStart == nil {
+		return nil
+	}
+	return c.autoStart.SetEnabled(enabled)
+}
+
+func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
+	if !id.Valid() {
+		return
+	}
+	placement := c.cfg.Widgets[id]
+	if placement.HasPosition && placement.X == x && placement.Y == y {
+		return
+	}
+	placement.X = x
+	placement.Y = y
+	placement.HasPosition = true
+	c.cfg.Widgets[id] = placement
+
+	// Keep Settings in sync so "Reset Widget Positions" observes dragged
+	// coordinates immediately without requiring a reopen.
+	if !c.quitting.Load() && c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func (c *Coordinator) onWidgetError(id model.WidgetID, err error) {
+	c.logWarn("desktop widget error", slog.String("widget", id.String()), slog.Any("err", err))
+}
+
+func (c *Coordinator) hydrateOpenWidgets() {
+	if c.widgetMgr == nil || c.widgetMgr.OpenCount() == 0 {
+		return
+	}
+	if snap, ok := c.store.Latest(); ok {
+		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+	}
+}
+
+func (c *Coordinator) persistConfig() {
+	if c.saver != nil {
+		c.saver.Save(c.cfg)
+	}
+}
+
+func (c *Coordinator) logWarn(msg string, attrs ...any) {
+	if c.logger != nil {
+		c.logger.Warn(msg, attrs...)
+	}
+}
+
+func widgetEnablementChanged(a, b map[model.WidgetID]config.WidgetPlacement) bool {
+	for _, id := range model.AllWidgetIDs() {
+		if a[id].Enabled != b[id].Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func allPositionsClearedOnly(prev, next map[model.WidgetID]config.WidgetPlacement) bool {
+	clearedAny := false
+	for _, id := range model.AllWidgetIDs() {
+		p := prev[id]
+		n := next[id]
+		if p.Enabled != n.Enabled {
+			return false
+		}
+		if p != n {
+			if n.HasPosition || n.X != 0 || n.Y != 0 {
+				return false
+			}
+			clearedAny = true
+		}
+	}
+	return clearedAny
+}

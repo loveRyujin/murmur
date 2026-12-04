@@ -1,0 +1,871 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	vivaapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"murmur/internal/collector"
+	"murmur/internal/config"
+	"murmur/internal/model"
+	"murmur/internal/platform"
+	"murmur/internal/tray"
+	"murmur/internal/ui/settings"
+	"murmur/internal/ui/widget"
+)
+
+// fakeWindow implements Window for deterministic coordinator tests.
+type fakeWindow struct {
+	mu      sync.Mutex
+	cfg     vivaapp.Config
+	page    ui.PageConfig
+	closed  bool
+	hidden  bool
+	shows   int
+	hides   int
+	closes  int
+	frame   gfx.Rect
+	hasRect bool
+}
+
+func (w *fakeWindow) Close() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.closes++
+	onClosed := w.cfg.OnClosed
+	w.mu.Unlock()
+	if onClosed != nil {
+		onClosed()
+	}
+}
+
+func (w *fakeWindow) Closed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
+}
+
+func (w *fakeWindow) Hide() {
+	w.mu.Lock()
+	w.hidden = true
+	w.hides++
+	w.mu.Unlock()
+}
+
+func (w *fakeWindow) Show() {
+	w.mu.Lock()
+	w.hidden = false
+	w.shows++
+	w.mu.Unlock()
+}
+
+func (w *fakeWindow) Frame() (gfx.Rect, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.frame, w.hasRect
+}
+
+func (w *fakeWindow) triggerFrameChange(r gfx.Rect) {
+	w.mu.Lock()
+	w.frame = r
+	w.hasRect = true
+	fn := w.cfg.OnFrameChange
+	w.mu.Unlock()
+	if fn != nil {
+		fn(r)
+	}
+}
+
+func (w *fakeWindow) triggerWake() {
+	w.mu.Lock()
+	fn := w.cfg.OnWake
+	w.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// fakeStatusItem implements tray.StatusItemSink for deterministic tests.
+type fakeStatusItem struct {
+	mu            sync.Mutex
+	cfg           vivaapp.StatusItemConfig
+	iconUpdates   int
+	tooltipCalls  int
+	lastTooltip   string
+	menuRefreshes int
+	removed       bool
+}
+
+func (s *fakeStatusItem) SetIcon(vivaapp.StatusIcon) error {
+	s.mu.Lock()
+	s.iconUpdates++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fakeStatusItem) SetTooltip(tooltip string) {
+	s.mu.Lock()
+	s.tooltipCalls++
+	s.lastTooltip = tooltip
+	s.mu.Unlock()
+}
+
+func (s *fakeStatusItem) RefreshMenu() {
+	s.mu.Lock()
+	s.menuRefreshes++
+	s.mu.Unlock()
+}
+
+func (s *fakeStatusItem) Remove() {
+	s.mu.Lock()
+	s.removed = true
+	s.mu.Unlock()
+}
+
+// fakeRuntime implements Runtime with an explicit Post queue so tests can
+// verify coalesced wakeups and UI-thread execution deterministically.
+type fakeRuntime struct {
+	mu          sync.Mutex
+	windows     []*fakeWindow
+	statusItems []*fakeStatusItem
+	statusErr   error
+	posts       []func()
+	postCount   atomic.Int64
+	quitCalled  atomic.Int32
+}
+
+func (r *fakeRuntime) OpenWindow(cfg vivaapp.Config, _ *gfx.Canvas) (Window, error) {
+	w := &fakeWindow{cfg: cfg}
+	r.mu.Lock()
+	r.windows = append(r.windows, w)
+	r.mu.Unlock()
+	return w, nil
+}
+
+func (r *fakeRuntime) OpenPageWindow(cfg vivaapp.Config, page ui.PageConfig) (Window, error) {
+	w := &fakeWindow{cfg: cfg, page: page}
+	r.mu.Lock()
+	r.windows = append(r.windows, w)
+	r.mu.Unlock()
+	return w, nil
+}
+
+func (r *fakeRuntime) AddStatusItem(cfg vivaapp.StatusItemConfig) (tray.StatusItemSink, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.statusErr != nil {
+		return nil, r.statusErr
+	}
+	item := &fakeStatusItem{cfg: cfg, lastTooltip: cfg.Tooltip}
+	r.statusItems = append(r.statusItems, item)
+	return item, nil
+}
+
+func (r *fakeRuntime) Post(fn func()) {
+	if fn == nil {
+		return
+	}
+	r.postCount.Add(1)
+	r.mu.Lock()
+	r.posts = append(r.posts, fn)
+	r.mu.Unlock()
+}
+
+func (r *fakeRuntime) Quit() {
+	r.quitCalled.Add(1)
+}
+
+func (r *fakeRuntime) drainPosts() int {
+	executed := 0
+	for {
+		r.mu.Lock()
+		if len(r.posts) == 0 {
+			r.mu.Unlock()
+			return executed
+		}
+		fn := r.posts[0]
+		r.posts = r.posts[1:]
+		r.mu.Unlock()
+		fn()
+		executed++
+	}
+}
+
+func (r *fakeRuntime) findWindowByTitle(title string) *fakeWindow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, w := range slices.Backward(r.windows) {
+		if w.cfg.Title == title {
+			return w
+		}
+	}
+	return nil
+}
+
+func (r *fakeRuntime) countWindowsByTitle(title string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, w := range r.windows {
+		if w.cfg.Title == title {
+			n++
+		}
+	}
+	return n
+}
+
+// fakeAutoStart implements platform.AutoStartManager for tests.
+type fakeAutoStart struct {
+	mu        sync.Mutex
+	supported bool
+	enabled   bool
+	setErr    error
+	setCalls  []bool
+}
+
+func (a *fakeAutoStart) Enabled() (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.enabled, nil
+}
+
+func (a *fakeAutoStart) SetEnabled(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setCalls = append(a.setCalls, enabled)
+	if a.setErr != nil {
+		return a.setErr
+	}
+	a.enabled = enabled
+	return nil
+}
+
+func (a *fakeAutoStart) Supported() bool {
+	return a.supported
+}
+
+// fakeDesktopPlatform implements platform.WidgetWindowManager for tests.
+type fakeDesktopPlatform struct {
+	mu            sync.Mutex
+	nextHandle    platform.WindowHandle
+	handles       map[string]platform.WindowHandle
+	clickThrough  map[platform.WindowHandle]bool
+	shellAttaches int
+	bottomCalls   int
+}
+
+func newFakeDesktopPlatform() *fakeDesktopPlatform {
+	return &fakeDesktopPlatform{
+		nextHandle:   100,
+		handles:      make(map[string]platform.WindowHandle),
+		clickThrough: make(map[platform.WindowHandle]bool),
+	}
+}
+
+func (p *fakeDesktopPlatform) FindWidgetWindow(title string) (platform.WindowHandle, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if h, ok := p.handles[title]; ok {
+		return h, nil
+	}
+	p.nextHandle++
+	p.handles[title] = p.nextHandle
+	return p.nextHandle, nil
+}
+
+func (p *fakeDesktopPlatform) ApplyWidgetFrameHints(platform.WindowHandle) error { return nil }
+
+func (p *fakeDesktopPlatform) AttachShellOwner(platform.WindowHandle) error {
+	p.mu.Lock()
+	p.shellAttaches++
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *fakeDesktopPlatform) SetClickThrough(h platform.WindowHandle, enabled bool) error {
+	p.mu.Lock()
+	p.clickThrough[h] = enabled
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *fakeDesktopPlatform) SendToBottom(platform.WindowHandle) error {
+	p.mu.Lock()
+	p.bottomCalls++
+	p.mu.Unlock()
+	return nil
+}
+
+type staticHostProvider struct{}
+
+func (staticHostProvider) Uptime(context.Context) (time.Duration, error) {
+	return 2 * time.Hour, nil
+}
+
+func sampleSnapshot(cpu float32, mem float32, down, up float64) collector.Snapshot {
+	snap := collector.Snapshot{
+		Timestamp: time.Unix(1_700_000_000, 0),
+		Uptime:    3*time.Hour + 15*time.Minute,
+		CPU: collector.CPUMetrics{
+			TotalPercent: cpu,
+		},
+		Memory: collector.MemoryMetrics{
+			TotalBytes:     32 << 30,
+			UsedBytes:      16 << 30,
+			AvailableBytes: 16 << 30,
+			UsedPercent:    mem,
+			SwapPercent:    5,
+		},
+		Network: collector.NetworkMetrics{
+			DownloadBytesPerSec: down,
+			UploadBytesPerSec:   up,
+			LocalIP:             netip.MustParseAddr("192.168.1.42"),
+			InterfaceName:       "en0",
+		},
+		Disk: collector.DiskMetrics{
+			TotalBytes:       500 << 30,
+			UsedBytes:        200 << 30,
+			FreeBytes:        300 << 30,
+			UsedPercent:      40,
+			ReadBytesPerSec:  1024 * 1024,
+			WriteBytesPerSec: 512 * 1024,
+		},
+	}
+	snap.CPU.SetCores([]float32{cpu, cpu, cpu, cpu})
+	return snap
+}
+
+func TestCoordinatorCorruptConfigFallbackAndKeeperWindow(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatalf("write corrupt config: %v", err)
+	}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		ConfigDir:      dir,
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	want := config.Default()
+	if got := coord.Config(); !got.Equal(want) {
+		t.Fatalf("Config() after corrupt file = %+v, want default %+v", got, want)
+	}
+
+	// Hidden keeper window keeps Viva's native loop alive even if all widgets are off.
+	keeper := rt.findWindowByTitle(keeperWindowTitle)
+	if keeper == nil {
+		t.Fatal("keep-alive window was not opened")
+	}
+	if keeper.cfg.WindowMode != vivaapp.WindowNotification {
+		t.Errorf("keeper WindowMode = %v, want WindowNotification", keeper.cfg.WindowMode)
+	}
+	if !keeper.hidden {
+		t.Error("keeper window was not immediately hidden")
+	}
+
+	// Stray OnCloseRequest must be blocked until Shutdown.
+	allowed := false
+	keeper.cfg.OnCloseRequest(func() { allowed = true })
+	if allowed {
+		t.Fatal("keeper OnCloseRequest allowed close while not quitting")
+	}
+}
+
+func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
+	t.Parallel()
+
+	allDisabled := config.Default()
+	for _, id := range model.AllWidgetIDs() {
+		allDisabled.Widgets[id] = config.WidgetPlacement{Enabled: false}
+	}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return allDisabled, nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	if coord.Widgets().OpenCount() != 0 {
+		t.Fatalf("OpenCount() = %d, want 0", coord.Widgets().OpenCount())
+	}
+	if coord.Panel().Open() {
+		t.Fatal("Panel should start closed")
+	}
+
+	// Publish 5 rapid snapshots before UI drains the Post queue: must coalesce
+	// into a single Post wakeup carrying the newest snapshot.
+	for i := range 5 {
+		snap := sampleSnapshot(float32(10+i*10), 40, float64(1000*(i+1)), float64(500*(i+1)))
+		coord.PublishSnapshot(&snap)
+	}
+	if got := rt.postCount.Load(); got != 1 {
+		t.Fatalf("coalesced Post count = %d, want 1", got)
+	}
+
+	// Drain on UI thread.
+	rt.drainPosts()
+
+	if coord.Store().SampleCount() != 1 {
+		t.Fatalf("Store.SampleCount() = %d, want 1 coalesced sample", coord.Store().SampleCount())
+	}
+	latest, ok := coord.Store().Latest()
+	if !ok || latest.CPU.TotalPercent != 50 {
+		t.Fatalf("latest CPU = %v (ok=%v), want 50", latest, ok)
+	}
+	// Widget card must NOT have been hydrated while OpenCount() == 0.
+	if got := coord.Widgets().CPUCard().PercentText(); got != "0%" {
+		t.Errorf("closed CPUCard PercentText = %q, want unchanged \"0%%\"", got)
+	}
+
+	// Opening the panel via tray click hydrates it immediately with latest data.
+	item := rt.statusItems[0]
+	item.cfg.OnClick(vivaapp.StatusClick{})
+	if !coord.Panel().Open() {
+		t.Fatal("Panel did not open on status item click")
+	}
+	panelWin := rt.findWindowByTitle("Murmur")
+	if panelWin == nil || panelWin.Closed() {
+		t.Fatal("Panel window not found")
+	}
+
+	// StatusClick with PanelDismissed == true must NOT re-open a dismissed panel.
+	panelWin.Close()
+	if coord.Panel().Open() {
+		t.Fatal("Panel should be closed after window close")
+	}
+	item.cfg.OnClick(vivaapp.StatusClick{PanelDismissed: true})
+	if coord.Panel().Open() {
+		t.Fatal("PanelDismissed click erroneously re-opened Panel")
+	}
+
+	// Enabling CPU widget via Settings must immediately hydrate it with latest snapshot.
+	nextCfg := coord.Config()
+	nextCfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true}
+	coord.onSettingsChange(nextCfg)
+	if coord.Widgets().OpenCount() != 1 {
+		t.Fatalf("OpenCount() after enabling CPU = %d, want 1", coord.Widgets().OpenCount())
+	}
+	if got := coord.Widgets().CPUCard().PercentText(); got != "50%" {
+		t.Errorf("newly opened CPUCard PercentText = %q, want \"50%%\"", got)
+	}
+}
+
+func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initial := config.Default()
+	initial.AutoStart = false
+	if err := config.Save(dir, initial); err != nil {
+		t.Fatalf("seed config.Save: %v", err)
+	}
+
+	autoStart := &fakeAutoStart{supported: true, enabled: true}
+	desktop := newFakeDesktopPlatform()
+	rt := &fakeRuntime{}
+
+	// Real sampler with nil-fast probes (interval verified via SetInterval).
+	coord := NewCoordinator(Options{
+		ConfigDir:        dir,
+		Platform:         desktop,
+		AutoStart:        autoStart,
+		PositionDebounce: -1, // immediate position commit for deterministic testing
+		SamplerConfig: collector.SamplerConfig{
+			Host: staticHostProvider{},
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Startup reconciled OS AutoStart (enabled=true) into Config & Settings.
+	if !coord.Config().AutoStart {
+		t.Error("startup did not reconcile Config.AutoStart from supported OS AutoStartManager")
+	}
+	if !coord.Settings().Config().AutoStart {
+		t.Error("startup did not reconcile Settings.AutoStart from OS AutoStartManager")
+	}
+
+	// Simulate first wake on open CPU widget to bind platform handle.
+	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
+	if cpuWin == nil {
+		t.Fatal("CPU widget did not open on startup")
+	}
+	cpuWin.triggerWake()
+
+	// 1. Tray menu style change syncs to Coordinator & Settings.
+	menu := rt.statusItems[0].cfg.Menu()
+	var selectRing, selectLock, selectPrefs func()
+	for _, entry := range menu {
+		switch entry.ID {
+		case "style.ring":
+			selectRing = entry.OnSelect
+		case "widgets.lock":
+			selectLock = entry.OnSelect
+		case "settings.open":
+			selectPrefs = entry.OnSelect
+		}
+	}
+	if selectRing == nil || selectLock == nil || selectPrefs == nil {
+		t.Fatal("expected tray menu entries missing")
+	}
+
+	selectRing()
+	if coord.Config().TrayStyle != model.StyleRing {
+		t.Errorf("TrayStyle = %v, want StyleRing", coord.Config().TrayStyle)
+	}
+	if coord.Settings().Config().TrayStyle != model.StyleRing {
+		t.Errorf("Settings TrayStyle = %v, want StyleRing", coord.Settings().Config().TrayStyle)
+	}
+
+	// 2. Tray menu lock toggle syncs to Panel, Widgets, Platform, and Settings.
+	selectLock()
+	if !coord.Config().WidgetsLocked || !coord.Panel().WidgetsLocked() || !coord.Widgets().Locked() || !coord.Settings().Config().WidgetsLocked {
+		t.Error("lock toggle did not propagate across all surfaces")
+	}
+	if h, ok := coord.Widgets().PlatformHandle(model.WidgetCPU); !ok || !desktop.clickThrough[h] {
+		t.Errorf("platform click-through was not enabled on CPU widget (ok=%v)", ok)
+	}
+
+	// 3. Single Preferences window open + focus + external OS AutoStart reconciliation.
+	autoStart.mu.Lock()
+	autoStart.enabled = false
+	autoStart.mu.Unlock()
+
+	selectPrefs()
+	settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+	if settingsWin == nil {
+		t.Fatal("Preferences window did not open")
+	}
+	if coord.Settings().Config().AutoStart {
+		t.Error("OpenSettings did not reconcile external OS AutoStart=false")
+	}
+
+	// Calling OpenSettings again must raise existing window instead of opening a second one.
+	selectPrefs()
+	if got := rt.countWindowsByTitle(settings.WindowTitle); got != 1 {
+		t.Fatalf("Preferences window count = %d, want 1", got)
+	}
+	if settingsWin.shows != 1 {
+		t.Errorf("existing Preferences window Show() count = %d, want 1", settingsWin.shows)
+	}
+
+	// 4. Settings OnChange updates Tray style, live Sampler interval, and widgets.
+	edited := coord.Config()
+	edited.TrayStyle = model.StyleTextNet
+	edited.SampleIntervalMS = 2000
+	edited.WidgetsLocked = false
+	coord.onSettingsChange(edited)
+
+	if coord.Tray().Style() != model.StyleTextNet {
+		t.Errorf("Tray style after Settings change = %v, want StyleTextNet", coord.Tray().Style())
+	}
+	if got := coord.Sampler().Interval(); got != 2*time.Second {
+		t.Errorf("Sampler.Interval() = %v, want 2s", got)
+	}
+	if coord.Widgets().Locked() || coord.Panel().WidgetsLocked() || coord.Tray().WidgetsLocked() {
+		t.Error("unlock from Settings did not sync to Widgets, Panel, and Tray")
+	}
+
+	// 5. Widget drag updates Config & Settings, then Settings Reset Positions reopens once.
+	cpuWin.triggerFrameChange(gfx.Rect{X: 320, Y: 180, Width: 220, Height: 120})
+	if p := coord.Config().Widgets[model.WidgetCPU]; !p.HasPosition || p.X != 320 || p.Y != 180 {
+		t.Fatalf("dragged CPU placement = %+v, want (320,180,true)", p)
+	}
+	if p := coord.Settings().Config().Widgets[model.WidgetCPU]; !p.HasPosition || p.X != 320 || p.Y != 180 {
+		t.Fatalf("Settings CPU placement after drag = %+v, want (320,180,true)", p)
+	}
+
+	beforeResetCount := rt.countWindowsByTitle(widget.TitleCPU)
+	cleared := coord.Config()
+	cleared.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true}
+	coord.onSettingsChange(cleared)
+	coord.onSettingsResetWidgetPositions()
+	afterResetCount := rt.countWindowsByTitle(widget.TitleCPU)
+	if afterResetCount != beforeResetCount+1 {
+		t.Fatalf("CPU widget reopen count on reset = %d, want +1 (no double reopen)", afterResetCount-beforeResetCount)
+	}
+
+	// 6. AutoStart toggle error propagation.
+	autoStart.mu.Lock()
+	autoStart.setErr = errors.New("registry denied")
+	autoStart.mu.Unlock()
+	if err := coord.onSettingsToggleAutoStart(true); err == nil {
+		t.Fatal("expected AutoStart toggle error, got nil")
+	}
+
+	// 7. ReattachShellOwners propagates to platform manager.
+	beforeAttach := desktop.shellAttaches
+	if err := coord.ReattachShellOwners(); err != nil {
+		t.Fatalf("ReattachShellOwners() error = %v", err)
+	}
+	if desktop.shellAttaches <= beforeAttach {
+		t.Error("ReattachShellOwners did not invoke platform AttachShellOwner")
+	}
+
+	// 8. FlushConfig persists latest changes asynchronously to disk.
+	if err := coord.FlushConfig(t.Context()); err != nil {
+		t.Fatalf("FlushConfig() error = %v", err)
+	}
+	persisted, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if persisted.TrayStyle != model.StyleTextNet || persisted.SampleIntervalMS != 2000 {
+		t.Fatalf("persisted config mismatch: %+v", persisted)
+	}
+}
+
+func TestCoordinatorSecondInstanceWakeup(t *testing.T) {
+	t.Parallel()
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+
+	// Second launch arriving BEFORE Start completes must be deferred and processed.
+	coord.HandleSecondLaunch([]string{"--show"})
+
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	if rt.drainPosts() == 0 {
+		t.Fatal("deferred second-launch wakeup was not posted on Start")
+	}
+	if !coord.Panel().Open() {
+		t.Fatal("second launch did not open Details Panel")
+	}
+	panelWin := rt.findWindowByTitle("Murmur")
+	if panelWin == nil {
+		t.Fatal("Panel window missing after second launch")
+	}
+
+	// Another second launch while Panel is open raises Panel instead of reopening.
+	coord.HandleSecondLaunch(nil)
+	rt.drainPosts()
+	if panelWin.shows != 1 {
+		t.Errorf("Panel Show() count = %d, want 1", panelWin.shows)
+	}
+
+	// When Preferences is open, second launch focuses Preferences.
+	coord.OpenSettings()
+	settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+	if settingsWin == nil {
+		t.Fatal("Preferences window missing")
+	}
+	coord.HandleSecondLaunch(nil)
+	rt.drainPosts()
+	if settingsWin.shows != 1 {
+		t.Errorf("Preferences Show() count = %d, want 1", settingsWin.shows)
+	}
+}
+
+func TestCoordinatorShutdownFlushesPendingWidgetPositionAndClosesAll(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		ConfigDir:        dir,
+		PositionDebounce: 10 * time.Second, // long debounce so position is still pending at shutdown
+		SamplerConfig: collector.SamplerConfig{
+			Host: staticHostProvider{},
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	// Open Panel and Settings too so Shutdown closes every surface.
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	coord.OpenSettings()
+
+	// Drag CPU widget without waiting for the 10s debounce timer.
+	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
+	if cpuWin == nil {
+		t.Fatal("CPU widget missing")
+	}
+	cpuWin.triggerFrameChange(gfx.Rect{X: 412, Y: 256, Width: 220, Height: 120})
+
+	// Shutdown via RequestQuit (tray Quit menu path) and verify idempotency.
+	coord.RequestQuit()
+	if err := coord.Shutdown(); err != nil {
+		t.Fatalf("second Shutdown() error = %v", err)
+	}
+
+	if rt.quitCalled.Load() != 1 {
+		t.Errorf("Runtime.Quit() count = %d, want 1", rt.quitCalled.Load())
+	}
+	if !rt.statusItems[0].removed {
+		t.Error("status item was not removed on Shutdown")
+	}
+	if coord.Widgets().OpenCount() != 0 {
+		t.Errorf("OpenCount() after Shutdown = %d, want 0", coord.Widgets().OpenCount())
+	}
+	if coord.Panel().Open() {
+		t.Error("Panel still marked open after Shutdown")
+	}
+	for _, w := range rt.windows {
+		if !w.Closed() {
+			t.Errorf("window %q was not closed on Shutdown", w.cfg.Title)
+		}
+	}
+
+	// Pending dragged widget position must have been flushed to config.json on disk.
+	persisted, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("config.Load() after Shutdown error = %v", err)
+	}
+	gotCPU := persisted.Widgets[model.WidgetCPU]
+	if !gotCPU.HasPosition || gotCPU.X != 412 || gotCPU.Y != 256 {
+		t.Fatalf("persisted CPU position = %+v, want (412, 256, HasPosition=true)", gotCPU)
+	}
+}
+
+func TestCoordinatorPreviewAutoStartPreservesConfig(t *testing.T) {
+	t.Parallel()
+
+	initial := config.Default()
+	initial.AutoStart = true
+
+	preview := &fakeAutoStart{supported: false, enabled: false}
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return initial, nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		AutoStart:      preview,
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	if !coord.Config().AutoStart {
+		t.Fatal("preview adapter clobbered Config.AutoStart=true")
+	}
+	if enabled, _ := preview.Enabled(); !enabled {
+		t.Fatal("preview adapter was not seeded with Config.AutoStart=true")
+	}
+}
+
+func TestCoordinatorPanelHeaderActionsAndNoStatusAreaFallback(t *testing.T) {
+	t.Parallel()
+
+	allDisabled := config.Default()
+	for _, id := range model.AllWidgetIDs() {
+		allDisabled.Widgets[id] = config.WidgetPlacement{Enabled: false}
+	}
+
+	// When OS status area is unavailable and 0 widgets are enabled, Start opens
+	// Preferences so the user has a visible interactive window.
+	rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return allDisabled, nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() with ErrNoStatusArea error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	if rt.findWindowByTitle(settings.WindowTitle) == nil {
+		t.Fatal("expected Preferences window fallback when status area unavailable and 0 widgets open")
+	}
+
+	// Panel header actions: style cycle, lock toggle, deferred open settings.
+	coord.cycleTrayStyle()
+	if coord.Config().TrayStyle != model.StyleRing {
+		t.Errorf("after cycleTrayStyle(): got %v, want StyleRing", coord.Config().TrayStyle)
+	}
+	coord.toggleWidgetsLockFromPanel()
+	if !coord.Config().WidgetsLocked || !coord.Panel().WidgetsLocked() || !coord.Tray().WidgetsLocked() {
+		t.Error("toggleWidgetsLockFromPanel did not sync across Coordinator, Panel, and Tray")
+	}
+	coord.postOpenSettings()
+	if rt.drainPosts() != 1 {
+		t.Error("postOpenSettings did not defer OpenSettings via Runtime.Post")
+	}
+}
+
+// Non-parallel zero-allocation regression gate for the steady-state 1 Hz
+// mailbox drain and coalesced wake handoff.
+func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:     func(config.Config) error { return nil },
+		DisableSampler: true,
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Open Panel too so we test the hottest full-surface path (Store + Tray +
+	// Panel + open CPU/Memory Widgets).
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+
+	snap := sampleSnapshot(38, 62, 512_000, 128_000)
+	// Warm up cached strings, ring buffers, and quantized tray icon/tooltip.
+	coord.PublishSnapshot(&snap)
+	rt.drainPosts()
+	coord.PublishSnapshot(&snap)
+	rt.drainPosts()
+
+	// Verify steady-state drainMailbox (with already-published snapshot) does 0 allocs/op.
+	allocsDrain := testing.AllocsPerRun(200, func() {
+		coord.mailbox.Publish(&snap)
+		coord.drainMailbox()
+	})
+	if allocsDrain != 0 {
+		t.Fatalf("steady-state drainMailbox allocated %.2f allocs/op, want 0", allocsDrain)
+	}
+
+	// Verify full coalesced PublishSnapshot -> Post(pre-bound drainFn) -> drainMailbox
+	// also allocates 0 allocs/op once Post queue backing slice is warmed.
+	rt.posts = make([]func(), 0, 8)
+	allocsEndToEnd := testing.AllocsPerRun(200, func() {
+		coord.PublishSnapshot(&snap)
+		fn := rt.posts[0]
+		rt.posts = rt.posts[:0]
+		fn()
+	})
+	if allocsEndToEnd != 0 {
+		t.Fatalf("steady-state PublishSnapshot+Post+drainMailbox allocated %.2f allocs/op, want 0", allocsEndToEnd)
+	}
+}
