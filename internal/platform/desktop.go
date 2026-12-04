@@ -8,7 +8,7 @@
 // Z-order without breaking Windows 11 24H2 DirectComposition Acrylic/Mica
 // backdrops.
 //
-// All [WidgetWindowManager] operations should be invoked on the Viva UI main
+// All [WidgetWindowManager] operations must be invoked on the Viva UI main
 // thread (for example inside app.Config.OnWake or an Invalidator.Post callback).
 package platform
 
@@ -19,15 +19,16 @@ import (
 )
 
 var (
-	// ErrInvalidWindowHandle indicates a zero or uninitialized [WindowHandle].
+	// ErrInvalidWindowHandle indicates a zero, uninitialized, or unrecognized
+	// [WindowHandle].
 	ErrInvalidWindowHandle = errors.New("platform: invalid window handle")
 
-	// ErrInvalidClassName indicates an empty, whitespace-only, or NUL-containing
-	// window class name.
-	ErrInvalidClassName = errors.New("platform: invalid window class name")
+	// ErrInvalidWindowTitle indicates an empty, whitespace-only, or
+	// NUL-containing widget window title.
+	ErrInvalidWindowTitle = errors.New("platform: invalid window title")
 
-	// ErrWindowNotFound indicates no top-level window with the requested class
-	// name belongs to the current process.
+	// ErrWindowNotFound indicates no top-level widget window with the requested
+	// title belongs to the current process.
 	ErrWindowNotFound = errors.New("platform: window not found")
 )
 
@@ -45,14 +46,16 @@ func (h WindowHandle) Valid() bool {
 // WidgetWindowManager patches frameless Viva desktop widget windows with
 // platform-specific shell integration hints.
 type WidgetWindowManager interface {
-	// FindWindowByClass locates a top-level window belonging to the current
-	// process (os.Getpid()) whose window class name matches className
-	// (for example, "MurmurWidget_CPU").
-	FindWindowByClass(className string) (WindowHandle, error)
+	// FindWidgetWindow locates a top-level Viva window belonging to the current
+	// process (os.Getpid()) whose window title matches title exactly (for
+	// example, app.Config{Title: "MurmurWidget_CPU"}).
+	//
+	// Each desktop widget must be opened with a distinct Config.Title because
+	// Viva v0.6.10 registers a single shared Win32 class ("VivaNativeWindow")
+	// for all windows in the process.
+	FindWidgetWindow(title string) (WindowHandle, error)
 
-	// ApplyWidgetFrameHints hides h from the taskbar and Alt+Tab switcher and
-	// associates it with the desktop shell owner where supported so "Show
-	// Desktop" (Win+D) does not minimize the widget.
+	// ApplyWidgetFrameHints hides h from the taskbar and Alt+Tab switcher.
 	ApplyWidgetFrameHints(h WindowHandle) error
 
 	// SetClickThrough toggles mouse hit-test pass-through on h. When enabled is
@@ -64,6 +67,10 @@ type WidgetWindowManager interface {
 	// SendToBottom places h at the bottom of the normal top-level Z-order
 	// without stealing focus or reparenting the window as a child of Progman
 	// (preserving Windows 11 24H2 DWM Acrylic/Mica backdrops).
+	//
+	// SendToBottom is a one-shot Z-order adjustment rather than a persistent OS
+	// pin; callers should re-invoke it after initial show, drag completion, or
+	// unlocking click-through.
 	SendToBottom(h WindowHandle) error
 }
 
@@ -74,14 +81,14 @@ func NewDesktopManager() *DesktopManager {
 	return &DesktopManager{}
 }
 
-// validateClassName ensures className is non-empty and free of embedded NUL
-// bytes before passing it to OS window lookup routines.
-func validateClassName(className string) error {
-	if strings.TrimSpace(className) == "" {
-		return fmt.Errorf("%w: empty class name", ErrInvalidClassName)
+// validateWindowTitle ensures title is non-empty and free of embedded NUL bytes
+// before passing it to OS window lookup routines.
+func validateWindowTitle(title string) error {
+	if strings.TrimSpace(title) == "" {
+		return fmt.Errorf("%w: empty window title", ErrInvalidWindowTitle)
 	}
-	if strings.IndexByte(className, 0) >= 0 {
-		return fmt.Errorf("%w: contains nul byte", ErrInvalidClassName)
+	if strings.IndexByte(title, 0) >= 0 {
+		return fmt.Errorf("%w: contains nul byte", ErrInvalidWindowTitle)
 	}
 	return nil
 }

@@ -13,6 +13,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// vivaWindowClass is the single Win32 WNDCLASSEXW name Viva registers for all
+// application windows (see viva@v0.6.10 internal/platform/windows/window_windows.go).
+// Re-verify this constant when upgrading github.com/vivaui/viva.
+const vivaWindowClass = "VivaNativeWindow"
+
 // Win32 window-manager constants from WinUser.h.
 const (
 	// Negative GetWindowLongPtrW / SetWindowLongPtrW indices represented via
@@ -34,7 +39,7 @@ const (
 	swpNoSendChanging uintptr = 0x0400 // SWP_NOSENDCHANGING
 
 	swpFrameFlushFlags = swpNoMove | swpNoSize | swpNoZOrder | swpNoOwnerZOrder | swpNoActivate | swpFrameChanged
-	swpBottomZFlags    = swpNoMove | swpNoSize | swpNoActivate | swpNoSendChanging
+	swpBottomZFlags    = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate | swpNoSendChanging
 
 	// SetLayeredWindowAttributes flags for non-DirectComposition fallback windows.
 	lwaAlpha uintptr = 0x00000002 // LWA_ALPHA
@@ -55,7 +60,6 @@ var (
 	procSetWindowLongW             = user32DLL.NewProc("SetWindowLongW")
 	procSetWindowPos               = user32DLL.NewProc("SetWindowPos")
 	procSetLayeredWindowAttributes = user32DLL.NewProc("SetLayeredWindowAttributes")
-	procIsWindow                   = user32DLL.NewProc("IsWindow")
 
 	procSetLastError = kernel32DLL.NewProc("SetLastError")
 )
@@ -67,21 +71,39 @@ var (
 // Its zero value is ready to use.
 type DesktopManager struct{}
 
-// FindWindowByClass locates a top-level HWND belonging to the current process
-// (os.Getpid()) whose registered Win32 window class matches className.
-func (m *DesktopManager) FindWindowByClass(className string) (WindowHandle, error) {
-	if err := validateClassName(className); err != nil {
+// FindWidgetWindow locates a top-level Viva HWND belonging to the current
+// process (os.Getpid()) whose window title (lpWindowName) matches title
+// exactly. It first searches Viva's registered Win32 class ("VivaNativeWindow")
+// and falls back to a class-agnostic exact-title + PID scan so minor upstream
+// Viva class-name changes remain compatible.
+func (m *DesktopManager) FindWidgetWindow(title string) (WindowHandle, error) {
+	if err := validateWindowTitle(title); err != nil {
 		return 0, err
 	}
-	classPtr, err := windows.UTF16PtrFromString(className)
+	titlePtr, err := windows.UTF16PtrFromString(title)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrInvalidClassName, err)
+		return 0, fmt.Errorf("%w: %w", ErrInvalidWindowTitle, err)
+	}
+	vivaClassPtr, err := windows.UTF16PtrFromString(vivaWindowClass)
+	if err != nil {
+		return 0, fmt.Errorf("platform: encode viva class: %w", err)
 	}
 	if err := procFindWindowExW.Find(); err != nil {
 		return 0, fmt.Errorf("platform: resolve findwindowexw: %w", err)
 	}
 
 	currentPID := uint32(os.Getpid())
+	if h, ok := findProcessWindowByClassAndTitle(vivaClassPtr, titlePtr, currentPID); ok {
+		return h, nil
+	}
+	if h, ok := findProcessWindowByClassAndTitle(nil, titlePtr, currentPID); ok {
+		return h, nil
+	}
+
+	return 0, fmt.Errorf("%w: title %q (pid %d)", ErrWindowNotFound, title, currentPID)
+}
+
+func findProcessWindowByClassAndTitle(classPtr, titlePtr *uint16, currentPID uint32) (WindowHandle, bool) {
 	var childAfter uintptr
 	for range maxWindowScanIterations {
 		hwnd, _, _ := syscall.SyscallN(
@@ -89,28 +111,26 @@ func (m *DesktopManager) FindWindowByClass(className string) (WindowHandle, erro
 			0,
 			childAfter,
 			uintptr(unsafe.Pointer(classPtr)),
-			0,
+			uintptr(unsafe.Pointer(titlePtr)),
 		)
 		runtime.KeepAlive(classPtr)
+		runtime.KeepAlive(titlePtr)
 		if hwnd == 0 {
-			break
+			return 0, false
 		}
 
 		var pid uint32
 		tid, _ := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid)
 		if tid != 0 && pid == currentPID {
-			return WindowHandle(hwnd), nil
+			return WindowHandle(hwnd), true
 		}
 		childAfter = hwnd
 	}
-
-	return 0, fmt.Errorf("%w: class %q (pid %d)", ErrWindowNotFound, className, currentPID)
+	return 0, false
 }
 
 // ApplyWidgetFrameHints suppresses taskbar and Alt+Tab visibility via
-// WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (clearing WS_EX_APPWINDOW) and associates
-// the top-level widget's owner (GWLP_HWNDPARENT) with the Explorer shell host
-// window when available so Win+D ("Show Desktop") does not minimize it.
+// WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE (clearing WS_EX_APPWINDOW).
 //
 // Windows 11 24H2 DWM note: this method deliberately NEVER calls SetParent to
 // Progman or WorkerW. Reparenting converts a popup into a child window and
@@ -135,17 +155,14 @@ func (m *DesktopManager) ApplyWidgetFrameHints(h WindowHandle) error {
 		}
 	}
 
-	// Best-effort shell owner association: keeps the widget above the desktop
-	// wallpaper (Progman) and resistant to Win+D minimize while remaining a true
-	// top-level window for DWM Acrylic/Mica.
 	shell := uintptr(windows.GetShellWindow())
-	if shell != 0 && shell != uintptr(h) && isWindow(shell) {
+	if shell != 0 && shell != uintptr(h) && windows.IsWindow(windows.HWND(shell)) {
 		currentOwner, err := getWindowLongPtr(h, gwlpHwndParent)
 		if err != nil {
 			return fmt.Errorf("platform: get window owner: %w", err)
 		}
 		if currentOwner != shell {
-			if _, err := setWindowLongPtr(h, gwlpHwndParent, shell); err != nil && !isWindow(uintptr(h)) {
+			if _, err := setWindowLongPtr(h, gwlpHwndParent, shell); err != nil && !windows.IsWindow(windows.HWND(h)) {
 				return fmt.Errorf("platform: set shell owner: %w", err)
 			}
 		}
@@ -176,10 +193,6 @@ func (m *DesktopManager) SetClickThrough(h WindowHandle, enabled bool) error {
 		return fmt.Errorf("platform: set click-through exstyle: %w", err)
 	}
 
-	// DirectComposition windows (WS_EX_NOREDIRECTIONBITMAP) own their alpha
-	// surface directly and reject SetLayeredWindowAttributes. Classic fallback
-	// swapchains lack WS_EX_NOREDIRECTIONBITMAP and default to alpha=0 when
-	// WS_EX_LAYERED is added dynamically unless LWA_ALPHA=255 is set.
 	if enabled && nextExStyle&WSExNoRedirectionBitmap == 0 {
 		ensureLayeredOpaqueFallback(h)
 	}
@@ -226,10 +239,6 @@ func windowLongProcs() (getProc, setProc *windows.LazyProc) {
 	return procGetWindowLongW, procSetWindowLongW
 }
 
-// getWindowLongPtr reads a pointer-sized window attribute per the Win32
-// GetWindowLongPtrW contract: because a return value of 0 is ambiguous when the
-// stored attribute is 0, SetLastError(0) is called on a pinned OS thread after
-// procedure resolution so failure is signaled iff val == 0 && errno != 0.
 func getWindowLongPtr(h WindowHandle, index uintptr) (uintptr, error) {
 	getProc, _ := windowLongProcs()
 	if err := getProc.Find(); err != nil {
@@ -250,9 +259,6 @@ func getWindowLongPtr(h WindowHandle, index uintptr) (uintptr, error) {
 	return val, nil
 }
 
-// setWindowLongPtr writes a pointer-sized window attribute per the Win32
-// SetWindowLongPtrW contract: SetLastError(0) is executed on a pinned OS thread
-// after procedure resolution, and an error is reported iff prev == 0 && errno != 0.
 func setWindowLongPtr(h WindowHandle, index, newVal uintptr) (uintptr, error) {
 	_, setProc := windowLongProcs()
 	if err := setProc.Find(); err != nil {
@@ -307,12 +313,4 @@ func ensureLayeredOpaqueFallback(h WindowHandle) {
 		255,
 		lwaAlpha,
 	)
-}
-
-func isWindow(hwnd uintptr) bool {
-	if hwnd == 0 || procIsWindow.Find() != nil {
-		return false
-	}
-	ok, _, _ := syscall.SyscallN(procIsWindow.Addr(), hwnd)
-	return ok != 0
 }

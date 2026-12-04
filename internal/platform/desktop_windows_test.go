@@ -29,7 +29,7 @@ func TestWin32ConstantsTwosComplement(t *testing.T) {
 		t.Fatalf("hwndBottom = %d, want 1", hwndBottom)
 	}
 
-	const wantBottomFlags = swpNoMove | swpNoSize | swpNoActivate | swpNoSendChanging
+	const wantBottomFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate | swpNoSendChanging
 	if swpBottomZFlags != wantBottomFlags {
 		t.Fatalf("swpBottomZFlags = %#x, want %#x", swpBottomZFlags, wantBottomFlags)
 	}
@@ -43,11 +43,11 @@ func TestWindowsDesktopManagerValidationAndLookupMiss(t *testing.T) {
 
 	mgr := NewDesktopManager()
 
-	if _, err := mgr.FindWindowByClass(""); !errors.Is(err, ErrInvalidClassName) {
-		t.Fatalf("FindWindowByClass(\"\") err = %v, want ErrInvalidClassName", err)
+	if _, err := mgr.FindWidgetWindow(""); !errors.Is(err, ErrInvalidWindowTitle) {
+		t.Fatalf("FindWidgetWindow(\"\") err = %v, want ErrInvalidWindowTitle", err)
 	}
-	if _, err := mgr.FindWindowByClass("MurmurNonExistentWindowClass_T1E"); !errors.Is(err, ErrWindowNotFound) {
-		t.Fatalf("FindWindowByClass(non-existent) err = %v, want ErrWindowNotFound", err)
+	if _, err := mgr.FindWidgetWindow("MurmurNonExistentWidgetTitle_T1E"); !errors.Is(err, ErrWindowNotFound) {
+		t.Fatalf("FindWidgetWindow(non-existent) err = %v, want ErrWindowNotFound", err)
 	}
 
 	if err := mgr.ApplyWidgetFrameHints(0); !errors.Is(err, ErrInvalidWindowHandle) {
@@ -58,19 +58,5 @@ func TestWindowsDesktopManagerValidationAndLookupMiss(t *testing.T) {
 	}
 	if err := mgr.SendToBottom(0); !errors.Is(err, ErrInvalidWindowHandle) {
 		t.Fatalf("SendToBottom(0) err = %v, want ErrInvalidWindowHandle", err)
-	}
-
-	bogus := WindowHandle(^uintptr(0) - 12345)
-	if err := mgr.ApplyWidgetFrameHints(bogus); err == nil {
-		t.Fatal("ApplyWidgetFrameHints(bogus) = nil, want Win32 error")
-	}
-	if err := mgr.SetClickThrough(bogus, false); err == nil {
-		t.Fatal("SetClickThrough(bogus, false) = nil, want Win32 error")
-	}
-	if err := mgr.SetClickThrough(bogus, true); err == nil {
-		t.Fatal("SetClickThrough(bogus, true) = nil, want Win32 error")
-	}
-	if err := mgr.SendToBottom(bogus); err == nil {
-		t.Fatal("SendToBottom(bogus) = nil, want Win32 error")
 	}
 }

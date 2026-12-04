@@ -2,7 +2,10 @@
 
 package platform
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+)
 
 const fallbackPreviewHandleBase WindowHandle = 0x20000
 
@@ -14,51 +17,60 @@ const fallbackPreviewHandleBase WindowHandle = 0x20000
 type DesktopManager struct {
 	mu      sync.Mutex
 	nextSeq WindowHandle
-	byClass map[string]WindowHandle
+	byTitle map[string]WindowHandle
+	known   map[WindowHandle]struct{}
 }
 
-// FindWindowByClass validates className and returns a deterministic synthetic
+// FindWidgetWindow validates title and returns a deterministic synthetic
 // [WindowHandle].
-func (m *DesktopManager) FindWindowByClass(className string) (WindowHandle, error) {
-	if err := validateClassName(className); err != nil {
+func (m *DesktopManager) FindWidgetWindow(title string) (WindowHandle, error) {
+	if err := validateWindowTitle(title); err != nil {
 		return 0, err
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.byClass == nil {
-		m.byClass = make(map[string]WindowHandle, 4)
+	if m.byTitle == nil {
+		m.byTitle = make(map[string]WindowHandle, 4)
 	}
-	if h, ok := m.byClass[className]; ok {
+	if m.known == nil {
+		m.known = make(map[WindowHandle]struct{}, 4)
+	}
+	if h, ok := m.byTitle[title]; ok {
 		return h, nil
 	}
 	m.nextSeq++
 	h := fallbackPreviewHandleBase + m.nextSeq
-	m.byClass[className] = h
+	m.byTitle[title] = h
+	m.known[h] = struct{}{}
 	return h, nil
 }
 
 // ApplyWidgetFrameHints validates h and succeeds as a no-op.
 func (m *DesktopManager) ApplyWidgetFrameHints(h WindowHandle) error {
-	if !h.Valid() {
-		return ErrInvalidWindowHandle
-	}
-	return nil
+	return m.validateKnownHandle(h)
 }
 
 // SetClickThrough validates h and succeeds as a no-op.
 func (m *DesktopManager) SetClickThrough(h WindowHandle, _ bool) error {
-	if !h.Valid() {
-		return ErrInvalidWindowHandle
-	}
-	return nil
+	return m.validateKnownHandle(h)
 }
 
 // SendToBottom validates h and succeeds as a no-op.
 func (m *DesktopManager) SendToBottom(h WindowHandle) error {
+	return m.validateKnownHandle(h)
+}
+
+func (m *DesktopManager) validateKnownHandle(h WindowHandle) error {
 	if !h.Valid() {
 		return ErrInvalidWindowHandle
+	}
+	m.mu.Lock()
+	_, ok := m.known[h]
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w: unregistered fallback handle %#x", ErrInvalidWindowHandle, h)
 	}
 	return nil
 }

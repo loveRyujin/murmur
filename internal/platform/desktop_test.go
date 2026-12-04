@@ -34,29 +34,29 @@ func TestWindowHandle_Valid(t *testing.T) {
 func TestDesktopManager_InvalidInputs(t *testing.T) {
 	t.Parallel()
 
-	t.Run("invalid class names return ErrInvalidClassName", func(t *testing.T) {
+	t.Run("invalid window titles return ErrInvalidWindowTitle", func(t *testing.T) {
 		t.Parallel()
 
 		cases := []struct {
-			name      string
-			className string
+			name  string
+			title string
 		}{
-			{name: "empty string", className: ""},
-			{name: "spaces only", className: "   "},
-			{name: "tabs and newline", className: "\t\n"},
-			{name: "embedded nul byte", className: "MurmurWidget_CPU\x00extra"},
+			{name: "empty string", title: ""},
+			{name: "spaces only", title: "   "},
+			{name: "tabs and newline", title: "\t\n"},
+			{name: "embedded nul byte", title: "MurmurWidget_CPU\x00extra"},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				mgr := platform.NewDesktopManager()
-				h, err := mgr.FindWindowByClass(tc.className)
-				if !errors.Is(err, platform.ErrInvalidClassName) {
-					t.Fatalf("FindWindowByClass(%q) err = %v, want ErrInvalidClassName", tc.className, err)
+				h, err := mgr.FindWidgetWindow(tc.title)
+				if !errors.Is(err, platform.ErrInvalidWindowTitle) {
+					t.Fatalf("FindWidgetWindow(%q) err = %v, want ErrInvalidWindowTitle", tc.title, err)
 				}
 				if h.Valid() {
-					t.Fatalf("FindWindowByClass(%q) handle = %#x, want invalid 0", tc.className, h)
+					t.Fatalf("FindWidgetWindow(%q) handle = %#x, want invalid 0", tc.title, h)
 				}
 			})
 		}

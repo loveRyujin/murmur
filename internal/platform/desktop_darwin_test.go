@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -15,44 +16,43 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 		t.Parallel()
 		mgr := NewDesktopManager()
 
-		cpuHandle, err := mgr.FindWindowByClass("MurmurWidget_CPU")
+		cpuHandle, err := mgr.FindWidgetWindow("MurmurWidget_CPU")
 		if err != nil {
-			t.Fatalf("FindWindowByClass(CPU) unexpected err: %v", err)
+			t.Fatalf("FindWidgetWindow(CPU) unexpected err: %v", err)
 		}
 		if !cpuHandle.Valid() {
-			t.Fatal("FindWindowByClass(CPU) returned invalid handle")
+			t.Fatal("FindWidgetWindow(CPU) returned invalid handle")
 		}
 
-		// Repeated lookup for the same class must return the identical handle.
-		cpuAgain, err := mgr.FindWindowByClass("MurmurWidget_CPU")
+		// Repeated lookup for the same title must return the identical handle.
+		cpuAgain, err := mgr.FindWidgetWindow("MurmurWidget_CPU")
 		if err != nil {
-			t.Fatalf("second FindWindowByClass(CPU) unexpected err: %v", err)
+			t.Fatalf("second FindWidgetWindow(CPU) unexpected err: %v", err)
 		}
 		if cpuAgain != cpuHandle {
-			t.Fatalf("FindWindowByClass(CPU) handle changed: got %#x, want %#x", cpuAgain, cpuHandle)
+			t.Fatalf("FindWidgetWindow(CPU) handle changed: got %#x, want %#x", cpuAgain, cpuHandle)
 		}
 
-		// Distinct widget classes must receive distinct non-zero handles.
-		memHandle, err := mgr.FindWindowByClass("MurmurWidget_Memory")
+		// Distinct widget titles must receive distinct non-zero handles.
+		memHandle, err := mgr.FindWidgetWindow("MurmurWidget_Memory")
 		if err != nil {
-			t.Fatalf("FindWindowByClass(Memory) unexpected err: %v", err)
+			t.Fatalf("FindWidgetWindow(Memory) unexpected err: %v", err)
 		}
 		if !memHandle.Valid() || memHandle == cpuHandle {
-			t.Fatalf("FindWindowByClass(Memory) = %#x, want valid handle distinct from %#x", memHandle, cpuHandle)
+			t.Fatalf("FindWidgetWindow(Memory) = %#x, want valid handle distinct from %#x", memHandle, cpuHandle)
 		}
 
 		st, ok := mgr.previewState(cpuHandle)
 		if !ok {
-			t.Fatal("previewState(CPU) missing after FindWindowByClass")
+			t.Fatal("previewState(CPU) missing after FindWidgetWindow")
 		}
-		if st.className != "MurmurWidget_CPU" || st.hasFrameHints || st.isClickThrough || st.isBottomZOrder {
+		if st.title != "MurmurWidget_CPU" || st.hasFrameHints || st.isClickThrough || st.isBottomZOrder {
 			t.Fatalf("unexpected initial previewState: %+v", st)
 		}
 		if st.exStyle != WSExNoRedirectionBitmap {
 			t.Fatalf("initial exStyle = %#x, want %#x", st.exStyle, WSExNoRedirectionBitmap)
 		}
 
-		// Step 1: Apply frame hints (toolwindow + noactivate).
 		if err := mgr.ApplyWidgetFrameHints(cpuHandle); err != nil {
 			t.Fatalf("ApplyWidgetFrameHints unexpected err: %v", err)
 		}
@@ -62,7 +62,6 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 			t.Fatalf("after ApplyWidgetFrameHints: %+v, want hasFrameHints=true exStyle=%#x", st, wantFramed)
 		}
 
-		// Step 2: Lock click-through, verify repeated lock idempotency, then unlock.
 		if err := mgr.SetClickThrough(cpuHandle, true); err != nil {
 			t.Fatalf("SetClickThrough(true) unexpected err: %v", err)
 		}
@@ -83,7 +82,6 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 			t.Fatalf("after SetClickThrough(false): %+v, want isClickThrough=false exStyle=%#x", st, wantFramed)
 		}
 
-		// Step 3: Send to bottom Z-order without disturbing other widget handles.
 		if err := mgr.SendToBottom(cpuHandle); err != nil {
 			t.Fatalf("SendToBottom unexpected err: %v", err)
 		}
@@ -98,24 +96,22 @@ func TestDarwinDesktopManager_PreviewTransitions(t *testing.T) {
 		}
 	})
 
-	t.Run("zero-value manager supports direct valid handle without prior lookup", func(t *testing.T) {
+	t.Run("unregistered non-zero handle returns ErrInvalidWindowHandle without map growth", func(t *testing.T) {
 		t.Parallel()
 		var zero DesktopManager
-		const direct WindowHandle = 42
+		const unknown WindowHandle = 42
 
-		if err := zero.ApplyWidgetFrameHints(direct); err != nil {
-			t.Fatalf("ApplyWidgetFrameHints(direct) err = %v", err)
+		if err := zero.ApplyWidgetFrameHints(unknown); !errors.Is(err, ErrInvalidWindowHandle) {
+			t.Fatalf("ApplyWidgetFrameHints(unknown) err = %v, want ErrInvalidWindowHandle", err)
 		}
-		if err := zero.SetClickThrough(direct, true); err != nil {
-			t.Fatalf("SetClickThrough(direct, true) err = %v", err)
+		if err := zero.SetClickThrough(unknown, true); !errors.Is(err, ErrInvalidWindowHandle) {
+			t.Fatalf("SetClickThrough(unknown, true) err = %v, want ErrInvalidWindowHandle", err)
 		}
-		if err := zero.SendToBottom(direct); err != nil {
-			t.Fatalf("SendToBottom(direct) err = %v", err)
+		if err := zero.SendToBottom(unknown); !errors.Is(err, ErrInvalidWindowHandle) {
+			t.Fatalf("SendToBottom(unknown) err = %v, want ErrInvalidWindowHandle", err)
 		}
-
-		st, ok := zero.previewState(direct)
-		if !ok || !st.hasFrameHints || !st.isClickThrough || !st.isBottomZOrder {
-			t.Fatalf("unexpected direct handle previewState: ok=%v state=%+v", ok, st)
+		if _, ok := zero.previewState(unknown); ok {
+			t.Fatal("unknown handle inserted into preview map")
 		}
 	})
 }
@@ -127,12 +123,12 @@ func TestDarwinDesktopManager_ConcurrentAccess(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for worker := range 4 {
-		className := fmt.Sprintf("MurmurWidget_%d", worker)
+		title := fmt.Sprintf("MurmurWidget_%d", worker)
 		wg.Go(func() {
 			for i := range 200 {
-				h, err := mgr.FindWindowByClass(className)
+				h, err := mgr.FindWidgetWindow(title)
 				if err != nil {
-					t.Errorf("FindWindowByClass(%q): %v", className, err)
+					t.Errorf("FindWidgetWindow(%q): %v", title, err)
 					return
 				}
 				if err := mgr.ApplyWidgetFrameHints(h); err != nil {
@@ -156,9 +152,9 @@ func TestDarwinDesktopManager_ConcurrentAccess(t *testing.T) {
 
 func TestDarwinDesktopManager_SteadyStateZeroAllocs(t *testing.T) {
 	mgr := NewDesktopManager()
-	h, err := mgr.FindWindowByClass("MurmurWidget_CPU")
+	h, err := mgr.FindWidgetWindow("MurmurWidget_CPU")
 	if err != nil {
-		t.Fatalf("FindWindowByClass: %v", err)
+		t.Fatalf("FindWidgetWindow: %v", err)
 	}
 
 	allocs := testing.AllocsPerRun(1000, func() {
