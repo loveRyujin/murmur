@@ -1,13 +1,26 @@
-.PHONY: check lint vet fix viva-vet test bench dev dev-mac build-mac build-win clean
+.PHONY: check lint lint-win vet fix viva-vet test test-purego test-allocs bench dev dev-mac build-mac build-win release-win size-report clean
 
-BINARY_NAME   := murmur
-BUILD_DIR     := build
-GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+BINARY_NAME       := murmur
+BUILD_DIR         := build
+PUREGO_PKGS       := ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
+GOLANGCI_LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+GOLANGCI_LINT     ?= go run $(GOLANGCI_LINT_PKG)
 
-check: vet fix viva-vet test build-mac build-win
+check: vet fix viva-vet test test-purego test-allocs build-mac build-win
 
 lint: vet fix viva-vet
 	$(GOLANGCI_LINT) run ./...
+
+lint-win:
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go fix -diff ./...
+	@set -eu; \
+	tmpdir="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	GOOS= GOARCH= GOBIN="$$tmpdir" go install $(GOLANGCI_LINT_PKG); \
+	GOOS= GOARCH= go build -o "$$tmpdir/viva" github.com/vivaui/viva/cmd/viva; \
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$$tmpdir/viva" vet ./...; \
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$$tmpdir/golangci-lint" run ./...
 
 vet:
 	go vet ./...
@@ -21,35 +34,64 @@ viva-vet:
 test:
 	go test -race -v ./...
 
+test-purego:
+	CGO_ENABLED=0 go test $(PUREGO_PKGS)
+
+test-allocs:
+	go test -count=1 -run 'ZeroAlloc|HeapStability' ./internal/...
+
 bench:
 	go test -run='^$$' -bench=. -benchmem ./internal/...
 
 dev:
-	@if [ -d ./cmd/murmur ]; then \
-		go tool viva dev ./cmd/murmur; \
-	else \
-		echo "cmd/murmur not yet created (scheduled for Stage 3 T3-A); skipping."; \
-	fi
+	go tool viva dev ./cmd/murmur
 
 dev-mac:
-	@if [ -d ./cmd/murmur ]; then \
-		GOOS=darwin go run ./cmd/murmur; \
-	else \
-		echo "cmd/murmur not yet created (scheduled for Stage 3 T3-A); skipping."; \
-	fi
+	GOOS=darwin go run ./cmd/murmur
 
 build-mac:
 	go build ./...
 
 build-win:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
-	@if [ -d ./cmd/murmur ]; then \
-		mkdir -p $(BUILD_DIR); \
-		GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
-			-trimpath \
-			-ldflags="-s -w -H=windowsgui" \
-			-o $(BUILD_DIR)/$(BINARY_NAME).exe ./cmd/murmur; \
-	fi
+
+release-win:
+	@mkdir -p $(BUILD_DIR)
+	go tool viva build --target windows --arch amd64 -o $(BUILD_DIR)/$(BINARY_NAME).exe
+
+size-report: release-win
+	@set -eu; \
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
+		-trimpath \
+		-ldflags="-buildid= -H=windowsgui" \
+		-o $(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe ./cmd/murmur; \
+	trap 'rm -f "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe"' EXIT; \
+	stripped=$$(wc -c < "$(BUILD_DIR)/$(BINARY_NAME).exe" | tr -d ' '); \
+	unstripped=$$(wc -c < "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe" | tr -d ' '); \
+	awk -v s="$$stripped" -v u="$$unstripped" 'BEGIN { \
+		printf "murmur.exe (release w/ icon & PE info): %10d B (%.2f MiB)\n", s, s/1048576; \
+		printf "murmur.exe (unstripped):                %10d B (%.2f MiB)\n", u, u/1048576; \
+	}'; \
+	echo "Top 15 on-disk (T/R/D) packages via go tool nm -size:"; \
+	go tool nm -size "$(BUILD_DIR)/$(BINARY_NAME)-unstripped.exe" | awk ' \
+		NF >= 4 && ($$3 == "T" || $$3 == "t" || $$3 == "R" || $$3 == "r" || $$3 == "D" || $$3 == "d") { \
+			sz = $$2 + 0; name = $$4; \
+			if (name ~ /^(type|go):/) { \
+				split(name, a, ":"); pkg = a[1] ":"; \
+			} else { \
+				slash = 0; \
+				for (i = length(name); i >= 1; i--) { \
+					if (substr(name, i, 1) == "/") { slash = i; break; } \
+				} \
+				rest = substr(name, slash + 1); \
+				dot = index(rest, "."); \
+				pkg = (dot > 0) ? substr(name, 1, slash + dot - 1) : name; \
+			} \
+			tot[pkg] += sz; sum += sz; \
+		} \
+		END { \
+			for (p in tot) printf "%10d %6.1f KiB %5.2f%%  %s\n", tot[p], tot[p]/1024, (sum > 0 ? tot[p]*100/sum : 0), p; \
+		}' | sort -rn | head -n 15
 
 clean:
 	rm -rf $(BUILD_DIR) dist

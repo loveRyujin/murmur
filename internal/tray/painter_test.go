@@ -196,8 +196,8 @@ func TestPainter_BarsAndRingGeometryAndTiers(t *testing.T) {
 		p := tray.NewPainter()
 
 		img, changed, err := p.RenderRGBA(model.StyleRing, collector.Snapshot{
-			CPU:    collector.CPUMetrics{TotalPercent: 35}, // < 50% sector branch
-			Memory: collector.MemoryMetrics{UsedPercent: 85},  // > 50% sector branch + critical coral
+			CPU:    collector.CPUMetrics{TotalPercent: 35},   // < 50% sector branch
+			Memory: collector.MemoryMetrics{UsedPercent: 85}, // > 50% sector branch + critical coral
 		})
 		if err != nil || !changed {
 			t.Fatalf("first RenderRGBA(StyleRing) = (changed=%v, err=%v), want (true, nil)", changed, err)
