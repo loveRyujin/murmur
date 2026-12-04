@@ -1,0 +1,411 @@
+package collector_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+	"unsafe"
+
+	"murmur/internal/collector"
+)
+
+type stubNetworkProvider struct {
+	ifaces   []collector.NetworkInterface
+	counters []collector.NetworkIOCounter
+	ifErr    error
+	ioErr    error
+}
+
+func (s *stubNetworkProvider) Interfaces(ctx context.Context) ([]collector.NetworkInterface, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.ifErr != nil {
+		return nil, s.ifErr
+	}
+	return s.ifaces, nil
+}
+
+func (s *stubNetworkProvider) IOCounters(ctx context.Context) ([]collector.NetworkIOCounter, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.ioErr != nil {
+		return nil, s.ioErr
+	}
+	return s.counters, nil
+}
+
+func TestNetworkProbe_FilteringAndSelection(t *testing.T) {
+	t.Parallel()
+
+	t0 := time.Now()
+
+	tests := []struct {
+		name      string
+		ifaces    []collector.NetworkInterface
+		counters  []collector.NetworkIOCounter
+		wantIface string
+		wantIP    netip.Addr
+	}{
+		{
+			name: "filters loopback by name and flag plus down and unrouted virtual NICs",
+			ifaces: []collector.NetworkInterface{
+				{Name: "lo", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8"}},
+				{Name: "lo0", Flags: net.FlagUp, Addrs: []string{"127.0.0.1/8", "::1/128"}},
+				{Name: "Loopback Pseudo-Interface 1", Flags: net.FlagUp, Addrs: []string{"127.0.0.1/8"}},
+				{Name: "eth0", Flags: 0, Addrs: []string{"192.168.1.50/24"}}, // down
+				{Name: "awdl0", Flags: net.FlagUp, Addrs: []string{"fe80::1%awdl0/64"}},
+				{Name: "utun0", Flags: net.FlagUp | net.FlagPointToPoint, Addrs: []string{"fe80::2%utun0/64"}},
+				{Name: "docker0", Flags: net.FlagUp, Addrs: []string{"172.17.0.1/16"}}, // 0 bytes virtual bridge
+				{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"fe80::abcd%en0/64", "192.168.1.42/24"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "lo0", BytesSent: 999999, BytesRecv: 999999},
+				{Name: "docker0", BytesSent: 0, BytesRecv: 0},
+				{Name: "en0", BytesSent: 1024, BytesRecv: 4096},
+			},
+			wantIface: "en0",
+			wantIP:    netip.MustParseAddr("192.168.1.42"),
+		},
+		{
+			name: "prefers physical NIC over active WSL vEthernet virtual switch",
+			ifaces: []collector.NetworkInterface{
+				{Name: "vEthernet (WSL)", Flags: net.FlagUp, Addrs: []string{"172.24.80.1/20"}},
+				{Name: "Local Area Connection* 1", Flags: net.FlagUp, Addrs: []string{"169.254.12.34/16"}},
+				{Name: "Ethernet", Flags: net.FlagUp, Addrs: []string{"169.254.99.1/16"}}, // unplugged APIPA
+				{Name: "Wi-Fi", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.25/24"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "vEthernet (WSL)", BytesSent: 50000, BytesRecv: 50000},
+				{Name: "Ethernet", BytesSent: 0, BytesRecv: 0},
+				{Name: "Wi-Fi", BytesSent: 12000, BytesRecv: 84000},
+			},
+			wantIface: "Wi-Fi",
+			wantIP:    netip.MustParseAddr("10.0.0.25"),
+		},
+		{
+			name: "falls back to global IPv6 when no IPv4 address exists",
+			ifaces: []collector.NetworkInterface{
+				{Name: "lo0", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"::1/128"}},
+				{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"fe80::1%eth0/64", "2001:db8:85a3::8a2e:370:7334/64"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 512, BytesRecv: 1024},
+			},
+			wantIface: "eth0",
+			wantIP:    netip.MustParseAddr("2001:db8:85a3::8a2e:370:7334"),
+		},
+		{
+			name: "returns zero metrics without error when all non-loopback NICs are down or disconnected",
+			ifaces: []collector.NetworkInterface{
+				{Name: "lo0", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8"}},
+				{Name: "en0", Flags: 0, Addrs: []string{"192.168.1.10/24"}},
+				{Name: "en1", Flags: net.FlagUp, Addrs: nil},
+				{Name: "awdl0", Flags: net.FlagUp, Addrs: []string{"fe80::1%awdl0/64"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "lo0", BytesSent: 1000, BytesRecv: 1000},
+				{Name: "en1", BytesSent: 0, BytesRecv: 0},
+			},
+			wantIface: "",
+			wantIP:    netip.Addr{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			probe := collector.NewNetworkProbe(&stubNetworkProvider{
+				ifaces:   tc.ifaces,
+				counters: tc.counters,
+			})
+			var dst collector.NetworkMetrics
+			if err := probe.CollectAt(t.Context(), t0, &dst); err != nil {
+				t.Fatalf("CollectAt() unexpected error = %v", err)
+			}
+			if dst.InterfaceName != tc.wantIface {
+				t.Fatalf("InterfaceName = %q, want %q", dst.InterfaceName, tc.wantIface)
+			}
+			if dst.LocalIP != tc.wantIP {
+				t.Fatalf("LocalIP = %v, want %v", dst.LocalIP, tc.wantIP)
+			}
+			if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+				t.Fatalf("first tick rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+			}
+		})
+	}
+}
+
+func TestNetworkProbe_DeltaRatesWraparoundJitterAndSwitch(t *testing.T) {
+	t.Parallel()
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "eth0", Flags: net.FlagUp, Addrs: []string{"192.168.1.10/24"}},
+			{Name: "wlan0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24"}},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "eth0", BytesSent: 10_000, BytesRecv: 50_000},
+			{Name: "wlan0", BytesSent: 900_000, BytesRecv: 1_800_000},
+		},
+	}
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	base := time.Now()
+
+	type step struct {
+		name         string
+		at           time.Time
+		ifaces       []collector.NetworkInterface
+		counters     []collector.NetworkIOCounter
+		wantIface    string
+		wantIP       netip.Addr
+		wantUpRate   float64
+		wantDownRate float64
+	}
+
+	steps := []step{
+		{
+			name:         "initial sample anchors baseline with zero rates",
+			at:           base,
+			ifaces:       provider.ifaces,
+			counters:     provider.counters,
+			wantIface:    "eth0",
+			wantIP:       netip.MustParseAddr("192.168.1.10"),
+			wantUpRate:   0,
+			wantDownRate: 0,
+		},
+		{
+			name:   "exact 1s tick computes byte deltas per second",
+			at:     base.Add(time.Second),
+			ifaces: provider.ifaces,
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 12_500, BytesRecv: 60_000},
+				{Name: "wlan0", BytesSent: 900_000, BytesRecv: 1_800_000},
+			},
+			wantIface:    "eth0",
+			wantIP:       netip.MustParseAddr("192.168.1.10"),
+			wantUpRate:   2_500,
+			wantDownRate: 10_000,
+		},
+		{
+			name:   "dt jitter 1250ms divides by exact monotonic elapsed seconds",
+			at:     base.Add(2250 * time.Millisecond), // dt = 1.25s
+			ifaces: provider.ifaces,
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 15_000, BytesRecv: 85_000}, // +2500 / 1.25s = 2000, +25000 / 1.25s = 20000
+				{Name: "wlan0", BytesSent: 900_100, BytesRecv: 1_800_100},
+			},
+			wantIface:    "eth0",
+			wantIP:       netip.MustParseAddr("192.168.1.10"),
+			wantUpRate:   2_000,
+			wantDownRate: 20_000,
+		},
+		{
+			name:   "counter wraparound when current < prev clamps rate to zero and re-anchors",
+			at:     base.Add(3250 * time.Millisecond), // dt = 1.0s
+			ifaces: provider.ifaces,
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 400, BytesRecv: 900}, // reset < prev
+				{Name: "wlan0", BytesSent: 900_100, BytesRecv: 1_800_100},
+			},
+			wantIface:    "eth0",
+			wantIP:       netip.MustParseAddr("192.168.1.10"),
+			wantUpRate:   0,
+			wantDownRate: 0,
+		},
+		{
+			name:   "post-wraparound tick resumes accurate delta calculation",
+			at:     base.Add(4250 * time.Millisecond), // dt = 1.0s
+			ifaces: provider.ifaces,
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 1_400, BytesRecv: 3_900},
+				{Name: "wlan0", BytesSent: 900_100, BytesRecv: 1_800_100},
+			},
+			wantIface:    "eth0",
+			wantIP:       netip.MustParseAddr("192.168.1.10"),
+			wantUpRate:   1_000,
+			wantDownRate: 3_000,
+		},
+		{
+			name: "primary interface failover resets rate on switch tick without cross-NIC spike",
+			at:   base.Add(5250 * time.Millisecond),
+			ifaces: []collector.NetworkInterface{
+				{Name: "eth0", Flags: 0, Addrs: []string{"192.168.1.10/24"}}, // unplugged
+				{Name: "wlan0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "eth0", BytesSent: 1_400, BytesRecv: 3_900},
+				{Name: "wlan0", BytesSent: 900_500, BytesRecv: 1_805_000},
+			},
+			wantIface:    "wlan0",
+			wantIP:       netip.MustParseAddr("192.168.1.20"),
+			wantUpRate:   0,
+			wantDownRate: 0,
+		},
+		{
+			name: "subsequent tick on new primary interface reports its delta rate",
+			at:   base.Add(5750 * time.Millisecond), // dt = 0.5s
+			ifaces: []collector.NetworkInterface{
+				{Name: "eth0", Flags: 0, Addrs: []string{"192.168.1.10/24"}},
+				{Name: "wlan0", Flags: net.FlagUp, Addrs: []string{"192.168.1.20/24"}},
+			},
+			counters: []collector.NetworkIOCounter{
+				{Name: "wlan0", BytesSent: 902_500, BytesRecv: 1_815_000}, // +2000 / 0.5s = 4000, +10000 / 0.5s = 20000
+			},
+			wantIface:    "wlan0",
+			wantIP:       netip.MustParseAddr("192.168.1.20"),
+			wantUpRate:   4_000,
+			wantDownRate: 20_000,
+		},
+	}
+
+	var dst collector.NetworkMetrics
+	for _, st := range steps {
+		provider.ifaces = st.ifaces
+		provider.counters = st.counters
+		if err := probe.CollectAt(ctx, st.at, &dst); err != nil {
+			t.Fatalf("%s: CollectAt() unexpected error = %v", st.name, err)
+		}
+		if dst.InterfaceName != st.wantIface {
+			t.Fatalf("%s: InterfaceName = %q, want %q", st.name, dst.InterfaceName, st.wantIface)
+		}
+		if dst.LocalIP != st.wantIP {
+			t.Fatalf("%s: LocalIP = %v, want %v", st.name, dst.LocalIP, st.wantIP)
+		}
+		if math.Abs(dst.UploadBytesPerSec-st.wantUpRate) > 1e-6 {
+			t.Fatalf("%s: UploadBytesPerSec = %v, want %v", st.name, dst.UploadBytesPerSec, st.wantUpRate)
+		}
+		if math.Abs(dst.DownloadBytesPerSec-st.wantDownRate) > 1e-6 {
+			t.Fatalf("%s: DownloadBytesPerSec = %v, want %v", st.name, dst.DownloadBytesPerSec, st.wantDownRate)
+		}
+	}
+}
+
+func TestNetworkProbe_CachesInterfaceNameAcrossTicks(t *testing.T) {
+	t.Parallel()
+
+	nameTick1 := string([]byte{'e', 'n', '0'})
+	nameTick2 := string([]byte{'e', 'n', '0'})
+	if unsafe.StringData(nameTick1) == unsafe.StringData(nameTick2) {
+		t.Fatal("test setup failed: distinct backing buffers aliased")
+	}
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: nameTick1, Flags: net.FlagUp, Addrs: []string{"10.0.0.8/24"}},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 100, BytesRecv: 200},
+		},
+	}
+	probe := collector.NewNetworkProbe(provider)
+	base := time.Now()
+
+	var first, second collector.NetworkMetrics
+	if err := probe.CollectAt(t.Context(), base, &first); err != nil {
+		t.Fatalf("first CollectAt() error = %v", err)
+	}
+
+	provider.ifaces[0].Name = nameTick2
+	provider.counters[0].BytesSent = 300
+	if err := probe.CollectAt(t.Context(), base.Add(time.Second), &second); err != nil {
+		t.Fatalf("second CollectAt() error = %v", err)
+	}
+
+	if unsafe.StringData(first.InterfaceName) != unsafe.StringData(second.InterfaceName) {
+		t.Fatal("InterfaceName string backing pointer changed across unchanged interface ticks")
+	}
+}
+
+func TestNetworkProbe_PartialAndFullErrors(t *testing.T) {
+	t.Parallel()
+
+	errIfaces := errors.New("interfaces query failed")
+	errIO := errors.New("netstat io failed")
+
+	t.Run("IOCounters failure preserves active interface and LocalIP", func(t *testing.T) {
+		t.Parallel()
+		probe := collector.NewNetworkProbe(&stubNetworkProvider{
+			ifaces: []collector.NetworkInterface{
+				{Name: "en0", Flags: net.FlagUp, Addrs: []string{"192.168.0.15/24"}},
+			},
+			ioErr: errIO,
+		})
+		var dst collector.NetworkMetrics
+		err := probe.Collect(t.Context(), &dst)
+		if !errors.Is(err, errIO) {
+			t.Fatalf("Collect() error = %v, want errors.Is(_, %v)", err, errIO)
+		}
+		if dst.InterfaceName != "en0" || dst.LocalIP != netip.MustParseAddr("192.168.0.15") {
+			t.Fatalf("surviving NetworkMetrics = %+v, want en0 / 192.168.0.15", dst)
+		}
+	})
+
+	t.Run("Interfaces failure clears destination and returns error", func(t *testing.T) {
+		t.Parallel()
+		probe := collector.NewNetworkProbe(&stubNetworkProvider{ifErr: errIfaces})
+		dst := collector.NetworkMetrics{InterfaceName: "stale"}
+		err := probe.Collect(t.Context(), &dst)
+		if !errors.Is(err, errIfaces) {
+			t.Fatalf("Collect() error = %v, want errors.Is(_, %v)", err, errIfaces)
+		}
+		if dst != (collector.NetworkMetrics{}) {
+			t.Fatalf("NetworkMetrics on Interfaces error = %+v, want zero", dst)
+		}
+	})
+
+	t.Run("canceled context and nil dst", func(t *testing.T) {
+		t.Parallel()
+		probe := collector.NewNetworkProbe(&stubNetworkProvider{})
+		if err := probe.Collect(t.Context(), nil); err != nil {
+			t.Fatalf("Collect(nil dst) error = %v, want nil", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var dst collector.NetworkMetrics
+		if err := probe.Collect(ctx, &dst); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Collect(canceled ctx) error = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestNetworkProbe_SteadyStateZeroAllocs(t *testing.T) {
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "lo0", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8"}},
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"fe80::1%en0/64", "192.168.1.42/24"}},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "lo0", BytesSent: 1000, BytesRecv: 1000},
+			{Name: "en0", BytesSent: 10000, BytesRecv: 20000},
+		},
+	}
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	now := time.Now()
+	var dst collector.NetworkMetrics
+
+	// Warm up tick 1 so cachedName and baseline counters are initialized.
+	if err := probe.CollectAt(ctx, now, &dst); err != nil {
+		t.Fatalf("warmup CollectAt() error = %v", err)
+	}
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		now = now.Add(time.Second)
+		provider.counters[1].BytesSent += 4096
+		provider.counters[1].BytesRecv += 16384
+		if err := probe.CollectAt(ctx, now, &dst); err != nil {
+			t.Fatalf("CollectAt() error = %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state NetworkProbe.CollectAt allocs = %v, want 0", allocs)
+	}
+}
