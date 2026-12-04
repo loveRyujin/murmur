@@ -26,8 +26,17 @@ const (
 )
 
 var (
-	byteUnits = [...]string{"B", "KB", "MB", "GB", "TB", "PB", "EB"}
-	rateUnits = [...]string{"B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"}
+	byteUnits  = [...]string{"B", "KB", "MB", "GB", "TB", "PB", "EB"}
+	rateUnits  = [...]string{"B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"}
+	pow10Table = [maxPercentDecimals + 1]uint64{
+		1,
+		10,
+		100,
+		1_000,
+		10_000,
+		100_000,
+		1_000_000,
+	}
 )
 
 // Scratch is a stack-friendly fixed-size byte buffer for zero-allocation metric
@@ -79,15 +88,28 @@ func StringIfChanged(prev string, next []byte) string {
 	return string(next)
 }
 
-// AppendPercent appends pct formatted with decimals fractional digits (clamped
-// to [0, 6]) followed by '%' to dst (for example "42%" or "42.5%").
+// AppendPercent appends pct rounded half-away from zero at decimals fractional
+// digits (clamped to [0, 6]) followed by '%' to dst (for example "42%" or
+// "42.5%").
 //
 // Inputs are sanitized into [0, 100] via [collector.ClampPercent], mapping NaN,
-// negative values, and -0.0 to 0 and values above 100 or +Inf to 100.
+// negative values, and -0.0 to 0 and values above 100 or +Inf to 100. Rounding
+// uses the same fixed-point half-away rule as [LevelForDisplayed],
+// [AppendBytes], and [AppendRate].
 func AppendPercent(dst []byte, pct float32, decimals int) []byte {
-	clamped := collector.ClampPercent(pct)
-	prec := max(0, min(decimals, maxPercentDecimals))
-	dst = strconv.AppendFloat(dst, float64(clamped), 'f', prec, 32)
+	scaled, prec := quantizePercent(pct, decimals)
+	scale := pow10Table[prec]
+	dst = strconv.AppendUint(dst, scaled/scale, 10)
+	if prec > 0 {
+		dst = append(dst, '.')
+		frac := scaled % scale
+		for p := prec - 1; p > 0; p-- {
+			if frac < pow10Table[p] {
+				dst = append(dst, '0')
+			}
+		}
+		dst = strconv.AppendUint(dst, frac, 10)
+	}
 	return append(dst, '%')
 }
 
@@ -232,6 +254,21 @@ func appendScaledValue(dst []byte, val float64, unitIdx int) []byte {
 	tenths := uint64(math.Round(val * 10))
 	dst = strconv.AppendUint(dst, tenths/10, 10)
 	return append(dst, '.', byte('0'+tenths%10))
+}
+
+// quantizePercent clamps pct into [0, 100] and rounds half-away from zero at
+// decimals fractional digits (clamped to [0, maxPercentDecimals]), returning
+// the scaled integer units in [0, 100*10^prec] and the clamped precision.
+func quantizePercent(pct float32, decimals int) (scaled uint64, prec int) {
+	clamped := collector.ClampPercent(pct)
+	prec = max(0, min(decimals, maxPercentDecimals))
+	scale := pow10Table[prec]
+	scaled = uint64(math.Round(float64(clamped) * float64(scale)))
+	maxScaled := 100 * scale
+	if scaled > maxScaled {
+		scaled = maxScaled
+	}
+	return scaled, prec
 }
 
 // appendTwoDigits appends v in [0, 99] as two ASCII decimal digits with a

@@ -75,8 +75,15 @@ func TestAppendAndFormatPercent(t *testing.T) {
 		want     string
 	}{
 		{name: "integer percent", pct: 42, decimals: 0, want: "42%"},
+		{name: "half-away midpoint integer 42.5", pct: 42.5, decimals: 0, want: "43%"},
+		{name: "half-away midpoint integer 43.5", pct: 43.5, decimals: 0, want: "44%"},
 		{name: "one decimal percent", pct: 42.5, decimals: 1, want: "42.5%"},
+		{name: "half-away one decimal 12.25", pct: 12.25, decimals: 1, want: "12.3%"},
 		{name: "two decimals percent", pct: 7.25, decimals: 2, want: "7.25%"},
+		{name: "leading fractional zeros padded", pct: 7.05, decimals: 2, want: "7.05%"},
+		{name: "three leading fractional zeros", pct: 0, decimals: 3, want: "0.000%"},
+		{name: "rollover 99.96 at 0dp to 100%", pct: 99.96, decimals: 0, want: "100%"},
+		{name: "rollover 99.96 at 1dp to 100.0%", pct: 99.96, decimals: 1, want: "100.0%"},
 		{name: "zero percent", pct: 0, decimals: 0, want: "0%"},
 		{name: "negative zero normalized", pct: negZero, decimals: 1, want: "0.0%"},
 		{name: "negative clamped to zero", pct: -12.4, decimals: 0, want: "0%"},
@@ -84,7 +91,7 @@ func TestAppendAndFormatPercent(t *testing.T) {
 		{name: "negative infinity clamped to zero", pct: float32(math.Inf(-1)), decimals: 0, want: "0%"},
 		{name: "positive infinity clamped to hundred", pct: float32(math.Inf(1)), decimals: 1, want: "100.0%"},
 		{name: "above hundred clamped", pct: 135.8, decimals: 0, want: "100%"},
-		{name: "negative decimals clamped to zero", pct: 42.5, decimals: -3, want: "42%"},
+		{name: "negative decimals clamped to zero", pct: 42.4, decimals: -3, want: "42%"},
 		{name: "excessive decimals capped at six", pct: 12.5, decimals: 99, want: "12.500000%"},
 	}
 

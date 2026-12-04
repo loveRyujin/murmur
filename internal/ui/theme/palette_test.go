@@ -167,11 +167,60 @@ func TestColorForPercent_ZeroAllocs(t *testing.T) {
 		for _, pct := range inputs {
 			lvlSink = theme.LevelForPercent(pct)
 			sink = theme.ColorForPercent(pct)
+			lvlSink = theme.LevelForDisplayed(pct, 0)
+			sink = theme.ColorForDisplayed(pct, 1)
 		}
 	})
 	_, _ = sink, lvlSink
 	if allocs != 0 {
-		t.Fatalf("LevelForPercent/ColorForPercent allocs = %v, want 0", allocs)
+		t.Fatalf("Level/ColorForPercent/Displayed allocs = %v, want 0", allocs)
+	}
+}
+
+func TestLevelAndColorForDisplayed_Boundaries(t *testing.T) {
+	t.Parallel()
+
+	// Note: IEEE-754 float32(84.95) is 84.94999694824219 (< 84.95), which
+	// formats as "84.9%" at 1 decimal place, while Nextafter32(84.95, 100)
+	// (84.950005) is the smallest float32 >= 84.95 and formats as "85.0%".
+	atOrAbove8495 := math.Nextafter32(84.95, 100)
+
+	tests := []struct {
+		name      string
+		pct       float32
+		decimals  int
+		wantText  string
+		wantLevel theme.LoadLevel
+		wantColor gfx.Color
+	}{
+		{name: "69.4 at 0dp stays normal", pct: 69.4, decimals: 0, wantText: "69%", wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "69.5 at 0dp half-away promotes to warning", pct: 69.5, decimals: 0, wantText: "70%", wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "69.6 at 0dp promotes to warning", pct: 69.6, decimals: 0, wantText: "70%", wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "69.6 at 1dp stays normal", pct: 69.6, decimals: 1, wantText: "69.6%", wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+		{name: "69.96 at 1dp promotes to warning", pct: 69.96, decimals: 1, wantText: "70.0%", wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "84.5 at 0dp half-away promotes to critical", pct: 84.5, decimals: 0, wantText: "85%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "84.6 at 0dp promotes to critical", pct: 84.6, decimals: 0, wantText: "85%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "84.95 float32 literal at 1dp matches 84.9 warning", pct: 84.95, decimals: 1, wantText: "84.9%", wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "smallest float32 >= 84.95 at 1dp promotes to 85.0 critical", pct: atOrAbove8495, decimals: 1, wantText: "85.0%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "84.96 at 1dp promotes to 85.0 critical", pct: 84.96, decimals: 1, wantText: "85.0%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "99.96 at 0dp clamps to 100% critical", pct: 99.96, decimals: 0, wantText: "100%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "99.96 at 1dp clamps to 100.0% critical", pct: 99.96, decimals: 1, wantText: "100.0%", wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "nan at negative decimals sanitized to 0% normal", pct: float32(math.NaN()), decimals: -2, wantText: "0%", wantLevel: theme.LoadNormal, wantColor: theme.LoadNormalColor},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if gotText := theme.FormatPercent(tc.pct, tc.decimals); gotText != tc.wantText {
+				t.Fatalf("FormatPercent(%v, %d) = %q, want %q", tc.pct, tc.decimals, gotText, tc.wantText)
+			}
+			if gotLvl := theme.LevelForDisplayed(tc.pct, tc.decimals); gotLvl != tc.wantLevel {
+				t.Fatalf("LevelForDisplayed(%v, %d) = %v, want %v", tc.pct, tc.decimals, gotLvl, tc.wantLevel)
+			}
+			if gotCol := theme.ColorForDisplayed(tc.pct, tc.decimals); gotCol != tc.wantColor {
+				t.Fatalf("ColorForDisplayed(%v, %d) = %+v, want %+v", tc.pct, tc.decimals, gotCol, tc.wantColor)
+			}
+		})
 	}
 }
 

@@ -194,9 +194,14 @@ func (l LoadLevel) Color() gfx.Color {
 	}
 }
 
-// LevelForPercent classifies pct into [LoadNormal], [LoadWarning], or
-// [LoadCritical] after sanitizing NaN, ±Inf, and out-of-range inputs into
-// [0, 100] via [collector.ClampPercent].
+// LevelForPercent classifies raw unrounded pct into [LoadNormal],
+// [LoadWarning], or [LoadCritical] after sanitizing NaN, ±Inf, and
+// out-of-range inputs into [0, 100] via [collector.ClampPercent].
+//
+// Use LevelForPercent for continuous geometry (such as area charts or progress
+// bars). When coloring a text readout formatted via [AppendPercent] or
+// [FormatPercent], prefer [LevelForDisplayed] so rounded text and severity
+// color agree at tier boundaries.
 func LevelForPercent(pct float32) LoadLevel {
 	clamped := collector.ClampPercent(pct)
 	switch {
@@ -209,10 +214,36 @@ func LevelForPercent(pct float32) LoadLevel {
 	}
 }
 
-// ColorForPercent returns the semantic load-tier [gfx.Color] for pct after
-// sanitizing NaN, ±Inf, and out-of-range inputs via [collector.ClampPercent].
+// ColorForPercent returns the semantic load-tier [gfx.Color] for raw unrounded
+// pct after sanitizing NaN, ±Inf, and out-of-range inputs via
+// [collector.ClampPercent].
 func ColorForPercent(pct float32) gfx.Color {
 	return LevelForPercent(pct).Color()
+}
+
+// LevelForDisplayed classifies pct after applying the exact same clamping and
+// half-away decimal rounding performed by [AppendPercent] at decimals
+// fractional digits, ensuring displayed text (for example 69.6% formatted as
+// "70%" at 0 decimals) and its severity tier never disagree.
+func LevelForDisplayed(pct float32, decimals int) LoadLevel {
+	scaled, prec := quantizePercent(pct, decimals)
+	scale := float64(pow10Table[prec])
+	val := float64(scaled)
+	switch {
+	case val >= float64(LoadCriticalThreshold)*scale:
+		return LoadCritical
+	case val >= float64(LoadWarningThreshold)*scale:
+		return LoadWarning
+	default:
+		return LoadNormal
+	}
+}
+
+// ColorForDisplayed returns the semantic load-tier [gfx.Color] matching pct
+// rounded half-away at decimals fractional digits (identical to
+// [AppendPercent]).
+func ColorForDisplayed(pct float32, decimals int) gfx.Color {
+	return LevelForDisplayed(pct, decimals).Color()
 }
 
 // DarkTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent dark

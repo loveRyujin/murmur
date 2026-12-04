@@ -31,3 +31,27 @@ func BenchmarkColorForPercent(b *testing.B) {
 	}
 	_ = sink
 }
+
+func BenchmarkLevelForDisplayed(b *testing.B) {
+	b.ReportAllocs()
+	var sink theme.LoadLevel
+	pcts := [...]float32{12.5, 69.6, 84.96, 99.96}
+	i := 0
+	for b.Loop() {
+		sink = theme.LevelForDisplayed(pcts[i&3], 1)
+		i++
+	}
+	_ = sink
+}
+
+func BenchmarkColorForDisplayed(b *testing.B) {
+	b.ReportAllocs()
+	var sink gfx.Color
+	pcts := [...]float32{12.5, 69.6, 84.96, 99.96}
+	i := 0
+	for b.Loop() {
+		sink = theme.ColorForDisplayed(pcts[i&3], 0)
+		i++
+	}
+	_ = sink
+}
