@@ -83,10 +83,15 @@ type Options struct {
 	// and reports moves immediately.
 	PositionDebounce time.Duration
 
-	// OnPositionChanged is invoked on the UI thread once a dragged widget's
-	// origin settles (or synchronously before closing a widget with an unsaved
-	// drag). Coordinates are rounded to whole logical pixels and clamped to
-	// [config.MinWidgetCoord, config.MaxWidgetCoord].
+	// OnPositionChanged is invoked synchronously on the Viva UI event-loop
+	// thread once a dragged widget's origin settles (or synchronously before
+	// closing a widget with an unsaved drag). Coordinates are rounded to whole
+	// logical pixels and clamped to [config.MinWidgetCoord, config.MaxWidgetCoord].
+	//
+	// Because OnPositionChanged runs on the UI thread, it MUST NOT block or
+	// perform synchronous disk I/O (such as config.Save / fsync). Callers should
+	// update in-memory configuration, call Config.Clone on the UI thread, and
+	// hand off persistence to a background saver goroutine.
 	OnPositionChanged func(id model.WidgetID, x, y int)
 
 	// OnError receives non-fatal window-opening or platform-patching errors
@@ -96,13 +101,10 @@ type Options struct {
 }
 
 type widgetCard interface {
-	ID() model.WidgetID
 	Title() string
-	Locked() bool
 	SetLocked(locked bool) bool
 	SetTransparent(active bool) bool
 	SetBackdropActive(active bool) bool
-	OpaqueFallback() bool
 	Apply(snap *collector.Snapshot, history HistoryViews) bool
 	PageConfig() ui.PageConfig
 	WindowConfig(placement config.WidgetPlacement) app.Config
@@ -118,19 +120,27 @@ type widgetSlot struct {
 	window      WindowHandle
 	invalidator *app.Invalidator
 
-	platformHandle platform.WindowHandle
-	platformBound  bool
-	bindAttempts   int
+	platformHandle      platform.WindowHandle
+	bindAttempts        int
+	bindExhausted       bool
+	hintAttempts        int
+	frameHintsApplied   bool
+	shellOwnerAttempted bool
+	shellOwnerApplied   bool
+	clickThroughSync    bool
+	clickThroughVal     bool
+	bottomApplied       bool
 
-	hasPos      bool
-	lastX       int
-	lastY       int
-	pendingMove bool
-	pendingX    int
-	pendingY    int
-	pendingDue  time.Time
-	moveGen     uint64
-	moveTimer   *time.Timer
+	hasPos         bool
+	hasExplicitPos bool
+	lastX          int
+	lastY          int
+	pendingMove    bool
+	pendingX       int
+	pendingY       int
+	pendingDue     time.Time
+	moveGen        uint64
+	moveTimer      *time.Timer
 }
 
 // Manager coordinates the UI-thread lifecycle of Murmur's four independent
@@ -256,10 +266,17 @@ func (m *Manager) PlatformHandle(id model.WidgetID) (platform.WindowHandle, bool
 	return slot.platformHandle, true
 }
 
-// SyncConfig reconciles open/closed widget windows and lock state against cfg.
-// Newly enabled widgets open at their saved [config.WidgetPlacement] (setting
-// app.Config.Origin when HasPosition is true); newly disabled widgets flush
-// any pending dragged coordinates and close.
+// SyncConfig reconciles open/closed widget windows, lock state, and position
+// resets against cfg. Newly enabled widgets open at their saved
+// [config.WidgetPlacement] (setting app.Config.Origin when HasPosition is
+// true); newly disabled widgets flush any pending dragged coordinates and
+// close.
+//
+// Because Viva v0.6.10's [app.Window] exposes no in-place move method, an open
+// widget that previously had an explicit saved or dragged position and
+// transitions to HasPosition == false (for example via Settings "Reset Widget
+// Positions") is closed (discarding unsaved drags) and reopened with a nil
+// Origin so the OS restores default placement.
 func (m *Manager) SyncConfig(cfg config.Config) error {
 	normalized := cfg.Clone()
 	normalized.Normalize()
@@ -272,20 +289,26 @@ func (m *Manager) SyncConfig(cfg config.Config) error {
 		slot := &m.slots[i]
 		placement := normalized.Widgets[slot.id]
 		if !placement.Enabled && slot.open {
-			m.closeSlot(slot)
+			m.closeSlot(slot, true)
 		}
 	}
 
-	if m.locked != normalized.WidgetsLocked {
-		if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
-			errs = append(errs, err)
-		}
+	if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
+		errs = append(errs, err)
 	}
 
 	for i := range m.slots {
 		slot := &m.slots[i]
 		placement := normalized.Widgets[slot.id]
-		if placement.Enabled && !slot.open {
+		if !placement.Enabled {
+			continue
+		}
+		if slot.open && !placement.HasPosition && slot.hasExplicitPos {
+			// Position was explicitly cleared; discard stale drags and reopen at
+			// OS default placement.
+			m.closeSlot(slot, false)
+		}
+		if !slot.open {
 			if err := m.openSlot(slot, placement); err != nil {
 				errs = append(errs, err)
 			}
@@ -295,12 +318,45 @@ func (m *Manager) SyncConfig(cfg config.Config) error {
 	return errors.Join(errs...)
 }
 
+// ResetPositions discards pending unsaved drag positions and reopens all
+// currently open widgets with a nil Origin so the OS restores default screen
+// placement. Closed widgets remain closed.
+func (m *Manager) ResetPositions() error {
+	var errs []error
+	for i := range m.slots {
+		slot := &m.slots[i]
+		if !slot.open {
+			continue
+		}
+		m.closeSlot(slot, false)
+		if err := m.openSlot(slot, config.WidgetPlacement{Enabled: true}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // SetLocked updates click-through lock state across all widgets. For currently
 // open widgets, it updates [platform.WidgetWindowManager.SetClickThrough]
 // (re-applying SendToBottom when unlocking) and invalidates each open page so
 // drag regions and borders reflect the new lock state immediately.
+//
+// Even when locked matches the manager's current state, SetLocked retries
+// [platform.WidgetWindowManager.SetClickThrough] on any open bound widget whose
+// previous click-through sync failed.
 func (m *Manager) SetLocked(locked bool) error {
-	if m.locked == locked {
+	lockChanged := m.locked != locked
+	needsSync := lockChanged
+	if !needsSync && m.platform != nil {
+		for i := range m.slots {
+			slot := &m.slots[i]
+			if slot.open && slot.platformHandle.Valid() && (!slot.clickThroughSync || slot.clickThroughVal != locked) {
+				needsSync = true
+				break
+			}
+		}
+	}
+	if !needsSync {
 		return nil
 	}
 	m.locked = locked
@@ -308,23 +364,32 @@ func (m *Manager) SetLocked(locked bool) error {
 	var errs []error
 	for i := range m.slots {
 		slot := &m.slots[i]
-		slot.card.SetLocked(locked)
+		if lockChanged {
+			slot.card.SetLocked(locked)
+		}
 		if !slot.open {
 			continue
 		}
-		if m.platform != nil && slot.platformHandle.Valid() {
+		if m.platform != nil && slot.platformHandle.Valid() && (lockChanged || !slot.clickThroughSync || slot.clickThroughVal != locked) {
 			if err := m.platform.SetClickThrough(slot.platformHandle, locked); err != nil {
+				slot.clickThroughSync = false
 				m.reportError(slot.id, err)
 				errs = append(errs, err)
+			} else {
+				slot.clickThroughSync = true
+				slot.clickThroughVal = locked
 			}
 			if !locked {
 				if err := m.platform.SendToBottom(slot.platformHandle); err != nil {
+					slot.bottomApplied = false
 					m.reportError(slot.id, err)
 					errs = append(errs, err)
+				} else {
+					slot.bottomApplied = true
 				}
 			}
 		}
-		if slot.invalidator != nil {
+		if lockChanged && slot.invalidator != nil {
 			slot.invalidator.Invalidate()
 		}
 	}
@@ -332,8 +397,10 @@ func (m *Manager) SetLocked(locked bool) error {
 }
 
 // ReattachShellOwners re-applies [platform.WidgetWindowManager.AttachShellOwner]
-// and [platform.WidgetWindowManager.SendToBottom] across all open, bound
-// widgets (for example after Explorer restarts and broadcasts TaskbarCreated).
+// and [platform.WidgetWindowManager.SendToBottom] across all open widgets (for
+// example after Explorer restarts and broadcasts TaskbarCreated). For open
+// widgets whose handle lookup or frame/click-through binding previously failed,
+// ReattachShellOwners resets retry budgets and heals the full platform binding.
 func (m *Manager) ReattachShellOwners() error {
 	if m.platform == nil {
 		return nil
@@ -341,15 +408,16 @@ func (m *Manager) ReattachShellOwners() error {
 	var errs []error
 	for i := range m.slots {
 		slot := &m.slots[i]
-		if !slot.open || !slot.platformHandle.Valid() {
+		if !slot.open {
 			continue
 		}
-		if err := m.platform.AttachShellOwner(slot.platformHandle); err != nil {
-			m.reportError(slot.id, err)
-			errs = append(errs, err)
-		}
-		if err := m.platform.SendToBottom(slot.platformHandle); err != nil {
-			m.reportError(slot.id, err)
+		slot.bindAttempts = 0
+		slot.bindExhausted = false
+		slot.hintAttempts = 0
+		slot.shellOwnerAttempted = false
+		slot.shellOwnerApplied = false
+		slot.bottomApplied = false
+		if err := m.syncPlatformWindow(slot); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -386,9 +454,9 @@ func (m *Manager) Apply(snap *collector.Snapshot, history HistoryViews) bool {
 	return anyDirty
 }
 
-// FlushDuePositions commits any debounced widget position updates whose settle
-// deadline has elapsed. It is also invoked automatically on each widget's
-// OnWake callback.
+// FlushDuePositions sweeps all open widgets and commits any debounced position
+// updates whose settle deadline has elapsed. Each widget's OnWake callback also
+// flushes that widget's own due position automatically.
 func (m *Manager) FlushDuePositions() {
 	now := time.Now()
 	for i := range m.slots {
@@ -405,7 +473,7 @@ func (m *Manager) CloseAll() {
 	for i := range m.slots {
 		slot := &m.slots[i]
 		if slot.open {
-			m.closeSlot(slot)
+			m.closeSlot(slot, true)
 		}
 	}
 }
@@ -447,11 +515,10 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	slot.openSeq = seq
 	slot.open = true
 	slot.invalidator = inv
-	slot.platformHandle = 0
-	slot.platformBound = false
-	slot.bindAttempts = 0
+	slot.resetPlatformState()
 	slot.pendingMove = false
 	slot.hasPos = placement.HasPosition
+	slot.hasExplicitPos = placement.HasPosition
 	slot.lastX = placement.X
 	slot.lastY = placement.Y
 	m.openCount++
@@ -471,16 +538,21 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	}
 
 	// Guard against the unlikely case where OnClosed fired synchronously inside
-	// OpenWindow.
-	if slot.openSeq == seq && slot.open {
-		slot.window = win
-		if !slot.hasPos {
-			if frame, ok := win.Frame(); ok {
-				if x, y, valid := sanitizeFrameOrigin(frame); valid {
-					slot.hasPos = true
-					slot.lastX = x
-					slot.lastY = y
-				}
+	// OpenWindow: ensure the returned handle is closed so it cannot leak.
+	if slot.openSeq != seq || !slot.open {
+		if !win.Closed() {
+			win.Close()
+		}
+		return nil
+	}
+
+	slot.window = win
+	if !slot.hasPos {
+		if frame, ok := win.Frame(); ok {
+			if x, y, valid := sanitizeFrameOrigin(frame); valid {
+				slot.hasPos = true
+				slot.lastX = x
+				slot.lastY = y
 			}
 		}
 	}
@@ -496,20 +568,21 @@ func (m *Manager) rollbackOpen(slot *widgetSlot, seq uint64) {
 	slot.open = false
 	slot.window = nil
 	slot.invalidator = nil
-	slot.platformHandle = 0
-	slot.platformBound = false
-	slot.bindAttempts = 0
+	slot.resetPlatformState()
 	slot.pendingMove = false
+	slot.hasExplicitPos = false
 	m.openCount--
 }
 
-func (m *Manager) closeSlot(slot *widgetSlot) {
+func (m *Manager) closeSlot(slot *widgetSlot, flushPending bool) {
 	if !slot.open {
 		return
 	}
 	slot.stopMoveTimer()
-	if slot.pendingMove {
+	if flushPending && slot.pendingMove {
 		m.commitPendingPosition(slot, false)
+	} else {
+		slot.pendingMove = false
 	}
 
 	win := slot.window
@@ -517,9 +590,8 @@ func (m *Manager) closeSlot(slot *widgetSlot) {
 	slot.open = false
 	slot.window = nil
 	slot.invalidator = nil
-	slot.platformHandle = 0
-	slot.platformBound = false
-	slot.bindAttempts = 0
+	slot.resetPlatformState()
+	slot.hasExplicitPos = false
 	m.openCount--
 
 	if win != nil && !win.Closed() {
@@ -531,46 +603,90 @@ func (m *Manager) handleWake(slot *widgetSlot, seq uint64) {
 	if slot.openSeq != seq || !slot.open {
 		return
 	}
-	if m.platform != nil && !slot.platformBound {
-		m.bindPlatformWindow(slot)
+	if m.platform != nil && slot.needsPlatformSync(m.locked) {
+		_ = m.syncPlatformWindow(slot)
 	}
 	if slot.pendingMove && !time.Now().Before(slot.pendingDue) {
 		m.commitPendingPosition(slot, true)
 	}
 }
 
-func (m *Manager) bindPlatformWindow(slot *widgetSlot) {
-	slot.bindAttempts++
-	h, err := m.platform.FindWidgetWindow(slot.card.Title())
-	if err != nil {
-		m.reportError(slot.id, err)
-		if !errors.Is(err, platform.ErrWindowNotFound) || slot.bindAttempts >= maxPlatformBindAttempts {
-			slot.platformBound = true
+func (m *Manager) syncPlatformWindow(slot *widgetSlot) error {
+	if m.platform == nil {
+		return nil
+	}
+	if !slot.platformHandle.Valid() {
+		if slot.bindExhausted {
+			return nil
 		}
-		return
-	}
-	if !h.Valid() {
-		m.reportError(slot.id, platform.ErrInvalidWindowHandle)
-		slot.platformBound = true
-		return
+		slot.bindAttempts++
+		h, err := m.platform.FindWidgetWindow(slot.card.Title())
+		if err != nil {
+			m.reportError(slot.id, err)
+			if !errors.Is(err, platform.ErrWindowNotFound) || slot.bindAttempts >= maxPlatformBindAttempts {
+				slot.bindExhausted = true
+			}
+			return err
+		}
+		if !h.Valid() {
+			m.reportError(slot.id, platform.ErrInvalidWindowHandle)
+			slot.bindExhausted = true
+			return platform.ErrInvalidWindowHandle
+		}
+		slot.platformHandle = h
+		slot.bindExhausted = false
 	}
 
-	slot.platformHandle = h
-	slot.platformBound = true
+	h := slot.platformHandle
+	var errs []error
+	hadHintErr := false
 
-	if err := m.platform.ApplyWidgetFrameHints(h); err != nil {
-		m.reportError(slot.id, err)
+	if !slot.frameHintsApplied {
+		if err := m.platform.ApplyWidgetFrameHints(h); err != nil {
+			hadHintErr = true
+			m.reportError(slot.id, err)
+			errs = append(errs, err)
+		} else {
+			slot.frameHintsApplied = true
+		}
 	}
-	if err := m.platform.AttachShellOwner(h); err != nil {
-		// Best-effort: Explorer may be restarting or absent in headless runs.
-		m.reportError(slot.id, err)
+	if !slot.shellOwnerAttempted {
+		slot.shellOwnerAttempted = true
+		if err := m.platform.AttachShellOwner(h); err != nil {
+			// Best-effort: Explorer may be restarting or absent in headless runs.
+			m.reportError(slot.id, err)
+			errs = append(errs, err)
+		} else {
+			slot.shellOwnerApplied = true
+		}
 	}
-	if err := m.platform.SetClickThrough(h, m.locked); err != nil {
-		m.reportError(slot.id, err)
+	if !slot.clickThroughSync || slot.clickThroughVal != m.locked {
+		if err := m.platform.SetClickThrough(h, m.locked); err != nil {
+			hadHintErr = true
+			slot.clickThroughSync = false
+			m.reportError(slot.id, err)
+			errs = append(errs, err)
+		} else {
+			slot.clickThroughSync = true
+			slot.clickThroughVal = m.locked
+		}
 	}
-	if err := m.platform.SendToBottom(h); err != nil {
-		m.reportError(slot.id, err)
+	if !slot.bottomApplied {
+		if err := m.platform.SendToBottom(h); err != nil {
+			hadHintErr = true
+			m.reportError(slot.id, err)
+			errs = append(errs, err)
+		} else {
+			slot.bottomApplied = true
+		}
 	}
+
+	if hadHintErr {
+		slot.hintAttempts++
+	} else {
+		slot.hintAttempts = 0
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) handleFrameChange(slot *widgetSlot, seq uint64, frame gfx.Rect) {
@@ -586,6 +702,7 @@ func (m *Manager) handleFrameChange(slot *widgetSlot, seq uint64, frame gfx.Rect
 	}
 
 	slot.hasPos = true
+	slot.hasExplicitPos = true
 	slot.lastX = x
 	slot.lastY = y
 	slot.pendingMove = true
@@ -635,7 +752,10 @@ func (m *Manager) commitPendingPosition(slot *widgetSlot, sendToBottom bool) {
 	}
 	if sendToBottom && slot.open && m.platform != nil && slot.platformHandle.Valid() {
 		if err := m.platform.SendToBottom(slot.platformHandle); err != nil {
+			slot.bottomApplied = false
 			m.reportError(slot.id, err)
+		} else {
+			slot.bottomApplied = true
 		}
 	}
 }
@@ -652,9 +772,8 @@ func (m *Manager) handleClosed(slot *widgetSlot, seq uint64) {
 	slot.open = false
 	slot.window = nil
 	slot.invalidator = nil
-	slot.platformHandle = 0
-	slot.platformBound = false
-	slot.bindAttempts = 0
+	slot.resetPlatformState()
+	slot.hasExplicitPos = false
 	m.openCount--
 }
 
@@ -662,6 +781,32 @@ func (m *Manager) reportError(id model.WidgetID, err error) {
 	if m.onError != nil && err != nil {
 		m.onError(id, err)
 	}
+}
+
+func (s *widgetSlot) resetPlatformState() {
+	s.platformHandle = 0
+	s.bindAttempts = 0
+	s.bindExhausted = false
+	s.hintAttempts = 0
+	s.frameHintsApplied = false
+	s.shellOwnerAttempted = false
+	s.shellOwnerApplied = false
+	s.clickThroughSync = false
+	s.clickThroughVal = false
+	s.bottomApplied = false
+}
+
+func (s *widgetSlot) needsPlatformSync(locked bool) bool {
+	if !s.platformHandle.Valid() {
+		return !s.bindExhausted
+	}
+	if !s.shellOwnerAttempted {
+		return true
+	}
+	if s.frameHintsApplied && s.clickThroughSync && s.clickThroughVal == locked && s.bottomApplied {
+		return false
+	}
+	return s.hintAttempts < maxPlatformBindAttempts
 }
 
 func (s *widgetSlot) stopMoveTimer() {
