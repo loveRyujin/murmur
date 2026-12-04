@@ -30,23 +30,25 @@ const (
 // constants so callers can pass them directly to both int fields (app.Config)
 // and float32 layout methods (ui.Box / gfx.Rect) without casts.
 const (
-	PanelWidth     = 340
-	PanelHeight    = 480
-	WidgetWidth    = 220
-	WidgetHeight   = 124
-	SettingsWidth  = 460
-	SettingsHeight = 520
+	PanelWidth     = 352
+	PanelHeight    = 522
+	WidgetWidth    = 232
+	WidgetHeight   = 130
+	SettingsWidth  = 480
+	SettingsHeight = 548
 )
 
 // Shared layout geometry, control sizing, and spacing tokens in logical pixels.
 const (
 	PanelPadding        float32 = 12
-	CardRadius          float32 = 10
+	CardRadius          float32 = 13
+	WidgetRadius        float32 = 20
+	SettingsGroupRadius float32 = 11
 	ControlHeight       float32 = 28
-	ControlRadius       float32 = 6
+	ControlRadius       float32 = 7
 	ControlPaddingX     float32 = 10
 	CardPadding         float32 = 12
-	SectionGap          float32 = 8
+	SectionGap          float32 = 9
 	ItemGap             float32 = 6
 	BorderWidth         float32 = 1
 	ProgressTrackHeight float32 = 6
@@ -56,90 +58,106 @@ const (
 
 // Shared typography scale tokens in logical pixels.
 const (
-	MetricFontSize  float32 = 22
+	MetricFontSize  float32 = 24
 	TitleFontSize   float32 = 14
 	BodyFontSize    float32 = 13
 	CaptionFontSize float32 = 11
 )
 
-// Dark translucent glass surface, border, typography, load-severity, and stream
-// accent color tokens. Treat all exported gfx.Color variables as read-only
-// constants.
+// Apple macOS neutral graphite/charcoal glass surface, border, typography,
+// load-severity, and Apple System Color accent tokens. Treat all exported
+// gfx.Color variables as read-only constants.
 var (
-	// PanelBackground is the translucent dark-slate glass backdrop for the
-	// tray-anchored WindowPanel.
-	PanelBackground = gfx.RGBA(16, 18, 24, 0.88)
+	// PanelBackground is the translucent neutral-graphite backdrop for the
+	// tray-anchored WindowPanel (Apple Control Center aesthetic).
+	PanelBackground = gfx.RGBA(34, 34, 36, 0.90)
 
-	// PanelBackgroundSolid is the opaque dark-slate surface used for standard
-	// windows or when OS window transparency/backdrop materials are unavailable.
-	PanelBackgroundSolid = gfx.RGB(16, 18, 24)
+	// PanelBackgroundSolid is the opaque neutral-graphite surface used for
+	// standard windows (macOS System Settings) or non-translucent fallbacks.
+	PanelBackgroundSolid = gfx.RGB(30, 30, 32)
 
-	// WidgetBackground is the frosted translucent dark fill for frameless
+	// WidgetBackground is the frosted neutral-charcoal fill for frameless
 	// desktop floating widgets composited over Mica, Acrylic, or the desktop.
-	WidgetBackground = gfx.RGBA(18, 21, 28, 0.76)
+	WidgetBackground = gfx.RGBA(36, 36, 38, 0.80)
 
-	// CardBackground is the elevated inner card surface inside panels and
-	// settings views.
-	CardBackground = gfx.RGBA(28, 32, 42, 0.72)
+	// CardBackground is the translucent inner module tile fill inside Control
+	// Center panels.
+	CardBackground = gfx.RGBA(255, 255, 255, 0.068)
 
-	// CardBackgroundSolid is the opaque inner card surface for non-translucent
-	// windows.
-	CardBackgroundSolid = gfx.RGB(24, 28, 37)
+	// CardBackgroundSolid is the opaque grouped-list card surface for standard
+	// non-translucent windows such as macOS System Settings.
+	CardBackgroundSolid = gfx.RGB(40, 40, 43)
 
 	// CardHoverBackground is the subtle interactive hover fill for clickable
-	// cards and rows.
-	CardHoverBackground = gfx.RGBA(38, 43, 56, 0.82)
+	// tiles and rows.
+	CardHoverBackground = gfx.RGBA(255, 255, 255, 0.11)
 
-	// BorderSubtle is the 1px specular glass border for cards, widgets, and
-	// section dividers.
-	BorderSubtle = gfx.RGBA(255, 255, 255, 0.09)
+	// BorderSubtle is the whisper-thin specular border for Control Center
+	// tiles, locked Sonoma desktop widgets, and inset group dividers.
+	BorderSubtle = gfx.RGBA(255, 255, 255, 0.10)
 
-	// BorderStrong is the emphasized border for focused or active surfaces.
+	// BorderStrong is the emphasized border for focused or active controls.
 	BorderStrong = gfx.RGBA(255, 255, 255, 0.16)
+
+	// WidgetUnlockedBorder is the Apple System Blue halo border displayed on
+	// unlocked desktop widgets while dragging or repositioning is enabled.
+	WidgetUnlockedBorder = gfx.RGBA(10, 132, 255, 0.58)
 
 	// TrackBackground is the unfilled trough background for progress bars,
 	// per-core mini bars, and ring gauges.
 	TrackBackground = gfx.RGBA(255, 255, 255, 0.10)
 
-	// TextPrimary is the high-contrast off-white ink for primary metrics and
-	// headings.
-	TextPrimary = gfx.RGB(244, 246, 250)
+	// TextPrimary is the crisp off-white ink for hero metrics and headings.
+	TextPrimary = gfx.RGBA(255, 255, 255, 0.94)
 
-	// TextSecondary is the medium-emphasis ink for secondary values and device
-	// metadata (such as active interface or LAN IP).
-	TextSecondary = gfx.RGB(176, 184, 198)
+	// TextSecondary is the Apple secondary label ink for supporting values and
+	// device metadata.
+	TextSecondary = gfx.RGBA(235, 235, 245, 0.68)
 
-	// TextMuted is the low-emphasis ink for captions, axis hints, and unit
-	// labels.
-	TextMuted = gfx.RGB(130, 139, 156)
+	// TextMuted is the Apple tertiary label ink for captions, axis hints, and
+	// section headers.
+	TextMuted = gfx.RGBA(235, 235, 245, 0.50)
 
-	// LoadNormalColor is the calm cyan-blue accent for utilization below 70%.
-	LoadNormalColor = gfx.RGB(56, 189, 248)
+	// LoadNormalColor is Apple System Blue (#0A84FF) for normal load (< 70%).
+	LoadNormalColor = gfx.RGB(10, 132, 255)
 
-	// LoadWarningColor is the warm amber accent for utilization in [70%, 85%).
-	LoadWarningColor = gfx.RGB(245, 158, 11)
+	// LoadWarningColor is Apple System Orange (#FF9F0A) for warning load [70%, 85%).
+	LoadWarningColor = gfx.RGB(255, 159, 10)
 
-	// LoadCriticalColor is the coral-red accent for utilization at or above 85%.
-	LoadCriticalColor = gfx.RGB(255, 99, 102)
+	// LoadCriticalColor is Apple System Red (#FF453A) for critical load >= 85%.
+	LoadCriticalColor = gfx.RGB(255, 69, 58)
 
-	// AccentUpload is the soft violet-indigo accent for outbound network
-	// throughput (↑), chosen to remain distinct from warning/critical hues.
-	AccentUpload = gfx.RGB(168, 139, 250)
+	// AccentMemory is Apple System Green (#30D158) for memory utilization bars
+	// and memory history charts under normal load.
+	AccentMemory = gfx.RGB(48, 209, 88)
 
-	// AccentDownload is the crisp mint-emerald accent for inbound network
+	// AccentDownload is Apple System Green (#30D158) for inbound network
 	// throughput (↓).
-	AccentDownload = gfx.RGB(52, 211, 153)
+	AccentDownload = gfx.RGB(48, 209, 88)
 
-	// AccentDiskRead is the cyan-blue accent for physical disk read throughput.
-	AccentDiskRead = gfx.RGB(56, 189, 248)
+	// AccentUpload is Apple System Cyan (#64D2FF) for outbound network
+	// throughput (↑).
+	AccentUpload = gfx.RGB(100, 210, 255)
 
-	// AccentDiskWrite is the periwinkle-indigo accent for physical disk write
+	// AccentDisk is Apple System Indigo (#5E5CE6) for storage capacity bars.
+	AccentDisk = gfx.RGB(94, 92, 230)
+
+	// AccentDiskRead is Apple System Cyan (#64D2FF) for physical disk read
 	// throughput.
-	AccentDiskWrite = gfx.RGB(129, 140, 248)
+	AccentDiskRead = gfx.RGB(100, 210, 255)
 
-	// ChartSeriesTeal is a neutral aqua-teal accent used as the fifth multi-series
-	// chart color so ordinary series never borrow warning or critical hues.
-	ChartSeriesTeal = gfx.RGB(45, 212, 191)
+	// AccentDiskWrite is Apple System Indigo (#5E5CE6) for physical disk write
+	// throughput.
+	AccentDiskWrite = gfx.RGB(94, 92, 230)
+
+	// ChartSeriesTeal is Apple System Cyan (#64D2FF) for secondary telemetry
+	// series.
+	ChartSeriesTeal = gfx.RGB(100, 210, 255)
+
+	// chartSeriesPurple is Apple System Purple (#BF5AF2), keeping all five
+	// Viva theme Chart series slots distinct without borrowing warning or
+	// critical hues.
+	chartSeriesPurple = gfx.RGB(191, 90, 242)
 )
 
 // LoadLevel classifies a percentage utilization metric into one of three
@@ -247,6 +265,33 @@ func ColorForDisplayed(pct float32, decimals int) gfx.Color {
 	return LevelForDisplayed(pct, decimals).Color()
 }
 
+// HeroColorForDisplayed returns crisp [TextPrimary] under normal load and
+// transitions to [LoadWarningColor] or [LoadCriticalColor] only when the
+// rounded displayed percentage enters warning or critical tiers.
+func HeroColorForDisplayed(pct float32, decimals int) gfx.Color {
+	switch LevelForDisplayed(pct, decimals) {
+	case LoadWarning:
+		return LoadWarningColor
+	case LoadCritical:
+		return LoadCriticalColor
+	default:
+		return TextPrimary
+	}
+}
+
+// AccentColorForPercent returns normalAccent under normal load and escalates
+// to [LoadWarningColor] or [LoadCriticalColor] at warning/critical thresholds.
+func AccentColorForPercent(pct float32, normalAccent gfx.Color) gfx.Color {
+	switch LevelForPercent(pct) {
+	case LoadWarning:
+		return LoadWarningColor
+	case LoadCritical:
+		return LoadCriticalColor
+	default:
+		return normalAccent
+	}
+}
+
 // DarkTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent dark
 // glass panel and floating widgets, binding Murmur's surface colors, three-tier
 // semantic status colors, chart series palette, and compact desktop metrics.
@@ -269,7 +314,7 @@ func DarkTheme() gfx.Theme {
 	t.Hover = CardHoverBackground
 	t.Input = BorderStrong
 	t.Primary = LoadNormalColor
-	t.PrimaryForeground = PanelBackgroundSolid
+	t.PrimaryForeground = gfx.RGB(255, 255, 255)
 	t.Selection = LoadNormalColor.WithAlpha(0.28)
 	t.SelectionForeground = TextPrimary
 	t.Secondary = CardBackgroundSolid
@@ -284,9 +329,9 @@ func DarkTheme() gfx.Theme {
 	t.Chart = [5]gfx.Color{
 		LoadNormalColor,
 		AccentDownload,
-		AccentUpload,
-		AccentDiskWrite,
 		ChartSeriesTeal,
+		AccentDiskWrite,
+		chartSeriesPurple,
 	}
 	t.Metrics.ControlHeight = ControlHeight
 	t.Metrics.RadiusControl = ControlRadius
