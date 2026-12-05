@@ -18,6 +18,7 @@ type Catalog struct {
 	// Shared application and metric names.
 	AppName       string
 	MetricCPU     string
+	MetricGPU     string
 	MetricMemory  string
 	MetricNetwork string
 	MetricDisk    string
@@ -51,10 +52,12 @@ type Catalog struct {
 	// Details panel segmented tabs and clickable overview tile labels.
 	TabAll      string
 	TabCPU      string
+	TabGPU      string
 	TabMem      string
 	TabNet      string
 	TabDisk     string
 	OpenCPUTab  string
+	OpenGPUTab  string
 	OpenMemTab  string
 	OpenNetTab  string
 	OpenDiskTab string
@@ -75,6 +78,7 @@ type Catalog struct {
 
 	// Area charts and progress bar labels.
 	ChartCPUHistory      string
+	ChartGPUHistory      string
 	ChartMemoryHistory   string
 	ChartNetworkHistory  string
 	ChartDiskHistory     string
@@ -83,6 +87,7 @@ type Catalog struct {
 	SeriesRead           string
 	SeriesWrite          string
 	ProgressMemoryUsage  string
+	ProgressVRAMUsage    string
 	ProgressDiskUsage    string
 	ProgressDiskCapacity string
 	ProgressBatteryLevel string
@@ -93,6 +98,18 @@ type Catalog struct {
 	BatteryPluggedIn      string
 	BatteryFull           string
 	BatteryRemainingLabel string
+
+	// GPU detail labels and status text.
+	SectionGPUDetails string
+	RowGPUAdapter     string
+	RowVRAM           string
+	RowGPUMemory      string
+	RowSharedMemory   string
+	GPUUnavailable    string
+	GPUAuto           string
+	GPUDiscrete       string
+	GPUIntegrated     string
+	GPUUnifiedMemory  string
 
 	// Details panel sections, detail rows, and top-process states.
 	SectionConnection    string
@@ -130,6 +147,7 @@ type Catalog struct {
 	SettingsNetUnitLabel       string
 	SettingsNetAdapterLabel    string
 	SettingsPrimaryVolumeLabel string
+	SettingsGPUAdapterLabel    string
 	SettingsSectionWidgets     string
 	SettingsResetPositions     string
 	SettingsLockWidgets        string
@@ -149,6 +167,7 @@ var enCatalog = Catalog{
 
 	AppName:       "Murmur",
 	MetricCPU:     "CPU",
+	MetricGPU:     "GPU",
 	MetricMemory:  "Memory",
 	MetricNetwork: "Network",
 	MetricDisk:    "Disk",
@@ -178,10 +197,12 @@ var enCatalog = Catalog{
 
 	TabAll:      "All",
 	TabCPU:      "CPU",
+	TabGPU:      "GPU",
 	TabMem:      "Mem",
 	TabNet:      "Net",
 	TabDisk:     "Disk",
 	OpenCPUTab:  "Open CPU tab",
+	OpenGPUTab:  "Open GPU tab",
 	OpenMemTab:  "Open Memory tab",
 	OpenNetTab:  "Open Network tab",
 	OpenDiskTab: "Open Disk tab",
@@ -200,6 +221,7 @@ var enCatalog = Catalog{
 	SelectionAuto:   "Auto",
 
 	ChartCPUHistory:      "CPU History",
+	ChartGPUHistory:      "GPU History",
 	ChartMemoryHistory:   "Memory History",
 	ChartNetworkHistory:  "Network History",
 	ChartDiskHistory:     "Disk History",
@@ -208,6 +230,7 @@ var enCatalog = Catalog{
 	SeriesRead:           "Read",
 	SeriesWrite:          "Write",
 	ProgressMemoryUsage:  "Memory Usage",
+	ProgressVRAMUsage:    "VRAM Usage",
 	ProgressDiskUsage:    "Disk Usage",
 	ProgressDiskCapacity: "Disk capacity",
 	ProgressBatteryLevel: "Battery Level",
@@ -217,6 +240,17 @@ var enCatalog = Catalog{
 	BatteryPluggedIn:      "Plugged In",
 	BatteryFull:           "Full",
 	BatteryRemainingLabel: "left",
+
+	SectionGPUDetails: "Graphics",
+	RowGPUAdapter:     "Adapter",
+	RowVRAM:           "VRAM",
+	RowGPUMemory:      "GPU Memory",
+	RowSharedMemory:   "Shared Memory",
+	GPUUnavailable:    "No supported GPU detected",
+	GPUAuto:           "Auto",
+	GPUDiscrete:       "Discrete",
+	GPUIntegrated:     "Integrated",
+	GPUUnifiedMemory:  "Unified",
 
 	SectionConnection:    "Connection",
 	RowLANAddress:        "LAN Address",
@@ -252,6 +286,7 @@ var enCatalog = Catalog{
 	SettingsNetUnitLabel:       "Speed Unit",
 	SettingsNetAdapterLabel:    "Network Adapter",
 	SettingsPrimaryVolumeLabel: "Primary Volume",
+	SettingsGPUAdapterLabel:    "GPU Adapter",
 	SettingsSectionWidgets:     "Desktop Widgets",
 	SettingsResetPositions:     "Reset Positions",
 	SettingsLockWidgets:        "Lock Desktop Widgets (Click-Through)",
@@ -271,6 +306,7 @@ var zhCatalog = Catalog{
 
 	AppName:       "Murmur",
 	MetricCPU:     "CPU",
+	MetricGPU:     "显卡",
 	MetricMemory:  "内存",
 	MetricNetwork: "网络",
 	MetricDisk:    "磁盘",
@@ -300,10 +336,12 @@ var zhCatalog = Catalog{
 
 	TabAll:      "总览",
 	TabCPU:      "CPU",
+	TabGPU:      "显卡",
 	TabMem:      "内存",
 	TabNet:      "网络",
 	TabDisk:     "磁盘",
 	OpenCPUTab:  "打开 CPU 标签页",
+	OpenGPUTab:  "打开显卡标签页",
 	OpenMemTab:  "打开内存标签页",
 	OpenNetTab:  "打开网络标签页",
 	OpenDiskTab: "打开磁盘标签页",
@@ -322,6 +360,7 @@ var zhCatalog = Catalog{
 	SelectionAuto:   "自动",
 
 	ChartCPUHistory:      "CPU 历史",
+	ChartGPUHistory:      "GPU 历史",
 	ChartMemoryHistory:   "内存历史",
 	ChartNetworkHistory:  "网络历史",
 	ChartDiskHistory:     "磁盘历史",
@@ -330,6 +369,7 @@ var zhCatalog = Catalog{
 	SeriesRead:           "读取",
 	SeriesWrite:          "写入",
 	ProgressMemoryUsage:  "内存占用",
+	ProgressVRAMUsage:    "显存占用",
 	ProgressDiskUsage:    "磁盘占用",
 	ProgressDiskCapacity: "磁盘容量",
 	ProgressBatteryLevel: "电池电量",
@@ -339,6 +379,17 @@ var zhCatalog = Catalog{
 	BatteryPluggedIn:      "已接电源",
 	BatteryFull:           "已充满",
 	BatteryRemainingLabel: "剩余",
+
+	SectionGPUDetails: "显卡详情",
+	RowGPUAdapter:     "显卡",
+	RowVRAM:           "显存",
+	RowGPUMemory:      "GPU 内存",
+	RowSharedMemory:   "共享显存",
+	GPUUnavailable:    "未检测到受支持的显卡",
+	GPUAuto:           "自动",
+	GPUDiscrete:       "独显",
+	GPUIntegrated:     "集显",
+	GPUUnifiedMemory:  "统一内存",
 
 	SectionConnection:    "连接信息",
 	RowLANAddress:        "局域网 IP",
@@ -374,6 +425,7 @@ var zhCatalog = Catalog{
 	SettingsNetUnitLabel:       "网速单位",
 	SettingsNetAdapterLabel:    "监控网卡",
 	SettingsPrimaryVolumeLabel: "主监控磁盘",
+	SettingsGPUAdapterLabel:    "监控显卡",
 	SettingsSectionWidgets:     "桌面挂件",
 	SettingsResetPositions:     "重置位置",
 	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
@@ -453,6 +505,8 @@ func (c *Catalog) WidgetLabel(id model.WidgetID) string {
 		return c.MetricNetwork
 	case model.WidgetDisk:
 		return c.MetricDisk
+	case model.WidgetGPU:
+		return c.MetricGPU
 	default:
 		return ""
 	}

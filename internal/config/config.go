@@ -64,7 +64,8 @@ const (
 	MaxConfigBytes = 1 << 20
 
 	// MaxSelectionBytes caps the UTF-8 byte length of user-selected device
-	// identifiers such as [Config.PinnedNIC] and [Config.PrimaryVolume].
+	// identifiers such as [Config.PinnedNIC], [Config.PrimaryVolume], and
+	// [Config.PinnedGPU].
 	MaxSelectionBytes = 128
 
 	staleTempMaxAge = time.Minute
@@ -196,6 +197,7 @@ type Config struct {
 	NetUnit          model.NetUnit                      `json:"net_unit"`
 	PinnedNIC        string                             `json:"pinned_nic"`
 	PrimaryVolume    string                             `json:"primary_volume"`
+	PinnedGPU        string                             `json:"pinned_gpu"`
 	WidgetsLocked    bool                               `json:"widgets_locked"`
 	AutoStart        bool                               `json:"auto_start"`
 	Widgets          map[model.WidgetID]WidgetPlacement `json:"widgets"`
@@ -204,8 +206,9 @@ type Config struct {
 // Default returns a fresh, normalized [Config] populated with Murmur's
 // out-of-the-box settings: 1000 ms sampling, [model.StyleBars] tray icon,
 // [model.LangAuto] display language, [model.NetUnitBytes] throughput unit,
-// automatic NIC and primary volume selection, unlocked widgets, auto-start
-// disabled, and CPU + Memory desktop widgets enabled (Network + Disk disabled).
+// automatic NIC, primary volume, and GPU selection, unlocked widgets,
+// auto-start disabled, and CPU + Memory desktop widgets enabled (Network, Disk,
+// and GPU disabled).
 func Default() Config {
 	allIDs := model.AllWidgetIDs()
 	widgets := make(map[model.WidgetID]WidgetPlacement, len(allIDs))
@@ -247,7 +250,7 @@ func (c Config) SampleInterval() time.Duration {
 // [DefaultSampleIntervalMS] and clamps positive values into
 // [[MinSampleIntervalMS], [MaxSampleIntervalMS]], resets an invalid
 // [model.TrayStyle] to [model.StyleBars] and an invalid [model.Language] to
-// [model.LangAuto], prunes unrecognized widget identifiers, ensures all four
+// [model.LangAuto], prunes unrecognized widget identifiers, ensures all five
 // canonical [model.WidgetID] entries exist in Widgets, and clamps widget
 // coordinates to [[MinWidgetCoord], [MaxWidgetCoord]].
 func (c *Config) Normalize() {
@@ -267,6 +270,7 @@ func (c *Config) Normalize() {
 	}
 	c.PinnedNIC = sanitizeSelection(c.PinnedNIC)
 	c.PrimaryVolume = sanitizeSelection(c.PrimaryVolume)
+	c.PinnedGPU = sanitizeSelection(c.PinnedGPU)
 
 	allIDs := model.AllWidgetIDs()
 	if c.Widgets == nil {
@@ -300,7 +304,7 @@ func (c Config) Clone() Config {
 
 // Equal reports whether c and other contain identical configuration values.
 // Note that a nil Widgets map and an empty Widgets map compare equal under
-// [maps.Equal]; all normalized [Config] values carry a non-nil four-entry map.
+// [maps.Equal]; all normalized [Config] values carry a non-nil five-entry map.
 func (c Config) Equal(other Config) bool {
 	return c.SampleIntervalMS == other.SampleIntervalMS &&
 		c.TrayStyle == other.TrayStyle &&
@@ -308,6 +312,7 @@ func (c Config) Equal(other Config) bool {
 		c.NetUnit == other.NetUnit &&
 		c.PinnedNIC == other.PinnedNIC &&
 		c.PrimaryVolume == other.PrimaryVolume &&
+		c.PinnedGPU == other.PinnedGPU &&
 		c.WidgetsLocked == other.WidgetsLocked &&
 		c.AutoStart == other.AutoStart &&
 		maps.Equal(c.Widgets, other.Widgets)

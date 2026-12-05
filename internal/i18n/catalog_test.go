@@ -158,6 +158,7 @@ func TestResolve_ZeroAlloc(t *testing.T) {
 		cat := i18n.Resolve(model.LangAuto, model.LangZH)
 		_ = cat.TrayStyleLabel(model.StyleBars)
 		_ = cat.WidgetLabel(model.WidgetCPU)
+		_ = cat.WidgetLabel(model.WidgetGPU)
 		_ = cat.LanguageLabel(model.LangAuto)
 		_ = cat.NetUnitLabel(model.NetUnitBits)
 
