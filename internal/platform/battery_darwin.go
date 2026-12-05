@@ -4,6 +4,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -58,8 +59,13 @@ func readDarwinBatteryStatus(
 			if st, ok := parseDarwinPmsetBattery(out); ok {
 				return st, nil
 			}
-			// Empty/header-only output with no error indicates a desktop Mac with no battery.
-			return BatteryStatus{Present: false}, nil
+			if strings.TrimSpace(out) == "" && ioregErr == nil {
+				return BatteryStatus{Present: false}, nil
+			}
+			if ioregErr != nil {
+				return BatteryStatus{}, fmt.Errorf("platform: unparseable pmset battery output (ioreg=%w)", ioregErr)
+			}
+			return BatteryStatus{}, errors.New("platform: unparseable pmset battery output")
 		}
 		if ctx.Err() != nil {
 			return BatteryStatus{}, ctx.Err()

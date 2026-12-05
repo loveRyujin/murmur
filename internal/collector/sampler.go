@@ -603,7 +603,7 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	memErr = s.memory.Collect(ctx, &s.scratch.Memory)
 	netErr = s.network.Collect(ctx, &s.scratch.Network)
 	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
-	batErr = s.battery.CollectAt(ctx, now, &s.scratch.Battery)
+	batErr = s.battery.Collect(ctx, &s.scratch.Battery)
 
 	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil {
 		return nil

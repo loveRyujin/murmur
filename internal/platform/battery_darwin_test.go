@@ -340,6 +340,46 @@ func TestReadDarwinBatteryStatus_FallbackAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed non-empty pmset output returns error", func(t *testing.T) {
+		t.Parallel()
+		_, err := readDarwinBatteryStatus(
+			context.Background(),
+			func(context.Context) (string, error) { return "", nil },
+			func(context.Context) (string, error) { return "pmset: unexpected warning output\n", nil },
+		)
+		if err == nil {
+			t.Fatal("expected error for malformed non-empty pmset output")
+		}
+	})
+
+	t.Run("ioreg error with malformed pmset output wraps ioreg error", func(t *testing.T) {
+		t.Parallel()
+		ioregBoom := errors.New("ioreg unavailable")
+		_, err := readDarwinBatteryStatus(
+			context.Background(),
+			func(context.Context) (string, error) { return "", ioregBoom },
+			func(context.Context) (string, error) { return "unexpected pmset text\n", nil },
+		)
+		if !errors.Is(err, ioregBoom) {
+			t.Fatalf("err = %v, want wrapped %v", err, ioregBoom)
+		}
+	})
+
+	t.Run("empty ioreg and empty pmset returns no battery without error", func(t *testing.T) {
+		t.Parallel()
+		st, err := readDarwinBatteryStatus(
+			context.Background(),
+			func(context.Context) (string, error) { return "", nil },
+			func(context.Context) (string, error) { return "   \n", nil },
+		)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if st.Present {
+			t.Fatalf("Present = true, want false")
+		}
+	})
+
 	t.Run("both fail returns error", func(t *testing.T) {
 		t.Parallel()
 		_, err := readDarwinBatteryStatus(
