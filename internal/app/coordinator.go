@@ -166,6 +166,12 @@ type Coordinator struct {
 	scratch        collector.Snapshot
 	procScratch    collector.ProcessSnapshot
 
+	// Cached topology lists propagated to Settings only on change (0 allocs steady state).
+	lastAdapters     [collector.MaxNetworkAdapters]string
+	lastAdapterCount uint8
+	lastVolumes      [collector.MaxDiskVolumes]string
+	lastVolumeCount  uint8
+
 	// Cross-goroutine launch/lifecycle synchronization for single-instance
 	// notifications that may arrive before Start completes or during Shutdown.
 	launchMu            sync.Mutex
@@ -261,13 +267,18 @@ func (c *Coordinator) Start(rt Runtime) error {
 	c.saver = c.newConfigSaver()
 
 	c.panelView = panel.New(panel.Actions{
-		OnCycleTrayStyle:    c.cycleTrayStyle,
-		OnToggleWidgetsLock: c.toggleWidgetsLockFromPanel,
-		OnOpenSettings:      c.postOpenSettings,
-		OnTabChange:         c.onPanelTabChange,
+		OnCycleTrayStyle:      c.cycleTrayStyle,
+		OnToggleWidgetsLock:   c.toggleWidgetsLockFromPanel,
+		OnOpenSettings:        c.postOpenSettings,
+		OnTabChange:           c.onPanelTabChange,
+		OnSelectNIC:           c.onPanelSelectNIC,
+		OnSelectNetUnit:       c.onPanelSelectNetUnit,
+		OnSelectPrimaryVolume: c.onPanelSelectPrimaryVolume,
 	})
 	c.panelView.SetCatalog(c.catalog)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
+	c.panelView.SetNetUnit(c.cfg.NetUnit)
+	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
 
 	c.settingsView = settings.New(c.cfg, settings.Callbacks{
 		OnChange:               c.onSettingsChange,
@@ -289,6 +300,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		PreferOpaqueSurfaces: c.opts.PreferOpaqueSurfaces,
 	})
 	c.widgetMgr.SetCatalog(c.catalog)
+	c.widgetMgr.SetNetUnit(c.cfg.NetUnit)
 	if watcher, ok := rt.(appearanceWatcher); ok {
 		c.stopAppearanceWatch = watcher.WatchSystemAppearance(func() {
 			if c.quitting.Load() || c.widgetMgr == nil {
@@ -306,6 +318,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnQuit:         c.RequestQuit,
 	})
 	c.trayCtrl.SetCatalog(c.catalog)
+	c.trayCtrl.SetNetUnit(c.cfg.NetUnit)
 
 	c.hasStatusItem = false
 	statusCfg := c.trayCtrl.StatusItemConfig(c.cfg.TrayStyle, collector.Snapshot{})
@@ -331,6 +344,8 @@ func (c *Coordinator) Start(rt Runtime) error {
 	if !c.opts.DisableSampler {
 		samplerCfg := c.opts.SamplerConfig
 		samplerCfg.Interval = c.cfg.SampleInterval()
+		samplerCfg.PinnedInterface = c.cfg.PinnedNIC
+		samplerCfg.PrimaryVolume = c.cfg.PrimaryVolume
 		samplerCfg.Mailbox = c.mailbox
 		samplerCfg.ProcessMailbox = c.procMailbox
 		samplerCfg.OnSample = c.onSample
@@ -486,6 +501,8 @@ func (c *Coordinator) OpenSettings() {
 	}
 
 	c.settingsView.SetConfig(c.cfg)
+	c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+	c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	if c.autoStart != nil {
 		c.settingsView.SetAutoStartSupported(c.autoStart.Supported())
 	}
@@ -544,6 +561,8 @@ func (c *Coordinator) ResetWidgetPositions() error {
 	}
 	if clearedAny && c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	}
 	var err error
 	if c.widgetMgr != nil {
@@ -771,6 +790,7 @@ func (c *Coordinator) drainMailbox() {
 
 func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
 	c.store.Ingest(snap)
+	c.syncTopologyToSettings(snap)
 
 	if c.trayCtrl != nil {
 		if _, err := c.trayCtrl.Update(*snap); err != nil {
@@ -786,6 +806,53 @@ func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
 
 	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
 		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+	}
+}
+
+func (c *Coordinator) syncTopologyToSettings(snap *collector.Snapshot) {
+	adapters := snap.Network.Adapters()
+	adaptersChanged := len(adapters) != int(c.lastAdapterCount)
+	if !adaptersChanged {
+		for i, name := range adapters {
+			if c.lastAdapters[i] != name {
+				adaptersChanged = true
+				break
+			}
+		}
+	}
+	if adaptersChanged {
+		n := copy(c.lastAdapters[:], adapters)
+		if n < int(c.lastAdapterCount) {
+			clear(c.lastAdapters[n:c.lastAdapterCount])
+		}
+		c.lastAdapterCount = uint8(n)
+		if c.settingsView != nil {
+			c.settingsView.SetAvailableAdapters(c.lastAdapters[:n])
+		}
+	}
+
+	vols := snap.Disk.ActiveVolumes()
+	volsChanged := len(vols) != int(c.lastVolumeCount)
+	if !volsChanged {
+		for i := range vols {
+			if c.lastVolumes[i] != vols[i].Mount {
+				volsChanged = true
+				break
+			}
+		}
+	}
+	if volsChanged {
+		n := min(len(vols), len(c.lastVolumes))
+		for i := range n {
+			c.lastVolumes[i] = vols[i].Mount
+		}
+		if n < int(c.lastVolumeCount) {
+			clear(c.lastVolumes[n:c.lastVolumeCount])
+		}
+		c.lastVolumeCount = uint8(n)
+		if c.settingsView != nil {
+			c.settingsView.SetAvailableVolumes(c.lastVolumes[:n])
+		}
 	}
 }
 
@@ -857,6 +924,8 @@ func (c *Coordinator) quitIfNoVisibleSurfaceWithoutTray() {
 func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 	c.panelView.SetOpen(true)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
+	c.panelView.SetNetUnit(c.cfg.NetUnit)
+	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
 	c.clearCachedProcesses()
 	if snap, ok := c.store.Latest(); ok {
 		c.panelView.ApplyHistories(snap, c.store.PanelHistoryViews())
@@ -993,6 +1062,8 @@ func (c *Coordinator) onTrayStyleChange(style model.TrayStyle) {
 	c.cfg.TrayStyle = style
 	if c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	}
 	c.persistConfig()
 }
@@ -1010,6 +1081,8 @@ func (c *Coordinator) cycleTrayStyle() {
 	}
 	if c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	}
 	c.persistConfig()
 }
@@ -1061,6 +1134,8 @@ func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
 	}
 	if c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	}
 	c.persistConfig()
 }
@@ -1079,6 +1154,9 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 
 	styleChanged := next.TrayStyle != prev.TrayStyle
 	langChanged := next.Language != prev.Language
+	netUnitChanged := next.NetUnit != prev.NetUnit
+	nicChanged := next.PinnedNIC != prev.PinnedNIC
+	volChanged := next.PrimaryVolume != prev.PrimaryVolume
 	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
 	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
 	widgetsChanged := !maps.Equal(next.Widgets, prev.Widgets)
@@ -1090,6 +1168,24 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 		if nextCat := i18n.Resolve(next.Language, c.systemLang); nextCat != c.catalog {
 			c.applyCatalog(nextCat)
 		}
+	}
+
+	if netUnitChanged {
+		c.applyNetUnit(next.NetUnit)
+	}
+	if nicChanged {
+		if c.panelView != nil {
+			c.panelView.SetPinnedNIC(next.PinnedNIC)
+			if c.panelView.Open() && c.panelInv != nil {
+				c.panelInv.Invalidate()
+			}
+		}
+		if c.sampler != nil {
+			c.sampler.SetPinnedInterface(next.PinnedNIC)
+		}
+	}
+	if volChanged && c.sampler != nil {
+		c.sampler.SetPrimaryVolume(next.PrimaryVolume)
 	}
 
 	if styleChanged && c.trayCtrl != nil {
@@ -1149,6 +1245,82 @@ func (c *Coordinator) applyCatalog(cat *i18n.Catalog) {
 	}
 }
 
+func (c *Coordinator) applyNetUnit(unit model.NetUnit) {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	if c.trayCtrl != nil {
+		c.trayCtrl.SetNetUnit(unit)
+	}
+	if c.panelView != nil {
+		c.panelView.SetNetUnit(unit)
+		if c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.widgetMgr != nil {
+		c.widgetMgr.SetNetUnit(unit)
+	}
+}
+
+func (c *Coordinator) onPanelSelectNetUnit(unit model.NetUnit) {
+	if c.quitting.Load() || !unit.Valid() || c.cfg.NetUnit == unit {
+		return
+	}
+	c.cfg.NetUnit = unit
+	c.applyNetUnit(unit)
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func (c *Coordinator) onPanelSelectNIC(name string) {
+	if c.quitting.Load() {
+		return
+	}
+	next := c.cfg.Clone()
+	next.PinnedNIC = name
+	next.Normalize()
+	if c.cfg.PinnedNIC == next.PinnedNIC {
+		return
+	}
+	c.cfg.PinnedNIC = next.PinnedNIC
+	if c.panelView != nil {
+		c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
+		if c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.sampler != nil {
+		c.sampler.SetPinnedInterface(c.cfg.PinnedNIC)
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
+func (c *Coordinator) onPanelSelectPrimaryVolume(mount string) {
+	if c.quitting.Load() {
+		return
+	}
+	next := c.cfg.Clone()
+	next.PrimaryVolume = mount
+	next.Normalize()
+	if c.cfg.PrimaryVolume == next.PrimaryVolume {
+		return
+	}
+	c.cfg.PrimaryVolume = next.PrimaryVolume
+	if c.sampler != nil {
+		c.sampler.SetPrimaryVolume(c.cfg.PrimaryVolume)
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+	}
+	c.persistConfig()
+}
+
 func (c *Coordinator) onSettingsResetWidgetPositions() {
 	if err := c.ResetWidgetPositions(); err != nil {
 		c.logWarn("reset widget positions failed", slog.Any("err", err))
@@ -1179,6 +1351,8 @@ func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
 	// coordinates immediately without wiping an active auto-start error banner.
 	if !c.quitting.Load() && c.settingsView != nil && c.settingsView.AutoStartError() == "" {
 		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
 	}
 	c.persistConfig()
 }

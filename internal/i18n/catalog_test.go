@@ -136,6 +136,21 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 	if got := i18n.EN.LanguageLabel(0); got != "" {
 		t.Errorf("EN.LanguageLabel(0) = %q, want empty", got)
 	}
+
+	for _, unit := range model.AllNetUnits() {
+		if got := i18n.EN.NetUnitLabel(unit); got == "" {
+			t.Errorf("EN.NetUnitLabel(%v) is empty", unit)
+		}
+		if got := i18n.ZH.NetUnitLabel(unit); got == "" {
+			t.Errorf("ZH.NetUnitLabel(%v) is empty", unit)
+		}
+		if got := nilCat.NetUnitLabel(unit); got != i18n.EN.NetUnitLabel(unit) {
+			t.Errorf("nil.NetUnitLabel(%v) = %q, want %q", unit, got, i18n.EN.NetUnitLabel(unit))
+		}
+	}
+	if got := i18n.EN.NetUnitLabel(0); got != "" {
+		t.Errorf("EN.NetUnitLabel(0) = %q, want empty", got)
+	}
 }
 
 func TestResolve_ZeroAlloc(t *testing.T) {
@@ -144,6 +159,7 @@ func TestResolve_ZeroAlloc(t *testing.T) {
 		_ = cat.TrayStyleLabel(model.StyleBars)
 		_ = cat.WidgetLabel(model.WidgetCPU)
 		_ = cat.LanguageLabel(model.LangAuto)
+		_ = cat.NetUnitLabel(model.NetUnitBits)
 
 		cat = i18n.Resolve(model.LangEN, model.LangZH)
 		_ = cat.TabAll

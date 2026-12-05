@@ -11,6 +11,7 @@ import (
 	"murmur/internal/collector"
 	"murmur/internal/i18n"
 	"murmur/internal/model"
+	"murmur/internal/ui/theme"
 )
 
 const (
@@ -87,6 +88,7 @@ type Controller struct {
 	sink             StatusItemSink
 	cat              *i18n.Catalog
 	style            model.TrayStyle
+	netUnit          model.NetUnit
 	widgetsLocked    bool
 	callbacks        Callbacks
 	lastSnap         collector.Snapshot
@@ -120,6 +122,7 @@ func NewController(
 		painter:       painter,
 		cat:           i18n.EN,
 		style:         style,
+		netUnit:       painter.NetUnit(),
 		widgetsLocked: widgetsLocked,
 		callbacks:     callbacks,
 	}
@@ -355,6 +358,51 @@ func (c *Controller) SetCatalog(cat *i18n.Catalog) {
 		return
 	}
 	c.pendingMenu = true
+}
+
+// NetUnit returns the active network throughput unit, defaulting to
+// [model.NetUnitBytes].
+func (c *Controller) NetUnit() model.NetUnit {
+	return c.effectiveNetUnit()
+}
+
+// SetNetUnit switches the active network throughput unit ([model.NetUnitBytes]
+// or [model.NetUnitBits]) for both the [model.StyleTextNet] icon and hover
+// tooltip. An invalid unit falls back to [model.NetUnitBytes]. When the unit
+// changes, SetNetUnit immediately re-renders the icon (if changed) and
+// refreshes the hover tooltip without invoking external callbacks.
+func (c *Controller) SetNetUnit(unit model.NetUnit) {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	if c.effectiveNetUnit() == unit {
+		return
+	}
+	c.netUnit = unit
+	c.ensurePainter().SetNetUnit(unit)
+
+	if c.closed {
+		return
+	}
+	if !c.hasSnap {
+		c.lastTooltipLen = 0
+		c.lastTooltip = ""
+		return
+	}
+
+	rgba, iconChanged, err := c.ensurePainter().RenderStraightRGBA(c.effectiveStyle(), c.lastSnap)
+	if err == nil && iconChanged {
+		if c.sink != nil {
+			if setErr := c.sink.SetIcon(app.StatusIcon{Size: IconSize, RGBA: rgba}); setErr != nil {
+				c.painter.Reset()
+			} else {
+				c.pendingIcon = false
+			}
+		} else {
+			c.pendingIcon = true
+		}
+	}
+	c.syncTooltip(c.lastSnap)
 }
 
 // BuildMenu constructs the dynamic native context menu snapshot for the
@@ -598,6 +646,14 @@ func (c *Controller) effectiveStyle() model.TrayStyle {
 	return c.style
 }
 
+func (c *Controller) effectiveNetUnit() model.NetUnit {
+	if c.netUnit.Valid() {
+		return c.netUnit
+	}
+	c.netUnit = model.NetUnitBytes
+	return c.netUnit
+}
+
 func (c *Controller) catalog() *i18n.Catalog {
 	if c.cat == nil {
 		return i18n.EN
@@ -618,11 +674,12 @@ func (c *Controller) formatTooltipBuf(snap collector.Snapshot) []byte {
 	buf = appendBoundedString(buf, " ", tooltipBufCap)
 	buf = appendBoundedInt(buf, int64(quantizePercent(snap.Memory.UsedPercent)), tooltipBufCap)
 	buf = appendBoundedString(buf, "% · ", tooltipBufCap)
-	var rateScratch [16]byte
-	up := appendCompactRateTrimmed(rateScratch[:0], '↑', snap.Network.UploadBytesPerSec)
+	var rateScratch [theme.ScratchSize + 4]byte
+	unit := c.effectiveNetUnit()
+	up := appendTooltipRate(rateScratch[:0], '↑', snap.Network.UploadBytesPerSec, unit)
 	buf = appendBoundedBytes(buf, up, tooltipBufCap)
 	buf = appendBoundedString(buf, " ", tooltipBufCap)
-	down := appendCompactRateTrimmed(rateScratch[:0], '↓', snap.Network.DownloadBytesPerSec)
+	down := appendTooltipRate(rateScratch[:0], '↓', snap.Network.DownloadBytesPerSec, unit)
 	buf = appendBoundedBytes(buf, down, tooltipBufCap)
 	return truncateUTF8(buf, tooltipBufCap)
 }
@@ -636,6 +693,14 @@ func appendBoundedBytes(dst, src []byte, limit int) []byte {
 		src = src[:rem]
 	}
 	return append(dst, src...)
+}
+
+func appendTooltipRate(dst []byte, arrow rune, bytesPerSec float64, unit model.NetUnit) []byte {
+	if unit == model.NetUnitBits {
+		dst = utf8.AppendRune(dst, arrow)
+		return theme.AppendRateWithUnit(dst, bytesPerSec, unit)
+	}
+	return appendCompactRateTrimmed(dst, arrow, bytesPerSec)
 }
 
 func appendCompactRateTrimmed(dst []byte, arrow rune, bytesPerSec float64) []byte {

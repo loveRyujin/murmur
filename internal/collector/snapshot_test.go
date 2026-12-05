@@ -176,3 +176,37 @@ func TestClampRate(t *testing.T) {
 		})
 	}
 }
+
+func TestDiskMetrics_ActiveVolumesAndNetworkMetrics_Adapters(t *testing.T) {
+	t.Parallel()
+
+	var disk collector.DiskMetrics
+	if got := disk.ActiveVolumes(); len(got) != 0 {
+		t.Fatalf("zero ActiveVolumes() len = %d, want 0", len(got))
+	}
+	disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 100}
+	disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Data", Label: "Data", TotalBytes: 200}
+	disk.VolumeCount = 2
+	if got := disk.ActiveVolumes(); len(got) != 2 || got[0].Mount != "/" || got[1].Mount != "/Volumes/Data" {
+		t.Fatalf("ActiveVolumes() = %+v, want 2 volumes", got)
+	}
+	disk.VolumeCount = collector.MaxDiskVolumes + 10
+	if got := len(disk.ActiveVolumes()); got != collector.MaxDiskVolumes {
+		t.Fatalf("clamped ActiveVolumes() len = %d, want %d", got, collector.MaxDiskVolumes)
+	}
+
+	var netM collector.NetworkMetrics
+	if got := netM.Adapters(); len(got) != 0 {
+		t.Fatalf("zero Adapters() len = %d, want 0", len(got))
+	}
+	netM.AvailableAdapters[0] = "en0"
+	netM.AvailableAdapters[1] = "en5"
+	netM.AdapterCount = 2
+	if got := netM.Adapters(); !slices.Equal(got, []string{"en0", "en5"}) {
+		t.Fatalf("Adapters() = %v, want [en0 en5]", got)
+	}
+	netM.AdapterCount = collector.MaxNetworkAdapters + 10
+	if got := len(netM.Adapters()); got != collector.MaxNetworkAdapters {
+		t.Fatalf("clamped Adapters() len = %d, want %d", got, collector.MaxNetworkAdapters)
+	}
+}

@@ -1397,3 +1397,34 @@ func TestManagerAndCards_SetCatalogHotSwitch(t *testing.T) {
 		t.Errorf("NetworkCard.IPText() after EN reset = %q, want %q", got, i18n.EN.Offline)
 	}
 }
+
+func TestManager_SetNetUnitPropagatesToNetworkCard(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	mgr := widget.NewManager(widget.Options{Opener: opener})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: true}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	snap := &collector.Snapshot{
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   1_000_000,
+			DownloadBytesPerSec: 5_000_000,
+		},
+	}
+	mgr.Apply(snap, widget.HistoryViews{})
+	mgr.SetNetUnit(model.NetUnitBits)
+
+	if mgr.NetUnit() != model.NetUnitBits {
+		t.Fatalf("Manager.NetUnit() = %v, want NetUnitBits", mgr.NetUnit())
+	}
+	if mgr.NetworkCard().UploadText() != "↑ 8.0 Mbps" || mgr.NetworkCard().DownloadText() != "↓ 40.0 Mbps" {
+		t.Fatalf("NetworkCard rates = (%q, %q), want (↑ 8.0 Mbps, ↓ 40.0 Mbps)",
+			mgr.NetworkCard().UploadText(), mgr.NetworkCard().DownloadText())
+	}
+}

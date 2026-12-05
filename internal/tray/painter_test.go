@@ -653,3 +653,67 @@ func TestPainter_ZeroAllocs(t *testing.T) {
 		}
 	})
 }
+
+func TestPainter_StyleTextNetBitsUnitAndDirtySignature(t *testing.T) {
+	t.Parallel()
+
+	p := tray.NewPainter()
+	if p.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("initial NetUnit() = %v, want NetUnitBytes", p.NetUnit())
+	}
+
+	snap := collector.Snapshot{
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   0,          // idle -> "↑  0k" in bps mode
+			DownloadBytesPerSec: 12_000_000, // 96 Mbps -> "↓ 96m"
+		},
+	}
+
+	// Render in B/s first.
+	rgbaBytes, changed1, err := p.RenderStraightRGBA(model.StyleTextNet, snap)
+	if err != nil || !changed1 {
+		t.Fatalf("initial B/s RenderStraightRGBA = (changed=%v, err=%v), want (true, nil)", changed1, err)
+	}
+	bytesCopy := bytes.Clone(rgbaBytes)
+
+	// Switch to bps -> signature MUST invalidate and render lowercase k/m glyphs.
+	p.SetNetUnit(model.NetUnitBits)
+	if p.NetUnit() != model.NetUnitBits {
+		t.Fatalf("NetUnit() = %v, want NetUnitBits", p.NetUnit())
+	}
+
+	rgbaBits, changed2, err := p.RenderStraightRGBA(model.StyleTextNet, snap)
+	if err != nil || !changed2 {
+		t.Fatalf("bps switch RenderStraightRGBA = (changed=%v, err=%v), want (true, nil)", changed2, err)
+	}
+	if bytes.Equal(rgbaBits, bytesCopy) {
+		t.Fatal("bps icon pixels unexpectedly equal to B/s icon pixels")
+	}
+
+	img, rgbaChanged, err := p.RenderRGBA(model.StyleTextNet, snap)
+	if err != nil || rgbaChanged {
+		t.Fatalf("RenderRGBA after matching RenderStraightRGBA = (changed=%v, err=%v), want (false, nil)", rgbaChanged, err)
+	}
+	assertValidPremultipliedRGBA(t, img)
+
+	wantUp := [...]rune{'↑', ' ', ' ', '0', 'k'}
+	wantDown := [...]rune{'↓', ' ', '9', '6', 'm'}
+	for i := range tray.RateCharCount {
+		x0 := 4 + i*5
+		assertGlyphMatchesAt(t, img, x0, 6, wantUp[i])
+		assertGlyphMatchesAt(t, img, x0, 19, wantDown[i])
+	}
+
+	// Idle '0k' upload glyph should be muted relative to active '96m' download glyph.
+	idlePix := img.RGBAAt(24, 6)    // left stem of 'k'
+	activePix := img.RGBAAt(24, 21) // lit pixel of 'm'
+	if activePix.R <= idlePix.R {
+		t.Fatalf("expected active bps glyph (%+v) brighter than idle 0k glyph (%+v)", activePix, idlePix)
+	}
+
+	// Invalid NetUnit falls back safely to NetUnitBytes.
+	p.SetNetUnit(0)
+	if p.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("SetNetUnit(0) -> %v, want NetUnitBytes", p.NetUnit())
+	}
+}

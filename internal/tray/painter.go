@@ -142,6 +142,7 @@ type Painter struct {
 	pool        singleEncoderPool
 	enc         png.Encoder
 	lastSig     uint64
+	netUnit     model.NetUnit
 	hasSig      bool
 	hasStraight bool
 	hasPNG      bool
@@ -152,8 +153,33 @@ type Painter struct {
 // PNG encoder buffers remain unallocated until [Painter.Render] is called.
 func NewPainter() *Painter {
 	return &Painter{
-		canvas: image.NewRGBA(image.Rect(0, 0, IconSize, IconSize)),
+		canvas:  image.NewRGBA(image.Rect(0, 0, IconSize, IconSize)),
+		netUnit: model.NetUnitBytes,
 	}
+}
+
+// NetUnit returns the active network rate unit used for [model.StyleTextNet],
+// defaulting to [model.NetUnitBytes].
+func (p *Painter) NetUnit() model.NetUnit {
+	return p.effectiveNetUnit()
+}
+
+// SetNetUnit updates the network rate unit used when rendering
+// [model.StyleTextNet]. An invalid unit falls back to [model.NetUnitBytes].
+// Because the unit is folded into the dirty signature, subsequent renders in
+// [model.StyleTextNet] automatically redraw when the unit changes.
+func (p *Painter) SetNetUnit(unit model.NetUnit) {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	p.netUnit = unit
+}
+
+func (p *Painter) effectiveNetUnit() model.NetUnit {
+	if p.netUnit.Valid() {
+		return p.netUnit
+	}
+	return model.NetUnitBytes
 }
 
 func (p *Painter) ensureCanvas() {
@@ -199,7 +225,7 @@ type quantizedFrame struct {
 	downRunes [RateCharCount]rune
 }
 
-func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFrame {
+func quantizeFrame(style model.TrayStyle, unit model.NetUnit, snap collector.Snapshot) quantizedFrame {
 	var f quantizedFrame
 	styleHeader := uint64(style) << 60
 
@@ -217,8 +243,11 @@ func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFram
 		f.memPct = quantizePercent(snap.Memory.UsedPercent)
 		f.sig = styleHeader | (uint64(f.cpuPct) << 8) | uint64(f.memPct)
 	case model.StyleTextNet:
-		f.upRunes = FormatCompactRateRunes('↑', snap.Network.UploadBytesPerSec)
-		f.downRunes = FormatCompactRateRunes('↓', snap.Network.DownloadBytesPerSec)
+		if !unit.Valid() {
+			unit = model.NetUnitBytes
+		}
+		f.upRunes = FormatCompactRateRunesWithUnit('↑', snap.Network.UploadBytesPerSec, unit)
+		f.downRunes = FormatCompactRateRunesWithUnit('↓', snap.Network.DownloadBytesPerSec, unit)
 		var packed uint64
 		for _, r := range f.upRunes {
 			idx, _ := glyphIndex(r)
@@ -228,7 +257,7 @@ func quantizeFrame(style model.TrayStyle, snap collector.Snapshot) quantizedFram
 			idx, _ := glyphIndex(r)
 			packed = (packed << 5) | uint64(idx&0x1f)
 		}
-		f.sig = styleHeader | packed
+		f.sig = styleHeader | (uint64(unit&0x0f) << 56) | packed
 	}
 	return f
 }
@@ -247,7 +276,7 @@ func (p *Painter) RenderStraightRGBA(style model.TrayStyle, snap collector.Snaps
 	}
 	p.ensureCanvas()
 
-	frame := quantizeFrame(style, snap)
+	frame := quantizeFrame(style, p.effectiveNetUnit(), snap)
 	if p.hasSig && p.lastSig == frame.sig && p.hasStraight {
 		return p.straight[:], false, nil
 	}
@@ -277,7 +306,7 @@ func (p *Painter) RenderRGBA(style model.TrayStyle, snap collector.Snapshot) (*i
 	}
 	p.ensureCanvas()
 
-	frame := quantizeFrame(style, snap)
+	frame := quantizeFrame(style, p.effectiveNetUnit(), snap)
 	if p.hasSig && p.lastSig == frame.sig {
 		return p.canvas, false, nil
 	}
@@ -304,7 +333,7 @@ func (p *Painter) Render(style model.TrayStyle, snap collector.Snapshot) ([]byte
 	}
 	p.ensurePNG()
 
-	frame := quantizeFrame(style, snap)
+	frame := quantizeFrame(style, p.effectiveNetUnit(), snap)
 	if p.hasSig && p.lastSig == frame.sig && p.hasPNG {
 		return p.cachedPNG, false, nil
 	}
@@ -635,7 +664,7 @@ func (p *Painter) drawTextNet(upLine, downLine [RateCharCount]rune) {
 }
 
 func isIdleRateLine(line [RateCharCount]rune) bool {
-	return line[1] == ' ' && line[2] == ' ' && line[3] == '0' && line[4] == 'K'
+	return line[1] == ' ' && line[2] == ' ' && line[3] == '0' && (line[4] == 'K' || line[4] == 'k')
 }
 
 func (p *Painter) drawGlyphLine(y0 int, line [RateCharCount]rune, prefixCol, bodyCol rgbColor) {

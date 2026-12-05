@@ -8,6 +8,7 @@
 package settings
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/vivaui/viva/app"
@@ -38,6 +39,7 @@ const (
 var (
 	trayStyleChoices      = [4]model.TrayStyle{model.StyleBars, model.StyleRing, model.StyleTextLoad, model.StyleTextNet}
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
+	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
 	widgetChoices         = [4]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
@@ -84,6 +86,11 @@ type Settings struct {
 	inv                *app.Invalidator
 	intervalCaption    string
 	intervalCaptionMS  int
+	availableAdapters  []string
+	adapterChoices     []string
+	availableVolumes   []string
+	volumeChoices      []string
+	selectionLabelFn   func(string) string
 	autoStartSupported bool
 	autoStartStatus    string
 	autoStartIsError   bool
@@ -103,7 +110,10 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		cat:                i18n.EN,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
+	s.selectionLabelFn = s.formatSelectionLabel
 	s.syncWidgetEnabledFromConfig()
+	s.rebuildAdapterChoices()
+	s.rebuildVolumeChoices()
 	s.refreshIntervalCaption()
 	return s
 }
@@ -149,10 +159,93 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	next.Normalize()
 	s.cfg = next
 	s.syncWidgetEnabledFromConfig()
+	s.rebuildAdapterChoices()
+	s.rebuildVolumeChoices()
 	s.refreshIntervalCaption()
 	s.autoStartStatus = ""
 	s.autoStartIsError = false
 	s.invalidate()
+}
+
+// SetAvailableAdapters updates the detected selectable network adapters shown
+// alongside "Auto" in the Network & Disk section and requests a repaint only
+// when the choice list changed.
+func (s *Settings) SetAvailableAdapters(adapters []string) {
+	cleaned := dedupeNonEmpty(adapters)
+	if slices.Equal(s.availableAdapters, cleaned) {
+		return
+	}
+	s.availableAdapters = cleaned
+	if s.rebuildAdapterChoices() {
+		s.invalidate()
+	}
+}
+
+// SetAvailableVolumes updates the detected mounted local disk volumes shown
+// alongside "Auto" in the Network & Disk section and requests a repaint only
+// when the choice list changed.
+func (s *Settings) SetAvailableVolumes(volumes []string) {
+	cleaned := dedupeNonEmpty(volumes)
+	if slices.Equal(s.availableVolumes, cleaned) {
+		return
+	}
+	s.availableVolumes = cleaned
+	if s.rebuildVolumeChoices() {
+		s.invalidate()
+	}
+}
+
+func (s *Settings) formatSelectionLabel(val string) string {
+	if val == "" {
+		return s.catalog().SelectionAuto
+	}
+	return val
+}
+
+func (s *Settings) rebuildAdapterChoices() bool {
+	next := buildSelectionChoices(s.availableAdapters, s.cfg.PinnedNIC)
+	if slices.Equal(s.adapterChoices, next) {
+		return false
+	}
+	s.adapterChoices = next
+	return true
+}
+
+func (s *Settings) rebuildVolumeChoices() bool {
+	next := buildSelectionChoices(s.availableVolumes, s.cfg.PrimaryVolume)
+	if slices.Equal(s.volumeChoices, next) {
+		return false
+	}
+	s.volumeChoices = next
+	return true
+}
+
+func dedupeNonEmpty(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == "" || slices.Contains(out, item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func buildSelectionChoices(available []string, current string) []string {
+	out := make([]string, 0, len(available)+2)
+	out = append(out, "")
+	for _, item := range available {
+		if item != "" && !slices.Contains(out, item) {
+			out = append(out, item)
+		}
+	}
+	if current != "" && !slices.Contains(out, current) {
+		out = append(out, current)
+	}
+	return out
 }
 
 // SetAutoStart reconciles Config.AutoStart with external OS state (for example
@@ -304,11 +397,71 @@ const (
 var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
 
 func (s *Settings) view(c ui.C) {
-	ui.Column(c).Fill().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
-		s.renderTrayStyleSection(c)
-		s.renderSampleIntervalSection(c)
-		s.renderWidgetsSection(c)
-		s.renderGeneralSection(c)
+	ui.Scroll(c).Fill().Children(func() {
+		ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
+			s.renderTrayStyleSection(c)
+			s.renderSampleIntervalSection(c)
+			s.renderNetworkDiskSection(c)
+			s.renderWidgetsSection(c)
+			s.renderGeneralSection(c)
+		})
+	})
+}
+
+func (s *Settings) renderNetworkDiskSection(c ui.C) {
+	cat := s.catalog()
+	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
+		s.renderSectionHeader(c, cat.SettingsSectionNetworkDisk, nil)
+
+		s.renderGroup(c, 2, func() {
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsNetUnitLabel).
+					FontSize(theme.BodyFontSize).
+					Color(theme.TextPrimary).
+					Shrink(0)
+
+				prevUnit := s.cfg.NetUnit
+				changed := ui.Choice(c.Key("net_unit"), &s.cfg.NetUnit, netUnitChoices, cat.NetUnitLabel).
+					Changed()
+				if changed || s.cfg.NetUnit != prevUnit {
+					s.notifyChange()
+				}
+			})
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsNetAdapterLabel).
+					FontSize(theme.BodyFontSize).
+					Color(theme.TextPrimary).
+					Shrink(0)
+
+				prevNIC := s.cfg.PinnedNIC
+				changed := ui.Select(c.Key("pinned_nic"), &s.cfg.PinnedNIC, s.adapterChoices, s.selectionLabelFn).
+					Width(210).
+					Label(cat.SettingsNetAdapterLabel).
+					Changed()
+				if changed || s.cfg.PinnedNIC != prevNIC {
+					s.rebuildAdapterChoices()
+					s.notifyChange()
+				}
+			})
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsPrimaryVolumeLabel).
+					FontSize(theme.BodyFontSize).
+					Color(theme.TextPrimary).
+					Shrink(0)
+
+				prevVol := s.cfg.PrimaryVolume
+				changed := ui.Select(c.Key("primary_volume"), &s.cfg.PrimaryVolume, s.volumeChoices, s.selectionLabelFn).
+					Width(210).
+					Label(cat.SettingsPrimaryVolumeLabel).
+					Changed()
+				if changed || s.cfg.PrimaryVolume != prevVol {
+					s.rebuildVolumeChoices()
+					s.notifyChange()
+				}
+			})
+		})
 	})
 }
 

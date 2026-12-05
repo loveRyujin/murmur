@@ -92,6 +92,10 @@ func (a benchNetAdapter) IOCounters(_ context.Context) ([]collector.NetworkIOCou
 
 type benchDiskAdapter struct{ *benchProvider }
 
+func (a benchDiskAdapter) Partitions(_ context.Context) ([]collector.DiskPartition, error) {
+	return nil, nil
+}
+
 func (a benchDiskAdapter) Usage(ctx context.Context, path string) (collector.DiskUsageSample, error) {
 	return a.DiskUsage(ctx, path)
 }

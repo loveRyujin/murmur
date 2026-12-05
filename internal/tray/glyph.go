@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"murmur/internal/collector"
+	"murmur/internal/model"
 )
 
 const (
@@ -27,6 +28,12 @@ const (
 	BytesPerKB = 1024
 	BytesPerMB = 1024 * 1024
 	BytesPerGB = 1024 * 1024 * 1024
+
+	// Decimal SI bit-rate tiers (1 Kbps = 1000 bps, 1 Mbps = 1000^2 bps,
+	// 1 Gbps = 1000^3 bps) matching internal/ui/theme for NetUnitBits mode.
+	BitsPerKbps = 1000
+	BitsPerMbps = 1000 * 1000
+	BitsPerGbps = 1000 * 1000 * 1000
 )
 
 // Glyph stores a hand-aligned 4x7 integer pixel bitmap.
@@ -46,7 +53,7 @@ func (g Glyph) Pixel(col, row int) bool {
 }
 
 // Canonical glyph indices used for compact uint64 dirty-signature bit-packing
-// (20 supported glyphs + 1 unknown fallback = 21 states, fitting in 5 bits).
+// (23 supported glyphs + 1 unknown fallback = 24 states, fitting in 5 bits).
 const (
 	glyphIdx0 uint8 = iota
 	glyphIdx1
@@ -63,6 +70,9 @@ const (
 	glyphIdxK
 	glyphIdxM
 	glyphIdxG
+	glyphIdxk
+	glyphIdxm
+	glyphIdxg
 	glyphIdxB
 	glyphIdxC
 	glyphIdxUp
@@ -207,6 +217,33 @@ var glyphTable = [...]Glyph{
 		0b1001,
 		0b0111,
 	},
+	glyphIdxk: {
+		0b1000,
+		0b1000,
+		0b1001,
+		0b1010,
+		0b1100,
+		0b1010,
+		0b1001,
+	},
+	glyphIdxm: {
+		0b0000,
+		0b0000,
+		0b1001,
+		0b1111,
+		0b1111,
+		0b1001,
+		0b1001,
+	},
+	glyphIdxg: {
+		0b0000,
+		0b0111,
+		0b1001,
+		0b1001,
+		0b0111,
+		0b0001,
+		0b1110,
+	},
 	glyphIdxB: {
 		0b1110,
 		0b1001,
@@ -261,6 +298,12 @@ func glyphIndex(r rune) (uint8, bool) {
 		return glyphIdxM, true
 	case 'G':
 		return glyphIdxG, true
+	case 'k':
+		return glyphIdxk, true
+	case 'm':
+		return glyphIdxm, true
+	case 'g':
+		return glyphIdxg, true
 	case 'B':
 		return glyphIdxB, true
 	case 'C':
@@ -277,8 +320,8 @@ func glyphIndex(r rune) (uint8, bool) {
 }
 
 // LookupGlyph returns the 4x7 pixel bitmap for r and true if r is supported by
-// the tray bitmap font ('0'-'9', '.', '%', 'K', 'M', 'G', 'B', 'C', '↑', '↓',
-// ' '), or a blank zero glyph and false otherwise.
+// the tray bitmap font ('0'-'9', '.', '%', 'K', 'M', 'G', 'k', 'm', 'g', 'B',
+// 'C', '↑', '↓', ' '), or a blank zero glyph and false otherwise.
 func LookupGlyph(r rune) (Glyph, bool) {
 	idx, ok := glyphIndex(r)
 	if !ok {
@@ -301,43 +344,66 @@ func LookupGlyph(r rune) (Glyph, bool) {
 //
 // Non-finite (NaN, ±Inf) and negative rates normalize to 0 ("<arrow>  0K").
 func FormatCompactRateRunes(arrow rune, bytesPerSec float64) [RateCharCount]rune {
+	return FormatCompactRateRunesWithUnit(arrow, bytesPerSec, model.NetUnitBytes)
+}
+
+// FormatCompactRateRunesWithUnit formats bytesPerSec into a fixed 5-character
+// rune array prefixed by arrow without heap allocations:
+//   - [model.NetUnitBytes] (or invalid): base-1024 byte tiers with uppercase
+//     unit suffixes 'K', 'M', 'G' (for example "↑2.4M", "↓ 12M").
+//   - [model.NetUnitBits]: multiplies bytesPerSec by 8 and uses decimal-1000
+//     bit tiers with lowercase unit suffixes 'k', 'm', 'g' (for example
+//     "↑ 19m", "↓ 96m", "↓1.2g") so bps mode is immediately distinguishable
+//     inside the 32x32 tray pixel grid.
+func FormatCompactRateRunesWithUnit(arrow rune, bytesPerSec float64, unit model.NetUnit) [RateCharCount]rune {
 	r := collector.ClampRate(bytesPerSec)
+
+	if unit == model.NetUnitBits {
+		// Guard huge finite floats before multiplying by 8 and converting to int64.
+		if r >= (999*BitsPerGbps)/8 {
+			return [RateCharCount]rune{arrow, '9', '9', '9', 'g'}
+		}
+		return formatCompactTiers(arrow, r*8, BitsPerKbps, BitsPerMbps, BitsPerGbps, 'k', 'm', 'g')
+	}
 
 	// Guard huge finite floats before int64 conversion so math.Round never overflows.
 	if r >= 999*BytesPerGB {
 		return [RateCharCount]rune{arrow, '9', '9', '9', 'G'}
 	}
+	return formatCompactTiers(arrow, r, BytesPerKB, BytesPerMB, BytesPerGB, 'K', 'M', 'G')
+}
 
-	if r < BytesPerMB {
-		kb := int64(math.Round(r / BytesPerKB))
-		if kb < 1000 {
-			return formatRightAligned3(arrow, int(kb), 'K')
+func formatCompactTiers(arrow rune, val, kUnit, mUnit, gUnit float64, kChar, mChar, gChar rune) [RateCharCount]rune {
+	if val < mUnit {
+		k := int64(math.Round(val / kUnit))
+		if k < 1000 {
+			return formatRightAligned3(arrow, int(k), kChar)
 		}
 	}
 
-	if r < 10*BytesPerMB {
-		mbTenths := max(int64(math.Round((r*10)/BytesPerMB)), 10)
-		if mbTenths < 100 {
-			return formatOneDecimal(arrow, int(mbTenths), 'M')
+	if val < 10*mUnit {
+		mTenths := max(int64(math.Round((val*10)/mUnit)), 10)
+		if mTenths < 100 {
+			return formatOneDecimal(arrow, int(mTenths), mChar)
 		}
 	}
 
-	if r < BytesPerGB {
-		mb := max(int64(math.Round(r/BytesPerMB)), 10)
-		if mb < 1000 {
-			return formatRightAligned3(arrow, int(mb), 'M')
+	if val < gUnit {
+		m := max(int64(math.Round(val/mUnit)), 10)
+		if m < 1000 {
+			return formatRightAligned3(arrow, int(m), mChar)
 		}
 	}
 
-	if r < 10*BytesPerGB {
-		gbTenths := max(int64(math.Round((r*10)/BytesPerGB)), 10)
-		if gbTenths < 100 {
-			return formatOneDecimal(arrow, int(gbTenths), 'G')
+	if val < 10*gUnit {
+		gTenths := max(int64(math.Round((val*10)/gUnit)), 10)
+		if gTenths < 100 {
+			return formatOneDecimal(arrow, int(gTenths), gChar)
 		}
 	}
 
-	gb := min(max(int64(math.Round(r/BytesPerGB)), 10), 999)
-	return formatRightAligned3(arrow, int(gb), 'G')
+	g := min(max(int64(math.Round(val/gUnit)), 10), 999)
+	return formatRightAligned3(arrow, int(g), gChar)
 }
 
 // FormatCompactRate writes the UTF-8 encoding of [FormatCompactRateRunes] into
@@ -347,10 +413,17 @@ func FormatCompactRateRunes(arrow rune, bytesPerSec float64) [RateCharCount]rune
 // [8]byte slice) guarantees 0 heap allocations even for 3-byte UTF-8 arrows
 // such as '↑' and '↓'.
 func FormatCompactRate(dst []byte, arrow rune, bytesPerSec float64) []byte {
-	cells := FormatCompactRateRunes(arrow, bytesPerSec)
+	return FormatCompactRateWithUnit(dst, arrow, bytesPerSec, model.NetUnitBytes)
+}
+
+// FormatCompactRateWithUnit writes the UTF-8 encoding of
+// [FormatCompactRateRunesWithUnit] into dst (resetting dst[:0]) and returns
+// the resulting slice without heap allocations when cap(dst) >= 8.
+func FormatCompactRateWithUnit(dst []byte, arrow rune, bytesPerSec float64, unit model.NetUnit) []byte {
+	cells := FormatCompactRateRunesWithUnit(arrow, bytesPerSec, unit)
 	out := dst[:0]
 	out = utf8.AppendRune(out, cells[0])
-	// Cells 1..4 are guaranteed ASCII ('0'-'9', '.', ' ', 'K', 'M', 'G').
+	// Cells 1..4 are guaranteed ASCII ('0'-'9', '.', ' ', 'K', 'M', 'G', 'k', 'm', 'g').
 	return append(out, byte(cells[1]), byte(cells[2]), byte(cells[3]), byte(cells[4]))
 }
 

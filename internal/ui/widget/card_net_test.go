@@ -156,3 +156,44 @@ func TestNetworkCard_HeadlessLayoutAndLockToggle(t *testing.T) {
 	}
 	assertLayoutCleanAndNamed(t, session)
 }
+
+func TestNetworkCard_SetNetUnitAndZeroAllocs(t *testing.T) {
+	card := widget.NewNetworkCard()
+	snap := &collector.Snapshot{
+		Network: collector.NetworkMetrics{
+			UploadBytesPerSec:   1_500_000,  // 12.0 Mbps
+			DownloadBytesPerSec: 12_500_000, // 100.0 Mbps
+			LocalIP:             netip.MustParseAddr("192.168.1.42"),
+		},
+	}
+
+	card.Apply(snap, widget.HistoryViews{})
+	if card.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("initial NetUnit() = %v, want NetUnitBytes", card.NetUnit())
+	}
+
+	if !card.SetNetUnit(model.NetUnitBits) {
+		t.Fatal("SetNetUnit(NetUnitBits) returned false, want true")
+	}
+	if card.NetUnit() != model.NetUnitBits {
+		t.Fatalf("NetUnit() = %v, want NetUnitBits", card.NetUnit())
+	}
+	if card.UploadText() != "↑ 12.0 Mbps" || card.DownloadText() != "↓ 100.0 Mbps" {
+		t.Fatalf("bps rates = (%q, %q), want (↑ 12.0 Mbps, ↓ 100.0 Mbps)", card.UploadText(), card.DownloadText())
+	}
+
+	// Steady-state Apply in bps mode must be 0 allocs.
+	allocs := testing.AllocsPerRun(500, func() {
+		if card.Apply(snap, widget.HistoryViews{}) {
+			t.Fatal("unchanged bps Apply reported changed=true")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state bps NetworkCard.Apply allocs = %v, want 0", allocs)
+	}
+
+	// Invalid unit falls back to B/s.
+	if !card.SetNetUnit(0) || card.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("SetNetUnit(0) = %v, want NetUnitBytes", card.NetUnit())
+	}
+}

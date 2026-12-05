@@ -11,12 +11,26 @@ import (
 )
 
 type stubDiskProvider struct {
+	partitions  []collector.DiskPartition
+	partErr     error
+	partCalls   int
 	usageByPath map[string]collector.DiskUsageSample
 	usageErrs   map[string]error
 	defaultErr  error
 	counters    []collector.DiskIOCounter
 	ioErr       error
 	queriedPath []string
+}
+
+func (s *stubDiskProvider) Partitions(ctx context.Context) ([]collector.DiskPartition, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.partCalls++
+	if s.partErr != nil {
+		return nil, s.partErr
+	}
+	return s.partitions, nil
 }
 
 func (s *stubDiskProvider) Usage(ctx context.Context, path string) (collector.DiskUsageSample, error) {
@@ -403,8 +417,14 @@ func TestDiskProbe_PartialDegradationAndErrors(t *testing.T) {
 }
 
 func TestDiskProbe_SteadyStateZeroAllocs(t *testing.T) {
-	// Use a zero-allocation fixed-path mock for steady-state probe measurement.
+	// Use a zero-allocation fixed-path mock for steady-state probe measurement,
+	// exercising both cached ticks and multi-volume TTL refresh ticks.
 	provider := &fixedDiskProvider{
+		partitions: []collector.DiskPartition{
+			{Device: "/dev/disk3s1s1", Mountpoint: "/", Fstype: "apfs"},
+			{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+			{Device: "/dev/disk4s1", Mountpoint: "/Volumes/Work", Fstype: "apfs"},
+		},
 		usage: collector.DiskUsageSample{
 			TotalBytes:  1 << 40,
 			UsedBytes:   512 << 30,
@@ -423,6 +443,9 @@ func TestDiskProbe_SteadyStateZeroAllocs(t *testing.T) {
 	if err := probe.CollectAt(ctx, now, &dst); err != nil {
 		t.Fatalf("warmup CollectAt() error = %v", err)
 	}
+	if dst.VolumeCount != 2 {
+		t.Fatalf("warmup VolumeCount = %d, want 2", dst.VolumeCount)
+	}
 
 	allocs := testing.AllocsPerRun(1000, func() {
 		now = now.Add(time.Second)
@@ -437,9 +460,262 @@ func TestDiskProbe_SteadyStateZeroAllocs(t *testing.T) {
 	}
 }
 
+func TestDiskProbe_MultiVolumeFilteringPinAndUnplugFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("darwin filters virtual/TimeMachine mounts, deduplicates Data, pins volume, and falls back on unplug", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubDiskProvider{
+			partitions: []collector.DiskPartition{
+				{Device: "devfs", Mountpoint: "/dev", Fstype: "devfs"},
+				{Device: "map auto_home", Mountpoint: "/System/Volumes/Data/home", Fstype: "autofs"},
+				{Device: "/dev/disk3s1s1", Mountpoint: "/", Fstype: "apfs"},
+				{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+				{Device: "/dev/disk3s6", Mountpoint: "/System/Volumes/VM", Fstype: "apfs"},
+				{Device: "/dev/disk4s1", Mountpoint: "/Volumes/.timemachine/backup", Fstype: "apfs"},
+				{Device: "/dev/disk5s1", Mountpoint: "/Volumes/com.apple.TimeMachine.localsnapshots", Fstype: "apfs"},
+				{Device: "/dev/disk6s1", Mountpoint: "/Volumes/Archive", Fstype: "exfat"},
+				{Device: "/dev/disk7s1", Mountpoint: "/Volumes/Work", Fstype: "apfs"},
+			},
+			usageByPath: map[string]collector.DiskUsageSample{
+				"/System/Volumes/Data": {TotalBytes: 1000, UsedBytes: 400, FreeBytes: 600, UsedPercent: 40},
+				"/Volumes/Archive":     {TotalBytes: 4000, UsedBytes: 1000, FreeBytes: 3000, UsedPercent: 25},
+				"/Volumes/Work":        {TotalBytes: 2000, UsedBytes: 1500, FreeBytes: 500, UsedPercent: 75},
+			},
+		}
+
+		probe := collector.NewDiskProbeWithOS(provider, "darwin", "")
+		ctx := t.Context()
+		now := time.Now()
+		var dst collector.DiskMetrics
+
+		// Tick 1: root "/" first, then lexicographical "/Volumes/Archive", "/Volumes/Work".
+		if err := probe.CollectAt(ctx, now, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+		vols := dst.ActiveVolumes()
+		if len(vols) != 3 {
+			t.Fatalf("VolumeCount = %d (%+v), want 3", len(vols), vols)
+		}
+		if vols[0].Mount != "/" || vols[1].Mount != "/Volumes/Archive" || vols[2].Mount != "/Volumes/Work" {
+			t.Fatalf("unexpected volume order: %+v", vols)
+		}
+		if vols[2].Label != "Work" {
+			t.Fatalf("vols[2].Label = %q, want Work", vols[2].Label)
+		}
+		if dst.PrimaryIndex != 0 || dst.PrimaryMount != "/" || dst.TotalBytes != 1000 || dst.PinnedFallback {
+			t.Fatalf("default primary mismatch: %+v", dst)
+		}
+		if provider.partCalls != 1 {
+			t.Fatalf("tick 1 partCalls = %d, want 1", provider.partCalls)
+		}
+
+		// Ticks 2..10 reuse cached volume list without re-querying Partitions.
+		for i := 1; i < collector.DefaultVolumeRefreshTicks; i++ {
+			if err := probe.CollectAt(ctx, now.Add(time.Duration(i)*time.Second), &dst); err != nil {
+				t.Fatalf("tick %d error = %v", i+1, err)
+			}
+		}
+		if provider.partCalls != 1 {
+			t.Fatalf("partCalls across %d ticks = %d, want 1", collector.DefaultVolumeRefreshTicks, provider.partCalls)
+		}
+
+		// Pin /Volumes/Work -> triggers immediate refresh & mirrors /Volumes/Work stats.
+		probe.SetPrimaryVolume("/Volumes/Work")
+		if probe.PrimaryVolume() != "/Volumes/Work" {
+			t.Fatalf("PrimaryVolume() = %q, want /Volumes/Work", probe.PrimaryVolume())
+		}
+		if err := probe.CollectAt(ctx, now.Add(10*time.Second), &dst); err != nil {
+			t.Fatalf("pinned tick error = %v", err)
+		}
+		if provider.partCalls != 2 {
+			t.Fatalf("pinned tick partCalls = %d, want 2", provider.partCalls)
+		}
+		if dst.PrimaryIndex != 2 || dst.PrimaryMount != "/Volumes/Work" || dst.TotalBytes != 2000 || dst.UsedPercent != 75 || dst.PinnedFallback {
+			t.Fatalf("pinned primary mismatch: %+v", dst)
+		}
+
+		// Unplug /Volumes/Work -> on next volume refresh, fall back safely to "/" with PinnedFallback=true.
+		provider.partitions = []collector.DiskPartition{
+			{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+			{Device: "/dev/disk6s1", Mountpoint: "/Volumes/Archive", Fstype: "exfat"},
+		}
+		for i := range collector.DefaultVolumeRefreshTicks {
+			if err := probe.CollectAt(ctx, now.Add(time.Duration(11+i)*time.Second), &dst); err != nil {
+				t.Fatalf("post-unplug tick %d error = %v", i, err)
+			}
+		}
+		if dst.VolumeCount != 2 {
+			t.Fatalf("post-unplug VolumeCount = %d, want 2", dst.VolumeCount)
+		}
+		if dst.PrimaryIndex != 0 || dst.PrimaryMount != "/" || dst.TotalBytes != 1000 || !dst.PinnedFallback {
+			t.Fatalf("unplug fallback mismatch: %+v", dst)
+		}
+
+		// Clear pin back to Auto -> PinnedFallback clears immediately.
+		probe.SetPrimaryVolume("")
+		if err := probe.CollectAt(ctx, now.Add(30*time.Second), &dst); err != nil {
+			t.Fatalf("auto-restore tick error = %v", err)
+		}
+		if dst.PinnedFallback || dst.PrimaryMount != "/" {
+			t.Fatalf("auto-restore mismatch: %+v", dst)
+		}
+	})
+
+	t.Run("windows sorts system drive first, skips zero-size/cdfs, caps at MaxDiskVolumes", func(t *testing.T) {
+		t.Parallel()
+		provider := &stubDiskProvider{
+			partitions: []collector.DiskPartition{
+				{Device: "E:", Mountpoint: "E:", Fstype: "NTFS"},
+				{Device: "Z:", Mountpoint: `Z:\`, Fstype: "CDFS"},
+				{Device: "G:", Mountpoint: `G:\`, Fstype: "NTFS"},
+				{Device: "C:", Mountpoint: `c:\`, Fstype: "NTFS"},
+				{Device: "D:", Mountpoint: `D:\`, Fstype: "NTFS"},
+				{Device: "F:", Mountpoint: `F:\`, Fstype: "NTFS"},
+			},
+			usageByPath: map[string]collector.DiskUsageSample{
+				`C:\`: {TotalBytes: 500, UsedBytes: 250, FreeBytes: 250, UsedPercent: 50},
+				`D:\`: {TotalBytes: 1000, UsedBytes: 800, FreeBytes: 200, UsedPercent: 80},
+				`E:\`: {TotalBytes: 2000, UsedBytes: 500, FreeBytes: 1500, UsedPercent: 25},
+				`F:\`: {TotalBytes: 0, UsedBytes: 0, FreeBytes: 0, UsedPercent: 0}, // empty card reader -> skipped
+				`G:\`: {TotalBytes: 3000, UsedBytes: 300, FreeBytes: 2700, UsedPercent: 10},
+			},
+		}
+
+		probe := collector.NewDiskProbeWithOS(provider, "windows", "d:")
+		var dst collector.DiskMetrics
+		if err := probe.CollectAt(t.Context(), time.Now(), &dst); err != nil {
+			t.Fatalf("CollectAt() error = %v", err)
+		}
+		vols := dst.ActiveVolumes()
+		wantMounts := []string{`D:\`, `C:\`, `E:\`, `G:\`}
+		if len(vols) != len(wantMounts) {
+			t.Fatalf("VolumeCount = %d (%+v), want %d", len(vols), vols, len(wantMounts))
+		}
+		for i, want := range wantMounts {
+			if vols[i].Mount != want {
+				t.Fatalf("vols[%d].Mount = %q, want %q", i, vols[i].Mount, want)
+			}
+		}
+		// Case-insensitive drive pinning ("e:" matches "E:\").
+		probe.SetPrimaryVolume("e:")
+		if err := probe.CollectAt(t.Context(), time.Now().Add(time.Second), &dst); err != nil {
+			t.Fatalf("pinned CollectAt() error = %v", err)
+		}
+		if dst.PrimaryIndex != 2 || dst.PrimaryMount != `E:\` || dst.TotalBytes != 2000 || dst.PinnedFallback {
+			t.Fatalf("windows pinned volume mismatch: %+v", dst)
+		}
+	})
+
+	t.Run("transient Partitions error preserves cached volumes and pinned secondary without false fallback", func(t *testing.T) {
+		t.Parallel()
+		errParts := errors.New("temporary volume enumeration error")
+		provider := &stubDiskProvider{
+			partitions: []collector.DiskPartition{
+				{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+				{Device: "/dev/disk4s1", Mountpoint: "/Volumes/Work", Fstype: "apfs"},
+			},
+			usageByPath: map[string]collector.DiskUsageSample{
+				"/System/Volumes/Data": {TotalBytes: 1000, UsedBytes: 400, FreeBytes: 600, UsedPercent: 40},
+				"/Volumes/Work":        {TotalBytes: 2000, UsedBytes: 1000, FreeBytes: 1000, UsedPercent: 50},
+			},
+		}
+
+		probe := collector.NewDiskProbeWithVolumeTTL(provider, "darwin", "", 2)
+		probe.SetPrimaryVolume("/Volumes/Work")
+		ctx := t.Context()
+		now := time.Now()
+		var dst collector.DiskMetrics
+
+		// Tick 1: discovers both volumes and pins /Volumes/Work.
+		if err := probe.CollectAt(ctx, now, &dst); err != nil {
+			t.Fatalf("tick 1 error = %v", err)
+		}
+		if dst.VolumeCount != 2 || dst.PrimaryIndex != 1 || dst.PrimaryMount != "/Volumes/Work" || dst.PinnedFallback {
+			t.Fatalf("tick 1 mismatch: %+v", dst)
+		}
+
+		// Tick 2: cached tick (TTL=2).
+		if err := probe.CollectAt(ctx, now.Add(time.Second), &dst); err != nil {
+			t.Fatalf("tick 2 error = %v", err)
+		}
+
+		// Tick 3: TTL triggers refresh; Partitions fails transiently while Usage updates.
+		provider.partErr = errParts
+		provider.usageByPath["/Volumes/Work"] = collector.DiskUsageSample{
+			TotalBytes: 2000, UsedBytes: 1200, FreeBytes: 800, UsedPercent: 60,
+		}
+		err := probe.CollectAt(ctx, now.Add(2*time.Second), &dst)
+		if !errors.Is(err, errParts) {
+			t.Fatalf("tick 3 error = %v, want errors.Is(_, %v)", err, errParts)
+		}
+		if dst.VolumeCount != 2 || dst.PrimaryIndex != 1 || dst.PrimaryMount != "/Volumes/Work" || dst.PinnedFallback {
+			t.Fatalf("transient partErr corrupted volumes/pin: %+v", dst)
+		}
+		if dst.UsedBytes != 1200 || dst.UsedPercent != 60 {
+			t.Fatalf("transient partErr did not refresh usage on preserved candidates: %+v", dst)
+		}
+
+		// Tick 4: retries Partitions immediately (volumeCountdown was reset to 0) and recovers.
+		callsBefore := provider.partCalls
+		provider.partErr = nil
+		if err := probe.CollectAt(ctx, now.Add(3*time.Second), &dst); err != nil {
+			t.Fatalf("tick 4 recovery error = %v", err)
+		}
+		if provider.partCalls != callsBefore+1 {
+			t.Fatalf("tick 4 partCalls = %d, want immediate retry (%d)", provider.partCalls, callsBefore+1)
+		}
+		if dst.VolumeCount != 2 || dst.PrimaryMount != "/Volumes/Work" || dst.PinnedFallback {
+			t.Fatalf("tick 4 recovery mismatch: %+v", dst)
+		}
+	})
+
+	t.Run("cold-start Partitions error falls back to root usage, returns error, and retries next tick", func(t *testing.T) {
+		t.Parallel()
+		errParts := errors.New("partitions unavailable on startup")
+		provider := &stubDiskProvider{
+			partErr: errParts,
+			partitions: []collector.DiskPartition{
+				{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+				{Device: "/dev/disk4s1", Mountpoint: "/Volumes/Work", Fstype: "apfs"},
+			},
+			usageByPath: map[string]collector.DiskUsageSample{
+				"/System/Volumes/Data": {TotalBytes: 1000, UsedBytes: 300, FreeBytes: 700, UsedPercent: 30},
+				"/Volumes/Work":        {TotalBytes: 2000, UsedBytes: 500, FreeBytes: 1500, UsedPercent: 25},
+			},
+		}
+
+		probe := collector.NewDiskProbeWithVolumeTTL(provider, "darwin", "", 10)
+		ctx := t.Context()
+		now := time.Now()
+		var dst collector.DiskMetrics
+
+		if err := probe.CollectAt(ctx, now, &dst); !errors.Is(err, errParts) {
+			t.Fatalf("cold-start error = %v, want errors.Is(_, %v)", err, errParts)
+		}
+		if dst.VolumeCount != 1 || dst.PrimaryMount != "/" || dst.TotalBytes != 1000 {
+			t.Fatalf("cold-start fallback mismatch: %+v", dst)
+		}
+
+		// Next tick immediately retries Partitions and discovers full multi-volume list.
+		provider.partErr = nil
+		if err := probe.CollectAt(ctx, now.Add(time.Second), &dst); err != nil {
+			t.Fatalf("cold-start recovery error = %v", err)
+		}
+		if dst.VolumeCount != 2 || dst.Volumes[1].Mount != "/Volumes/Work" {
+			t.Fatalf("cold-start recovery volumes = %+v, want 2 volumes", dst.ActiveVolumes())
+		}
+	})
+}
+
 type fixedDiskProvider struct {
-	usage    collector.DiskUsageSample
-	counters []collector.DiskIOCounter
+	partitions []collector.DiskPartition
+	usage      collector.DiskUsageSample
+	counters   []collector.DiskIOCounter
+}
+
+func (f *fixedDiskProvider) Partitions(_ context.Context) ([]collector.DiskPartition, error) {
+	return f.partitions, nil
 }
 
 func (f *fixedDiskProvider) Usage(_ context.Context, _ string) (collector.DiskUsageSample, error) {

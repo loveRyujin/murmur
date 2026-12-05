@@ -20,10 +20,13 @@ const ipScratchSize = 64
 type NetworkCard struct {
 	cardBase
 
-	uploadText   string
-	downloadText string
-	ipText       string
-	online       bool
+	netUnit          model.NetUnit
+	lastUploadRate   float64
+	lastDownloadRate float64
+	uploadText       string
+	downloadText     string
+	ipText           string
+	online           bool
 
 	chart      chart.AreaChartView
 	series     [2]chart.Series
@@ -39,6 +42,7 @@ type NetworkCard struct {
 // download/upload chart series and initial offline zero-state strings.
 func NewNetworkCard() *NetworkCard {
 	c := &NetworkCard{
+		netUnit:      model.NetUnitBytes,
 		uploadText:   "↑ 0 B/s",
 		downloadText: "↓ 0 B/s",
 		online:       false,
@@ -101,6 +105,57 @@ func (c *NetworkCard) SetCatalog(cat *i18n.Catalog) bool {
 	return true
 }
 
+// NetUnit returns the active network throughput unit, defaulting to
+// [model.NetUnitBytes].
+func (c *NetworkCard) NetUnit() model.NetUnit {
+	return c.effectiveNetUnit()
+}
+
+// SetNetUnit updates the card's network throughput display unit
+// ([model.NetUnitBytes] or [model.NetUnitBits]) and immediately re-formats the
+// cached upload/download strings without allocating when unchanged. An invalid
+// unit falls back to [model.NetUnitBytes]. It reports whether visual state
+// changed.
+func (c *NetworkCard) SetNetUnit(unit model.NetUnit) bool {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	if c.effectiveNetUnit() == unit {
+		return false
+	}
+	c.netUnit = unit
+	return c.formatRates(c.lastUploadRate, c.lastDownloadRate, unit)
+}
+
+func (c *NetworkCard) effectiveNetUnit() model.NetUnit {
+	if c.netUnit.Valid() {
+		return c.netUnit
+	}
+	return model.NetUnitBytes
+}
+
+func (c *NetworkCard) formatRates(uploadRate, downloadRate float64, unit model.NetUnit) bool {
+	changed := false
+
+	upBuf := append(c.scratch[:0], "↑ "...)
+	upBuf = theme.AppendRateWithUnit(upBuf, uploadRate, unit)
+	nextUp := theme.StringIfChanged(c.uploadText, upBuf)
+	if nextUp != c.uploadText {
+		c.uploadText = nextUp
+		changed = true
+	}
+
+	downBuf := append(c.scratch[:0], "↓ "...)
+	downBuf = theme.AppendRateWithUnit(downBuf, downloadRate, unit)
+	nextDown := theme.StringIfChanged(c.downloadText, downBuf)
+	if nextDown != c.downloadText {
+		c.downloadText = nextDown
+		changed = true
+	}
+
+	return changed
+}
+
 // UploadText returns the cached formatted upload throughput string.
 func (c *NetworkCard) UploadText() string {
 	return c.uploadText
@@ -144,19 +199,9 @@ func (c *NetworkCard) Apply(snap *collector.Snapshot, history HistoryViews) bool
 
 	netMetrics := snap.Network
 
-	upBuf := append(c.scratch[:0], "↑ "...)
-	upBuf = theme.AppendRate(upBuf, netMetrics.UploadBytesPerSec)
-	nextUp := theme.StringIfChanged(c.uploadText, upBuf)
-	if nextUp != c.uploadText {
-		c.uploadText = nextUp
-		changed = true
-	}
-
-	downBuf := append(c.scratch[:0], "↓ "...)
-	downBuf = theme.AppendRate(downBuf, netMetrics.DownloadBytesPerSec)
-	nextDown := theme.StringIfChanged(c.downloadText, downBuf)
-	if nextDown != c.downloadText {
-		c.downloadText = nextDown
+	c.lastUploadRate = netMetrics.UploadBytesPerSec
+	c.lastDownloadRate = netMetrics.DownloadBytesPerSec
+	if c.formatRates(netMetrics.UploadBytesPerSec, netMetrics.DownloadBytesPerSec, c.effectiveNetUnit()) {
 		changed = true
 	}
 

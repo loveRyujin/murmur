@@ -1132,7 +1132,14 @@ func TestCoordinatorDrainMailboxZeroAllocs(t *testing.T) {
 	coord.TogglePanel(vivaapp.StatusAnchor{})
 
 	snap := sampleSnapshot(38, 62, 512_000, 128_000)
-	// Warm up cached strings, ring buffers, and quantized tray icon/tooltip.
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 500 << 30, UsedBytes: 250 << 30, FreeBytes: 250 << 30, UsedPercent: 50}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 << 30, UsedBytes: 400 << 30, FreeBytes: 600 << 30, UsedPercent: 40}
+	// Warm up cached strings, ring buffers, topology lists, and quantized tray icon/tooltip.
 	coord.PublishSnapshot(&snap)
 	rt.drainWakes()
 	coord.PublishSnapshot(&snap)
@@ -1458,4 +1465,111 @@ func TestCoordinatorLocaleResolutionAndLiveHotSwitching(t *testing.T) {
 			t.Fatal("hot-switch to LangAuto did not resolve to detected ZH system language")
 		}
 	})
+}
+
+func TestCoordinatorNetUnitNICLockAndPrimaryVolumeLiveWiring(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initial := config.Default()
+	initial.TrayStyle = model.StyleTextNet
+	initial.NetUnit = model.NetUnitBits
+	initial.PinnedNIC = "en5"
+	initial.PrimaryVolume = "/Volumes/Work"
+	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: true}
+	initial.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: true}
+	if err := config.Save(dir, initial); err != nil {
+		t.Fatalf("seed config.Save: %v", err)
+	}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		ConfigDir:            dir,
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// 1. Startup applies initial NetUnit and PinnedNIC across Tray, Panel, and Widgets.
+	if coord.Tray().NetUnit() != model.NetUnitBits {
+		t.Errorf("startup Tray.NetUnit() = %v, want NetUnitBits", coord.Tray().NetUnit())
+	}
+	if coord.Panel().NetUnit() != model.NetUnitBits || coord.Panel().PinnedNIC() != "en5" {
+		t.Errorf("startup Panel = (unit=%v, nic=%q), want (bits, en5)", coord.Panel().NetUnit(), coord.Panel().PinnedNIC())
+	}
+	if coord.Widgets().NetUnit() != model.NetUnitBits {
+		t.Errorf("startup Widgets.NetUnit() = %v, want NetUnitBits", coord.Widgets().NetUnit())
+	}
+
+	// Publish snapshot with multi-volume disk & multi-adapter network.
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	snap := sampleSnapshot(32, 55, 12_500_000, 1_500_000)
+	snap.Network.UploadBytesPerSec = 1_500_000
+	snap.Network.DownloadBytesPerSec = 12_500_000
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	snap.Disk.PrimaryMount = "/Volumes/Work"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 500 << 30}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 << 30}
+	coord.PublishSnapshot(&snap)
+	rt.drainWakes()
+
+	if coord.Widgets().NetworkCard().DownloadText() != "↓ 100.0 Mbps" {
+		t.Errorf("NetworkCard.DownloadText() = %q, want ↓ 100.0 Mbps", coord.Widgets().NetworkCard().DownloadText())
+	}
+	if coord.Widgets().DiskCard().MountText() != "/Volumes/Work" {
+		t.Errorf("DiskCard.MountText() = %q, want /Volumes/Work", coord.Widgets().DiskCard().MountText())
+	}
+
+	// 2. Live switch bps -> B/s from Panel inline control propagates everywhere and persists.
+	coord.onPanelSelectNetUnit(model.NetUnitBytes)
+	if coord.Config().NetUnit != model.NetUnitBytes ||
+		coord.Tray().NetUnit() != model.NetUnitBytes ||
+		coord.Panel().NetUnit() != model.NetUnitBytes ||
+		coord.Widgets().NetUnit() != model.NetUnitBytes ||
+		coord.Settings().Config().NetUnit != model.NetUnitBytes {
+		t.Fatal("onPanelSelectNetUnit(bytes) did not synchronize all surfaces")
+	}
+
+	// 3. Switch NIC back to Auto ("") and pin "/" from Panel inline controls.
+	coord.onPanelSelectNIC("")
+	coord.onPanelSelectPrimaryVolume("/")
+	if coord.Config().PinnedNIC != "" || coord.Panel().PinnedNIC() != "" || coord.Settings().Config().PinnedNIC != "" {
+		t.Fatalf("onPanelSelectNIC(\"\") did not clear pinned NIC: cfg=%q panel=%q settings=%q",
+			coord.Config().PinnedNIC, coord.Panel().PinnedNIC(), coord.Settings().Config().PinnedNIC)
+	}
+	if coord.Config().PrimaryVolume != "/" || coord.Settings().Config().PrimaryVolume != "/" {
+		t.Fatalf("onPanelSelectPrimaryVolume(\"/\") did not update volume: cfg=%q settings=%q",
+			coord.Config().PrimaryVolume, coord.Settings().Config().PrimaryVolume)
+	}
+
+	// 4. Settings change back to bps + pinned NIC "en0" + "/Volumes/Work" propagates everywhere.
+	edited := coord.Config()
+	edited.NetUnit = model.NetUnitBits
+	edited.PinnedNIC = "en0"
+	edited.PrimaryVolume = "/Volumes/Work"
+	coord.onSettingsChange(edited)
+	if coord.Tray().NetUnit() != model.NetUnitBits ||
+		coord.Panel().NetUnit() != model.NetUnitBits ||
+		coord.Widgets().NetUnit() != model.NetUnitBits ||
+		coord.Panel().PinnedNIC() != "en0" {
+		t.Fatal("onSettingsChange did not propagate NetUnit/PinnedNIC")
+	}
+
+	if err := coord.FlushConfig(t.Context()); err != nil {
+		t.Fatalf("FlushConfig() error = %v", err)
+	}
+	persisted, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if persisted.NetUnit != model.NetUnitBits || persisted.PinnedNIC != "en0" || persisted.PrimaryVolume != "/Volumes/Work" {
+		t.Fatalf("persisted config = (%v, %q, %q), want (bits, en0, /Volumes/Work)",
+			persisted.NetUnit, persisted.PinnedNIC, persisted.PrimaryVolume)
+	}
 }

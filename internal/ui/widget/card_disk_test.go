@@ -132,3 +132,29 @@ func TestDiskCard_HeadlessLayoutAndLockToggle(t *testing.T) {
 	}
 	assertLayoutCleanAndNamed(t, session)
 }
+
+func TestDiskCard_PrimaryMountDisplay(t *testing.T) {
+	t.Parallel()
+
+	const gb = uint64(1) << 30
+	card := widget.NewDiskCard()
+	card.Apply(&collector.Snapshot{
+		Disk: collector.DiskMetrics{
+			PrimaryMount:     "/Volumes/Work",
+			UsedBytes:        400 * gb,
+			TotalBytes:       1000 * gb,
+			UsedPercent:      40.0,
+			ReadBytesPerSec:  10 * 1024 * 1024,
+			WriteBytesPerSec: 5 * 1024 * 1024,
+		},
+	}, widget.HistoryViews{})
+
+	if card.MountText() != "/Volumes/Work" {
+		t.Fatalf("MountText() = %q, want /Volumes/Work", card.MountText())
+	}
+	session := openCardHeadless(t, card.WindowConfig(config.WidgetPlacement{Enabled: true}), card.PageConfig())
+	assertLayoutCleanAndNamed(t, session)
+	if !session.HasText("/Volumes/Work") {
+		t.Errorf("Disk card missing primary mount text; got %v", session.Texts())
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"murmur/internal/model"
 	"murmur/internal/tray"
 )
 
@@ -13,7 +14,7 @@ func TestLookupGlyph_SupportedAndUniqueness(t *testing.T) {
 
 	supported := []rune{
 		'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-		'.', '%', 'K', 'M', 'G', 'B', 'C', '↑', '↓', ' ',
+		'.', '%', 'K', 'M', 'G', 'k', 'm', 'g', 'B', 'C', '↑', '↓', ' ',
 	}
 
 	seen := make(map[tray.Glyph]rune, len(supported))
@@ -188,10 +189,58 @@ func TestFormatCompactRate_ZeroAllocs(t *testing.T) {
 		for _, r := range rates {
 			_ = tray.FormatCompactRate(buf[:0], '↑', r)
 			_ = tray.FormatCompactRateRunes('↓', r)
+			_ = tray.FormatCompactRateWithUnit(buf[:0], '↑', r, model.NetUnitBits)
+			_ = tray.FormatCompactRateRunesWithUnit('↓', r, model.NetUnitBits)
 			_, _ = tray.LookupGlyph('8')
+			_, _ = tray.LookupGlyph('m')
 		}
 	})
 	if allocs != 0 {
 		t.Fatalf("FormatCompactRate/LookupGlyph allocs = %v, want 0", allocs)
+	}
+}
+
+func TestFormatCompactRateWithUnit_Bits(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		arrow       rune
+		bytesPerSec float64
+		want        string
+	}{
+		{name: "zero bps", arrow: '↑', bytesPerSec: 0, want: "↑  0k"},
+		{name: "negative clamped", arrow: '↓', bytesPerSec: -500, want: "↓  0k"},
+		{name: "NaN normalized", arrow: '↑', bytesPerSec: math.NaN(), want: "↑  0k"},
+		{name: "100 B/s -> 800 bps -> 1k", arrow: '↑', bytesPerSec: 100, want: "↑  1k"},
+		{name: "50 KB/s -> 400 kbps", arrow: '↓', bytesPerSec: 50_000, want: "↓400k"},
+		{name: "125 KB/s -> 1.0 Mbps", arrow: '↑', bytesPerSec: 125_000, want: "↑1.0m"},
+		{name: "300 KB/s -> 2.4 Mbps", arrow: '↑', bytesPerSec: 300_000, want: "↑2.4m"},
+		{name: "2.4 MB/s decimal -> 19m", arrow: '↑', bytesPerSec: 2_375_000, want: "↑ 19m"},
+		{name: "12 MB/s decimal -> 96m", arrow: '↓', bytesPerSec: 12_000_000, want: "↓ 96m"},
+		{name: "150 MB/s decimal -> 1.2g", arrow: '↓', bytesPerSec: 150_000_000, want: "↓1.2g"},
+		{name: "2 GB/s decimal -> 16g", arrow: '↓', bytesPerSec: 2_000_000_000, want: "↓ 16g"},
+		{name: "MaxFloat64 saturates at 999g", arrow: '↑', bytesPerSec: math.MaxFloat64, want: "↑999g"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf [16]byte
+			gotBytes := tray.FormatCompactRateWithUnit(buf[:0], tc.arrow, tc.bytesPerSec, model.NetUnitBits)
+			if got := string(gotBytes); got != tc.want {
+				t.Fatalf("FormatCompactRateWithUnit(%q, %v, bits) = %q, want %q", tc.arrow, tc.bytesPerSec, got, tc.want)
+			}
+			gotRunes := tray.FormatCompactRateRunesWithUnit(tc.arrow, tc.bytesPerSec, model.NetUnitBits)
+			if string(gotRunes[:]) != tc.want {
+				t.Fatalf("FormatCompactRateRunesWithUnit(%q, %v, bits) = %q, want %q", tc.arrow, tc.bytesPerSec, string(gotRunes[:]), tc.want)
+			}
+			for i, r := range gotRunes {
+				if _, ok := tray.LookupGlyph(r); !ok {
+					t.Fatalf("cell %d rune %q missing from bitmap font", i, r)
+				}
+			}
+		})
 	}
 }

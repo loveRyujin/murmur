@@ -17,6 +17,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/i18n"
+	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
 
@@ -98,12 +99,16 @@ func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
 // Actions groups UI-thread callbacks invoked by the panel's compact header
-// action buttons and segmented tab switcher. Any nil callback is safely ignored.
+// action buttons, segmented tab switcher, and inline network/disk controls.
+// Any nil callback is safely ignored.
 type Actions struct {
-	OnCycleTrayStyle    func()
-	OnOpenSettings      func()
-	OnToggleWidgetsLock func()
-	OnTabChange         func(Tab)
+	OnCycleTrayStyle      func()
+	OnOpenSettings        func()
+	OnToggleWidgetsLock   func()
+	OnTabChange           func(Tab)
+	OnSelectNIC           func(string)
+	OnSelectNetUnit       func(model.NetUnit)
+	OnSelectPrimaryVolume func(string)
 }
 
 type chartRingSync struct {
@@ -136,6 +141,16 @@ type processRowCache struct {
 	name       string
 	valText    string
 	barPercent float32
+}
+
+type volumeRowCache struct {
+	mount       string
+	label       string
+	percentText string
+	detailText  string
+	usedPercent float32
+	level       theme.LoadLevel
+	isPrimary   bool
 }
 
 // Panel holds the UI-thread-owned presentation state, cached theme, pre-bound
@@ -212,31 +227,42 @@ type Panel struct {
 	swapPercentText string
 
 	// Cached Network display state.
-	netOnline        bool
-	hasNetStatus     bool
-	lastNetOnline    bool
-	lastNetIface     string
-	netStatusText    string
-	netUpText        string
-	netDownText      string
-	netIPText        string
-	netIfaceText     string
-	netIfaceRowText  string
-	netTotalRecvText string
-	netTotalSentText string
+	netUnit               model.NetUnit
+	pinnedNIC             string
+	selectedNIC           string
+	adapterLabelFn        func(string) string
+	netAdapterChoicesBuf  [collector.MaxNetworkAdapters + 2]string
+	netAdapterChoiceCount int
+	netPinnedOffline      bool
+	netOnline             bool
+	hasNetStatus          bool
+	lastNetOnline         bool
+	lastNetIface          string
+	netStatusText         string
+	netUpText             string
+	netDownText           string
+	netIPText             string
+	netIfaceText          string
+	netIfaceRowText       string
+	netTotalRecvText      string
+	netTotalSentText      string
 
 	// Cached Disk display state.
-	diskPercent       float32
-	diskLevel         theme.LoadLevel
-	diskHeroColor     ui.Color
-	diskPercentText   string
-	diskFreeShortText string
-	diskUsedText      string
-	diskFreeText      string
-	diskReadText      string
-	diskWriteText     string
-	diskReadRateText  string
-	diskWriteRateText string
+	diskPercent        float32
+	diskLevel          theme.LoadLevel
+	diskHeroColor      ui.Color
+	diskPercentText    string
+	diskFreeShortText  string
+	diskUsedText       string
+	diskFreeText       string
+	diskReadText       string
+	diskWriteText      string
+	diskReadRateText   string
+	diskWriteRateText  string
+	diskPrimaryMount   string
+	diskPinnedFallback bool
+	diskVolumes        [collector.MaxDiskVolumes]volumeRowCache
+	diskVolumeCount    int
 
 	// Demand-gated Top 5 process caches.
 	hasProcesses    bool
@@ -258,11 +284,15 @@ func New(actions Actions) *Panel {
 		cat:         i18n.EN,
 		actions:     actions,
 		activeTab:   TabAll,
+		netUnit:     model.NetUnitBytes,
 		cpuVersion:  1,
 		memVersion:  1,
 		netVersion:  1,
 		diskVersion: 1,
 	}
+	p.adapterLabelFn = p.formatAdapterChoice
+	p.netAdapterChoicesBuf[0] = ""
+	p.netAdapterChoiceCount = 1
 
 	cat := p.catalog()
 	p.zeroSingle[0] = p.zeroValues[:]
@@ -473,6 +503,119 @@ func (p *Panel) WidgetsLocked() bool {
 // SetWidgetsLocked updates the lock state reflected by the header action button.
 func (p *Panel) SetWidgetsLocked(locked bool) {
 	p.widgetsLocked = locked
+}
+
+// NetUnit returns the active network throughput display unit, defaulting to
+// [model.NetUnitBytes].
+func (p *Panel) NetUnit() model.NetUnit {
+	return p.effectiveNetUnit()
+}
+
+// SetNetUnit switches the network throughput display unit ([model.NetUnitBytes]
+// or [model.NetUnitBits]) across the Overview and Net tabs and refreshes cached
+// rate strings immediately. An invalid unit falls back to [model.NetUnitBytes].
+func (p *Panel) SetNetUnit(unit model.NetUnit) {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	if p.effectiveNetUnit() == unit {
+		return
+	}
+	p.netUnit = unit
+	if unit == model.NetUnitBits {
+		p.netChart.Chart.YAxis.Format = formatChartRateBits
+		p.netChart.Chart.ValueFormat = formatChartRateBits
+	} else {
+		p.netChart.Chart.YAxis.Format = formatChartRate
+		p.netChart.Chart.ValueFormat = formatChartRate
+	}
+	p.applySnapshot(&p.lastSnap, p.lastHistory)
+}
+
+func (p *Panel) effectiveNetUnit() model.NetUnit {
+	if p.netUnit.Valid() {
+		return p.netUnit
+	}
+	return model.NetUnitBytes
+}
+
+// PinnedNIC returns the currently pinned network adapter name ("" = Auto).
+func (p *Panel) PinnedNIC() string {
+	return p.pinnedNIC
+}
+
+// SetPinnedNIC synchronizes the pinned network adapter selection reflected by
+// the Net tab's inline adapter selector without invoking [Actions.OnSelectNIC].
+func (p *Panel) SetPinnedNIC(name string) {
+	if p.pinnedNIC == name && p.selectedNIC == name {
+		return
+	}
+	p.pinnedNIC = name
+	p.selectedNIC = name
+	p.syncAdapterChoices(p.lastSnap.Network.Adapters())
+}
+
+func (p *Panel) formatAdapterChoice(name string) string {
+	if name == "" {
+		return p.catalog().SelectionAuto
+	}
+	return name
+}
+
+func (p *Panel) selectNICFromUI(name string) {
+	if p.pinnedNIC == name {
+		p.selectedNIC = name
+		return
+	}
+	p.pinnedNIC = name
+	p.selectedNIC = name
+	p.syncAdapterChoices(p.lastSnap.Network.Adapters())
+	if p.actions.OnSelectNIC != nil {
+		p.actions.OnSelectNIC(name)
+	}
+}
+
+func (p *Panel) selectNetUnitFromUI(unit model.NetUnit) {
+	if !unit.Valid() || p.effectiveNetUnit() == unit {
+		return
+	}
+	p.SetNetUnit(unit)
+	if p.actions.OnSelectNetUnit != nil {
+		p.actions.OnSelectNetUnit(unit)
+	}
+}
+
+func (p *Panel) selectPrimaryVolumeFromUI(mount string) {
+	if mount == "" {
+		return
+	}
+	if p.actions.OnSelectPrimaryVolume != nil {
+		p.actions.OnSelectPrimaryVolume(mount)
+	}
+}
+
+func (p *Panel) syncAdapterChoices(adapters []string) {
+	count := 1
+	p.netAdapterChoicesBuf[0] = ""
+	pinnedFound := p.pinnedNIC == ""
+	for _, a := range adapters {
+		if a == "" || count >= len(p.netAdapterChoicesBuf)-1 {
+			continue
+		}
+		p.netAdapterChoicesBuf[count] = a
+		if a == p.pinnedNIC {
+			pinnedFound = true
+		}
+		count++
+	}
+	if !pinnedFound && count < len(p.netAdapterChoicesBuf) {
+		p.netAdapterChoicesBuf[count] = p.pinnedNIC
+		count++
+	}
+	if count < p.netAdapterChoiceCount {
+		clear(p.netAdapterChoicesBuf[count:p.netAdapterChoiceCount])
+	}
+	p.netAdapterChoiceCount = count
 }
 
 // Tab returns the currently active detail panel tab.
@@ -733,13 +876,18 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	p.memSeries[0].Color = p.memAccentColor
 
 	// Network throughput, active LAN IP, interface, totals & 60s dual chart.
+	netUnit := p.effectiveNetUnit()
 	buf = append(detailBuf[:0], uploadPrefix...)
-	buf = theme.AppendRate(buf, snap.Network.UploadBytesPerSec)
+	buf = theme.AppendRateWithUnit(buf, snap.Network.UploadBytesPerSec, netUnit)
 	p.netUpText = theme.StringIfChanged(p.netUpText, buf)
 
 	buf = append(detailBuf[:0], downloadPrefix...)
-	buf = theme.AppendRate(buf, snap.Network.DownloadBytesPerSec)
+	buf = theme.AppendRateWithUnit(buf, snap.Network.DownloadBytesPerSec, netUnit)
 	p.netDownText = theme.StringIfChanged(p.netDownText, buf)
+
+	p.netPinnedOffline = snap.Network.PinnedOffline
+	p.syncAdapterChoices(snap.Network.Adapters())
+	p.selectedNIC = p.pinnedNIC
 
 	p.netOnline = snap.Network.LocalIP.IsValid()
 	if p.netOnline {
@@ -821,6 +969,25 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	}
 	p.diskSync.sync(history.DiskRead, history.DiskWrite, &p.diskVersion)
 	p.diskChart.Chart.Version = p.diskVersion
+
+	// Multi-volume local disk list (up to collector.MaxDiskVolumes, 0 allocs).
+	p.diskPrimaryMount = snap.Disk.PrimaryMount
+	p.diskPinnedFallback = snap.Disk.PinnedFallback
+	vols := snap.Disk.ActiveVolumes()
+	if len(vols) < p.diskVolumeCount {
+		clear(p.diskVolumes[len(vols):p.diskVolumeCount])
+	}
+	p.diskVolumeCount = len(vols)
+	for i, v := range vols {
+		row := &p.diskVolumes[i]
+		row.mount = v.Mount
+		row.label = v.Label
+		row.usedPercent = collector.ClampPercent(v.UsedPercent)
+		row.level = theme.LevelForDisplayed(row.usedPercent, 0)
+		row.percentText = theme.StringIfChanged(row.percentText, scratch.Percent(row.usedPercent, 0))
+		row.detailText = theme.StringIfChanged(row.detailText, scratch.ByteRatio(v.UsedBytes, v.TotalBytes))
+		row.isPrimary = uint8(i) == snap.Disk.PrimaryIndex
+	}
 }
 
 // WindowConfig builds a Viva [app.Config] for opening the tray-anchored detail
@@ -917,4 +1084,8 @@ func formatChartPercent(dst []byte, v float32) []byte {
 
 func formatChartRate(dst []byte, v float32) []byte {
 	return theme.AppendRate(dst, float64(v))
+}
+
+func formatChartRateBits(dst []byte, v float32) []byte {
+	return theme.AppendRateWithUnit(dst, float64(v), model.NetUnitBits)
 }

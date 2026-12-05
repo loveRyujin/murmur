@@ -5,6 +5,7 @@ import (
 	"github.com/vivaui/viva/ui/chart"
 
 	"murmur/internal/collector"
+	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
 
@@ -27,6 +28,8 @@ const (
 	cpuDetailChartHeight float32 = 78
 	memDetailChartHeight float32 = 64
 	dualDetailChartH     float32 = 92
+	netDetailChartH      float32 = 68
+	diskDetailChartH     float32 = 64
 	procBarHeight        float32 = 3
 	midMetricFontSize    float32 = 18
 	tileTitleFontSize    float32 = 13
@@ -42,6 +45,11 @@ var (
 	hairlineDivider = ui.RGBA(255, 255, 255, 0.08)
 	procBarTrackBg  = ui.RGBA(255, 255, 255, 0.08)
 	whiteActive     = ui.RGB(255, 255, 255)
+	warnBannerBg    = ui.RGBA(255, 159, 10, 0.14)
+	warnBannerBdr   = ui.RGBA(255, 159, 10, 0.36)
+	primaryRowBg    = ui.RGBA(94, 92, 230, 0.16)
+	primaryRowBdr   = ui.RGBA(94, 92, 230, 0.42)
+	primaryBadgeBg  = ui.RGBA(94, 92, 230, 0.28)
 )
 
 func (p *Panel) renderHeader(c ui.C) {
@@ -443,6 +451,8 @@ func (p *Panel) renderNetTab(c ui.C) {
 			statusCol := theme.TextMuted
 			if p.netOnline {
 				statusCol = theme.AccentDownload
+			} else if p.netPinnedOffline {
+				statusCol = theme.LoadWarningColor
 			}
 			ui.Text(c, p.netStatusText).
 				FontSize(theme.CaptionFontSize).
@@ -450,6 +460,49 @@ func (p *Panel) renderNetTab(c ui.C) {
 				Shrink(1).
 				Ellipsis()
 		})
+
+		// Compact inline adapter selector + B/s | bps toggle.
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			prevNIC := p.selectedNIC
+			changed := ui.Select(
+				c.Key("net-adapter"),
+				&p.selectedNIC,
+				p.netAdapterChoicesBuf[:p.netAdapterChoiceCount],
+				p.adapterLabelFn,
+			).
+				Grow(1).
+				Label(cat.SettingsNetAdapterLabel).
+				Changed()
+			if changed || p.selectedNIC != prevNIC {
+				p.selectNICFromUI(p.selectedNIC)
+			}
+
+			p.renderNetUnitToggle(c)
+		})
+
+		if p.netPinnedOffline {
+			ui.Row(c).
+				FillWidth().
+				PadX(8).
+				PadY(5).
+				Gap(compactGap).
+				Items(ui.Center).
+				Radius(segItemRadius).
+				Background(warnBannerBg).
+				Border(theme.BorderWidth, warnBannerBdr).
+				Children(func() {
+					ui.Text(c, cat.NetPinnedOffline).
+						FontSize(theme.CaptionFontSize).
+						Color(theme.LoadWarningColor).
+						Grow(1).
+						Shrink(1).
+						Ellipsis()
+
+					if pillGhostButton(c, cat.NetSwitchToAuto, cat.NetSwitchToAuto).Clicked() {
+						p.selectNICFromUI("")
+					}
+				})
+		}
 
 		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.SectionGap).Children(func() {
 			ui.Column(c).Basis(0).Grow(1).Gap(tightGap).Children(func() {
@@ -479,7 +532,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 
 		chart.View(c, cat.ChartNetworkHistory, p.netChart).
 			FillWidth().
-			Height(dualDetailChartH)
+			Height(netDetailChartH)
 	})
 
 	growingCard(c, func() {
@@ -489,22 +542,73 @@ func (p *Panel) renderNetTab(c ui.C) {
 			Color(theme.TextPrimary)
 
 		ui.Column(c).FillWidth().Children(func() {
-			renderDetailRow(c, cat.RowLANAddress, p.netIPText, true)
-			renderDetailRow(c, cat.RowInterface, p.netIfaceRowText, true)
-			renderDetailRow(c, cat.RowDownloaded, p.netTotalRecvText, true)
-			renderDetailRow(c, cat.RowUploaded, p.netTotalSentText, false)
+			renderCompactDetailRow(c, cat.RowLANAddress, p.netIPText, true)
+			renderCompactDetailRow(c, cat.RowInterface, p.netIfaceRowText, true)
+			renderCompactDetailRow(c, cat.RowDownloaded, p.netTotalRecvText, true)
+			renderCompactDetailRow(c, cat.RowUploaded, p.netTotalSentText, false)
 		})
 	})
+}
+
+func (p *Panel) renderNetUnitToggle(c ui.C) {
+	cat := p.catalog()
+	activeUnit := p.effectiveNetUnit()
+	ui.Row(c).
+		Shrink(0).
+		Pad(2).
+		Gap(2).
+		Radius(segTrackRadius).
+		Background(segTrackBg).
+		Border(theme.BorderWidth, segTrackBorder).
+		Children(func() {
+			if p.renderNetUnitPill(c, "unit-bytes", cat.NetUnitBytes, activeUnit == model.NetUnitBytes) {
+				p.selectNetUnitFromUI(model.NetUnitBytes)
+			}
+			if p.renderNetUnitPill(c, "unit-bits", cat.NetUnitBits, activeUnit == model.NetUnitBits) {
+				p.selectNetUnitFromUI(model.NetUnitBits)
+			}
+		})
+}
+
+func (p *Panel) renderNetUnitPill(c ui.C, key, label string, active bool) bool {
+	btn := ui.ButtonBase(c.Key(key), label).
+		PadX(7).
+		PadY(3).
+		Radius(segItemRadius).
+		Tooltip(p.catalog().NetUnitToggleTooltip)
+	if active {
+		btn = btn.Background(segActiveBg)
+	} else {
+		btn = btn.Hover(ui.Look{}.Background(segHoverBg))
+	}
+	return btn.Children(func() {
+		txt := ui.Text(c, label).FontSize(theme.CaptionFontSize).Mono()
+		if active {
+			txt.Bold().Color(whiteActive)
+		} else {
+			txt.Color(theme.TextSecondary)
+		}
+	}).Clicked()
 }
 
 func (p *Panel) renderDiskTab(c ui.C) {
 	cat := p.catalog()
 	panelCard(c, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
 			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
-				Color(theme.TextPrimary)
+				Color(theme.TextPrimary).
+				Shrink(0)
+
+			if p.diskPrimaryMount != "" {
+				ui.Text(c, p.diskPrimaryMount).
+					FontSize(theme.CaptionFontSize).
+					Mono().
+					Color(theme.TextMuted).
+					Shrink(1).
+					Ellipsis()
+			}
 
 			ui.Spacer(c)
 
@@ -512,29 +616,212 @@ func (p *Panel) renderDiskTab(c ui.C) {
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(p.diskHeroColor)
+				Color(p.diskHeroColor).
+				Shrink(0)
 		})
 
 		diskProgressBar(c, cat.ProgressDiskUsage, p.diskPercent/100, p.diskLevel)
 
+		chartH := dualDetailChartH
+		if p.diskVolumeCount > 0 {
+			chartH = diskDetailChartH
+		}
 		chart.View(c, cat.ChartDiskHistory, p.diskChart).
 			FillWidth().
-			Height(dualDetailChartH)
+			Height(chartH)
+
+		if p.diskVolumeCount > 0 {
+			ui.Column(c).FillWidth().Gap(tightGap).Children(func() {
+				ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+					renderInlineStat(c, cat.RowUsed, p.diskUsedText)
+					renderInlineStat(c, cat.RowFree, p.diskFreeText)
+				})
+				ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+					renderInlineStat(c, cat.RowRead, p.diskReadRateText)
+					renderInlineStat(c, cat.RowWrite, p.diskWriteRateText)
+				})
+			})
+		}
 	})
+
+	if p.diskVolumeCount == 0 {
+		growingCard(c, func() {
+			ui.Text(c, cat.SectionStorage).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(theme.TextPrimary)
+
+			ui.Column(c).FillWidth().Children(func() {
+				renderDetailRow(c, cat.RowUsed, p.diskUsedText, true)
+				renderDetailRow(c, cat.RowFree, p.diskFreeText, true)
+				renderDetailRow(c, cat.RowRead, p.diskReadRateText, true)
+				renderDetailRow(c, cat.RowWrite, p.diskWriteRateText, false)
+			})
+		})
+		return
+	}
 
 	growingCard(c, func() {
-		ui.Text(c, cat.SectionStorage).
-			FontSize(tileTitleFontSize).
-			Bold().
-			Color(theme.TextPrimary)
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			ui.Text(c, cat.SectionVolumes).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(theme.TextPrimary).
+				Shrink(0)
 
-		ui.Column(c).FillWidth().Children(func() {
-			renderDetailRow(c, cat.RowUsed, p.diskUsedText, true)
-			renderDetailRow(c, cat.RowFree, p.diskFreeText, true)
-			renderDetailRow(c, cat.RowRead, p.diskReadRateText, true)
-			renderDetailRow(c, cat.RowWrite, p.diskWriteRateText, false)
+			ui.Spacer(c)
+
+			ui.Text(c, cat.SectionStorage).
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextMuted).
+				Shrink(1).
+				Ellipsis()
+		})
+
+		if p.diskPinnedFallback {
+			ui.Text(c, cat.VolumeFallbackHint).
+				FontSize(theme.CaptionFontSize).
+				Color(theme.LoadWarningColor).
+				Ellipsis()
+		}
+
+		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+			ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
+				for i := range p.diskVolumeCount {
+					row := &p.diskVolumes[i]
+					p.renderVolumeRow(c, i, row)
+				}
+			})
 		})
 	})
+}
+
+func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
+	cat := p.catalog()
+	btn := ui.ButtonBase(c.KeyInt(idx), row.mount).
+		FillWidth().
+		PadX(8).
+		PadY(6).
+		Radius(segTrackRadius).
+		Tooltip(cat.VolumeClickHint)
+	if row.isPrimary {
+		btn = btn.Background(primaryRowBg).Border(theme.BorderWidth, primaryRowBdr)
+	} else {
+		btn = btn.Background(segHoverBg).
+			Border(theme.BorderWidth, hairlineDivider).
+			Hover(ui.Look{}.Background(theme.CardHoverBackground))
+	}
+	if btn.Children(func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+				ui.Text(c, row.mount).
+					FontSize(rowTextFontSize).
+					Bold().
+					Mono().
+					Color(theme.TextPrimary).
+					Shrink(1).
+					Ellipsis()
+
+				if row.isPrimary {
+					ui.Container(c).
+						PadX(5).
+						PadY(1).
+						Radius(pillRadius).
+						Background(primaryBadgeBg).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, cat.VolumePrimaryBadge).
+								FontSize(10).
+								Bold().
+								Color(whiteActive)
+						})
+				}
+
+				ui.Spacer(c)
+
+				ui.Text(c, row.percentText).
+					FontSize(rowTextFontSize).
+					Bold().
+					Mono().
+					Color(theme.HeroColorForDisplayed(row.usedPercent, 0)).
+					Shrink(0)
+			})
+
+			ui.Row(c).
+				FillWidth().
+				Height(procBarHeight).
+				Radius(pillRadius).
+				Background(procBarTrackBg).
+				Clip().
+				Children(func() {
+					if row.usedPercent > 0 {
+						ui.Container(c).
+							FillHeight().
+							WidthPercent(row.usedPercent).
+							Radius(pillRadius).
+							Background(diskVolumeBarColor(row.level))
+					}
+				})
+
+			ui.Text(c, row.detailText).
+				FontSize(theme.CaptionFontSize).
+				Mono().
+				Color(theme.TextMuted).
+				Ellipsis()
+		})
+	}).Clicked() {
+		p.selectPrimaryVolumeFromUI(row.mount)
+	}
+}
+
+func diskVolumeBarColor(level theme.LoadLevel) ui.Color {
+	switch level {
+	case theme.LoadWarning:
+		return theme.LoadWarningColor
+	case theme.LoadCritical:
+		return theme.LoadCriticalColor
+	default:
+		return theme.AccentDisk
+	}
+}
+
+func renderInlineStat(c ui.C, key, val string) {
+	ui.Row(c).Basis(0).Grow(1).Items(ui.Center).Gap(4).Children(func() {
+		ui.Text(c, key).
+			FontSize(theme.CaptionFontSize).
+			Color(theme.TextMuted).
+			Shrink(0)
+
+		ui.Spacer(c)
+
+		ui.Text(c, val).
+			FontSize(theme.CaptionFontSize).
+			Mono().
+			Color(theme.TextSecondary).
+			Shrink(1).
+			Ellipsis()
+	})
+}
+
+func renderCompactDetailRow(c ui.C, key, val string, withDivider bool) {
+	ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).PadY(4).Children(func() {
+		ui.Text(c, key).
+			FontSize(rowTextFontSize).
+			Color(theme.TextSecondary).
+			Shrink(0)
+
+		ui.Spacer(c)
+
+		ui.Text(c, val).
+			FontSize(rowTextFontSize).
+			Mono().
+			Color(theme.TextPrimary).
+			Shrink(1).
+			Ellipsis()
+	})
+	if withDivider {
+		renderHairline(c)
+	}
 }
 
 func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCache, barColor, topValColor ui.Color, forCPU bool) {

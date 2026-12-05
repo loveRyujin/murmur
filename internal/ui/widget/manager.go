@@ -171,7 +171,8 @@ type Manager struct {
 	net  *NetworkCard
 	disk *DiskCard
 
-	cat *i18n.Catalog
+	cat     *i18n.Catalog
+	netUnit model.NetUnit
 
 	slots     [widgetCount]widgetSlot
 	openCount int
@@ -214,6 +215,7 @@ func NewManager(opts Options) *Manager {
 		net:               net,
 		disk:              disk,
 		cat:               i18n.EN,
+		netUnit:           model.NetUnitBytes,
 	}
 	m.slots = [widgetCount]widgetSlot{
 		{id: model.WidgetCPU, card: cpu},
@@ -271,6 +273,33 @@ func (m *Manager) SetCatalog(cat *i18n.Catalog) {
 		slot := &m.slots[i]
 		if slot.card.SetCatalog(cat) && slot.open && slot.invalidator != nil {
 			slot.invalidator.Invalidate()
+		}
+	}
+}
+
+// NetUnit returns the active network throughput unit used by [NetworkCard],
+// defaulting to [model.NetUnitBytes].
+func (m *Manager) NetUnit() model.NetUnit {
+	if m.netUnit.Valid() {
+		return m.netUnit
+	}
+	return model.NetUnitBytes
+}
+
+// SetNetUnit updates the network throughput display unit on [NetworkCard] and
+// invalidates the Network widget window immediately when open and changed.
+// An invalid unit falls back to [model.NetUnitBytes].
+func (m *Manager) SetNetUnit(unit model.NetUnit) {
+	if !unit.Valid() {
+		unit = model.NetUnitBytes
+	}
+	m.netUnit = unit
+	if m.net != nil && m.net.SetNetUnit(unit) {
+		if idx, ok := widgetIndex(model.WidgetNetwork); ok {
+			slot := &m.slots[idx]
+			if slot.open && slot.invalidator != nil {
+				slot.invalidator.Invalidate()
+			}
 		}
 	}
 }

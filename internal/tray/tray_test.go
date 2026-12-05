@@ -1150,3 +1150,61 @@ func TestController_OversizedUTF8TooltipTruncationZeroAllocs(t *testing.T) {
 		})
 	}
 }
+
+func TestController_SetNetUnitUpdatesIconTooltipAndZeroAllocs(t *testing.T) {
+	snap := sampleSnapshot(42, 68, 250_000, 12_000_000) // 2.0 Mbps up, 96.0 Mbps down
+	sink := &fakeStatusItemSink{capturePixels: true}
+	ctrl := tray.NewController(nil, model.StyleTextNet, false, tray.Callbacks{})
+	cfg := ctrl.StatusItemConfig(model.StyleTextNet, snap)
+	ctrl.Attach(sink)
+
+	if ctrl.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("initial NetUnit() = %v, want NetUnitBytes", ctrl.NetUnit())
+	}
+	initialIcon := bytes.Clone(cfg.Icon.RGBA)
+	if !strings.Contains(cfg.Tooltip, "↑244K ↓11M") {
+		t.Fatalf("initial B/s tooltip = %q, want B/s compact rates", cfg.Tooltip)
+	}
+
+	// Switch to bps -> immediately pushes updated icon AND bps tooltip.
+	ctrl.SetNetUnit(model.NetUnitBits)
+	if ctrl.NetUnit() != model.NetUnitBits {
+		t.Fatalf("NetUnit() = %v, want NetUnitBits", ctrl.NetUnit())
+	}
+	if sink.setIconCalls != 1 {
+		t.Fatalf("SetNetUnit(bits) setIconCalls = %d, want 1", sink.setIconCalls)
+	}
+	if bytes.Equal(sink.lastIconCopy, initialIcon) {
+		t.Fatal("SetNetUnit(bits) did not update StyleTextNet icon pixels")
+	}
+	wantBitsTooltip := "Murmur — CPU 42% · MEM 68% · ↑2.0 Mbps ↓96.0 Mbps"
+	if ctrl.Tooltip() != wantBitsTooltip || sink.lastTooltip != wantBitsTooltip {
+		t.Fatalf("bps tooltip = (%q, sink=%q), want %q", ctrl.Tooltip(), sink.lastTooltip, wantBitsTooltip)
+	}
+	if sink.setTooltipCalls != 1 {
+		t.Fatalf("SetNetUnit(bits) setTooltipCalls = %d, want 1", sink.setTooltipCalls)
+	}
+
+	// Steady-state unchanged updates in bps mode must be 0 allocs with 0 IPC calls.
+	allocs := testing.AllocsPerRun(500, func() {
+		updated, err := ctrl.Update(snap)
+		if err != nil || updated {
+			t.Fatalf("unchanged bps Update = (%v, %v), want (false, nil)", updated, err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("unchanged bps Update allocs/op = %v, want 0", allocs)
+	}
+	if sink.setIconCalls != 1 || sink.setTooltipCalls != 1 {
+		t.Fatalf("unchanged bps Update triggered extra IPC: icon=%d tooltip=%d", sink.setIconCalls, sink.setTooltipCalls)
+	}
+
+	// Invalid NetUnit falls back cleanly to B/s.
+	ctrl.SetNetUnit(0)
+	if ctrl.NetUnit() != model.NetUnitBytes {
+		t.Fatalf("SetNetUnit(0) = %v, want NetUnitBytes", ctrl.NetUnit())
+	}
+	if !strings.Contains(ctrl.Tooltip(), "↑244K ↓11M") {
+		t.Fatalf("restored B/s tooltip = %q, want B/s compact rates", ctrl.Tooltip())
+	}
+}

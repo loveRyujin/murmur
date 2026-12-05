@@ -710,3 +710,53 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		t.Fatalf("SetCatalog(nil) = %v, want EN", s.Catalog().Code)
 	}
 }
+
+func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	s.SetAvailableAdapters([]string{"en0", "en5"})
+	s.SetAvailableVolumes([]string{"/", "/Volumes/Work"})
+
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("EN CheckStrict failed: %v", err)
+	}
+	for _, want := range []string{"Network & Disk", "Speed Unit", "Network Adapter", "Primary Volume", "B/s", "bps"} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("EN missing %q: %v", want, err)
+		}
+	}
+
+	// Clicking "bps" emits OnChange with model.NetUnitBits.
+	if err := session.ClickLabel("bps"); err != nil {
+		t.Fatalf("ClickLabel(bps): %v", err)
+	}
+	if len(changes) != 1 || changes[0].NetUnit != model.NetUnitBits {
+		t.Fatalf("OnChange after bps click = %+v, want NetUnitBits", changes)
+	}
+
+	// Switch to ZH and verify Network & Disk section passes CheckStrict cleanly.
+	s.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Frame(): %v", err)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict failed: %v", err)
+	}
+	for _, want := range []string{
+		i18n.ZH.SettingsSectionNetworkDisk,
+		i18n.ZH.SettingsNetUnitLabel,
+		i18n.ZH.SettingsNetAdapterLabel,
+		i18n.ZH.SettingsPrimaryVolumeLabel,
+	} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("ZH missing %q: %v", want, err)
+		}
+	}
+}

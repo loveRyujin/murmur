@@ -708,3 +708,231 @@ func TestNetworkProbe_SteadyStateZeroAllocs(t *testing.T) {
 		t.Fatalf("steady-state NetworkProbe.CollectAt allocs = %v, want 0", allocs)
 	}
 }
+
+func TestNetworkProbe_AvailableAdaptersAndPinnedLifecycle(t *testing.T) {
+	t.Parallel()
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "lo0", Flags: net.FlagUp | net.FlagLoopback, Addrs: []string{"127.0.0.1/8"}, Index: 1},
+			{Name: "awdl0", Flags: net.FlagUp, Addrs: []string{"fe80::1%awdl0/64"}, Index: 2},
+			{Name: "utun4", Flags: net.FlagUp, Addrs: []string{"100.64.0.9/32"}, Index: 3},
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+			{Name: "en5", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.12/24"}, Index: 5},
+			{Name: "en9", Flags: 0, Addrs: []string{"10.0.0.99/24"}, Index: 6}, // down -> excluded
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 10_000, BytesRecv: 20_000},
+			{Name: "en5", BytesSent: 500, BytesRecv: 1_000},
+			{Name: "utun4", BytesSent: 5_000, BytesRecv: 8_000},
+		},
+	}
+
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	now := time.Now()
+	var dst collector.NetworkMetrics
+
+	// Tick 1 (Auto): selects physical en0, populates physical adapters before routable VPN.
+	if err := probe.CollectAt(ctx, now, &dst); err != nil {
+		t.Fatalf("tick 1 error = %v", err)
+	}
+	if dst.InterfaceName != "en0" || dst.PinnedOffline {
+		t.Fatalf("tick 1 = (%q, offline=%v), want (en0, false)", dst.InterfaceName, dst.PinnedOffline)
+	}
+	wantAdapters := []string{"en0", "en5", "utun4"}
+	gotAdapters := dst.Adapters()
+	if len(gotAdapters) != len(wantAdapters) {
+		t.Fatalf("Adapters() = %v, want %v", gotAdapters, wantAdapters)
+	}
+	for i, want := range wantAdapters {
+		if gotAdapters[i] != want {
+			t.Fatalf("Adapters()[%d] = %q, want %q", i, gotAdapters[i], want)
+		}
+	}
+
+	// Pin secondary adapter en5 -> immediately locks to en5 with 0 initial rate (no cross-NIC spike).
+	probe.SetPinnedInterface("en5")
+	if probe.PinnedInterface() != "en5" {
+		t.Fatalf("PinnedInterface() = %q, want en5", probe.PinnedInterface())
+	}
+	provider.counters = []collector.NetworkIOCounter{
+		{Name: "en0", BytesSent: 50_000, BytesRecv: 90_000},
+		{Name: "en5", BytesSent: 1_500, BytesRecv: 4_000},
+		{Name: "utun4", BytesSent: 5_000, BytesRecv: 8_000},
+	}
+	if err := probe.CollectAt(ctx, now.Add(time.Second), &dst); err != nil {
+		t.Fatalf("pinned tick 1 error = %v", err)
+	}
+	if dst.InterfaceName != "en5" || dst.LocalIP != netip.MustParseAddr("10.0.0.12") || dst.PinnedOffline {
+		t.Fatalf("pinned tick 1 = %+v, want en5 online", dst)
+	}
+	if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+		t.Fatalf("pinned switch tick rates = (%v, %v), want (0, 0)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Next tick computes en5 delta even while en0 transfers much more data.
+	provider.counters = []collector.NetworkIOCounter{
+		{Name: "en0", BytesSent: 999_000, BytesRecv: 999_000},
+		{Name: "en5", BytesSent: 3_500, BytesRecv: 9_000},
+		{Name: "utun4", BytesSent: 5_000, BytesRecv: 8_000},
+	}
+	if err := probe.CollectAt(ctx, now.Add(2*time.Second), &dst); err != nil {
+		t.Fatalf("pinned tick 2 error = %v", err)
+	}
+	if dst.InterfaceName != "en5" || dst.UploadBytesPerSec != 2_000 || dst.DownloadBytesPerSec != 5_000 {
+		t.Fatalf("pinned tick 2 = (%q, up=%v, down=%v), want (en5, 2000, 5000)",
+			dst.InterfaceName, dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Disconnect en5 -> MUST NOT jump to en0 or utun4; zero rates + PinnedOffline=true.
+	provider.ifaces = []collector.NetworkInterface{
+		{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+		{Name: "en5", Flags: 0, Addrs: []string{"10.0.0.12/24"}, Index: 5},
+		{Name: "utun4", Flags: net.FlagUp, Addrs: []string{"100.64.0.9/32"}, Index: 3},
+	}
+	provider.counters = []collector.NetworkIOCounter{
+		{Name: "en0", BytesSent: 1_200_000, BytesRecv: 1_500_000},
+		{Name: "utun4", BytesSent: 9_000, BytesRecv: 12_000},
+	}
+	if err := probe.CollectAt(ctx, now.Add(3*time.Second), &dst); err != nil {
+		t.Fatalf("pinned offline tick error = %v", err)
+	}
+	if !dst.PinnedOffline || dst.InterfaceName != "en5" || dst.LocalIP.IsValid() {
+		t.Fatalf("pinned offline = %+v, want InterfaceName=en5 PinnedOffline=true invalid LocalIP", dst)
+	}
+	if dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 || dst.TotalSentBytes != 0 || dst.TotalRecvBytes != 0 {
+		t.Fatalf("pinned offline rates/totals not zeroed: %+v", dst)
+	}
+	if len(dst.Adapters()) != 2 {
+		t.Fatalf("pinned offline Adapters() = %v, want [en0 utun4]", dst.Adapters())
+	}
+
+	// Reconnect en5 -> recovers cleanly with 0 spike on reconnect tick.
+	provider.ifaces = []collector.NetworkInterface{
+		{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+		{Name: "en5", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.12/24"}, Index: 5},
+	}
+	provider.counters = []collector.NetworkIOCounter{
+		{Name: "en0", BytesSent: 1_300_000, BytesRecv: 1_600_000},
+		{Name: "en5", BytesSent: 50_000, BytesRecv: 80_000},
+	}
+	if err := probe.CollectAt(ctx, now.Add(4*time.Second), &dst); err != nil {
+		t.Fatalf("pinned reconnect tick error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "en5" || dst.UploadBytesPerSec != 0 || dst.DownloadBytesPerSec != 0 {
+		t.Fatalf("pinned reconnect mismatch: %+v", dst)
+	}
+
+	// Switch back to Auto ("") -> returns to en0 cleanly.
+	probe.SetPinnedInterface("")
+	if err := probe.CollectAt(ctx, now.Add(5*time.Second), &dst); err != nil {
+		t.Fatalf("auto restore tick error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "en0" {
+		t.Fatalf("auto restore = (%q, offline=%v), want (en0, false)", dst.InterfaceName, dst.PinnedOffline)
+	}
+}
+
+func TestNetworkProbe_PinnedSteadyStateZeroAllocs(t *testing.T) {
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.42/24"}, Index: 4},
+			{Name: "en5", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.12/24"}, Index: 5},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 10_000, BytesRecv: 20_000},
+			{Name: "en5", BytesSent: 1_000, BytesRecv: 2_000},
+		},
+	}
+	probe := collector.NewNetworkProbe(provider)
+	probe.SetPinnedInterface("en5")
+	ctx := t.Context()
+	now := time.Now()
+	var dst collector.NetworkMetrics
+
+	if err := probe.CollectAt(ctx, now, &dst); err != nil {
+		t.Fatalf("warmup CollectAt() error = %v", err)
+	}
+
+	allocsOnline := testing.AllocsPerRun(1000, func() {
+		now = now.Add(time.Second)
+		provider.counters[1].BytesSent += 1024
+		provider.counters[1].BytesRecv += 4096
+		if err := probe.CollectAt(ctx, now, &dst); err != nil {
+			t.Fatalf("CollectAt() error = %v", err)
+		}
+	})
+	if allocsOnline != 0 {
+		t.Fatalf("steady-state pinned-online NetworkProbe.CollectAt allocs = %v, want 0", allocsOnline)
+	}
+
+	// Also verify 0 allocs when pinned adapter is offline.
+	probe.SetPinnedInterface("missing0")
+	if err := probe.CollectAt(ctx, now.Add(time.Second), &dst); err != nil {
+		t.Fatalf("offline warmup CollectAt() error = %v", err)
+	}
+	allocsOffline := testing.AllocsPerRun(1000, func() {
+		now = now.Add(time.Second)
+		if err := probe.CollectAt(ctx, now, &dst); err != nil {
+			t.Fatalf("offline CollectAt() error = %v", err)
+		}
+	})
+	if allocsOffline != 0 {
+		t.Fatalf("steady-state pinned-offline NetworkProbe.CollectAt allocs = %v, want 0", allocsOffline)
+	}
+}
+
+func TestNetworkProbe_PinnedInterfaceCaseInsensitiveMatch(t *testing.T) {
+	t.Parallel()
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.10/24"}, Index: 1},
+			{Name: "Wi-Fi", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.25/24"}, Index: 2},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 100_000, BytesRecv: 200_000},
+			{Name: "Wi-Fi", BytesSent: 1_000, BytesRecv: 4_000},
+		},
+	}
+
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	base := time.Now()
+	var dst collector.NetworkMetrics
+
+	// Pin with differing ASCII case ("wi-fi" vs canonical "Wi-Fi").
+	probe.SetPinnedInterface("wi-fi")
+	if err := probe.CollectAt(ctx, base, &dst); err != nil {
+		t.Fatalf("tick 1 error = %v", err)
+	}
+	if dst.PinnedOffline {
+		t.Fatalf("case-folded pin falsely reported PinnedOffline=true: %+v", dst)
+	}
+	if dst.InterfaceName != "Wi-Fi" || dst.LocalIP != netip.MustParseAddr("10.0.0.25") {
+		t.Fatalf("tick 1 matched (%q, %v), want (Wi-Fi, 10.0.0.25)", dst.InterfaceName, dst.LocalIP)
+	}
+
+	// Next tick computes accurate delta rates on canonical "Wi-Fi".
+	provider.counters[1] = collector.NetworkIOCounter{Name: "Wi-Fi", BytesSent: 3_500, BytesRecv: 14_000}
+	if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+		t.Fatalf("tick 2 error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "Wi-Fi" {
+		t.Fatalf("tick 2 = (%q, offline=%v), want (Wi-Fi, false)", dst.InterfaceName, dst.PinnedOffline)
+	}
+	if dst.UploadBytesPerSec != 2_500 || dst.DownloadBytesPerSec != 10_000 {
+		t.Fatalf("tick 2 rates = (%v, %v), want (2500, 10000)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Switch to uppercase "EN0" -> resolves cleanly to canonical "en0".
+	probe.SetPinnedInterface("EN0")
+	if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+		t.Fatalf("tick 3 error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "en0" || dst.LocalIP != netip.MustParseAddr("192.168.1.10") {
+		t.Fatalf("tick 3 = (%q, %v, offline=%v), want (en0, 192.168.1.10, false)",
+			dst.InterfaceName, dst.LocalIP, dst.PinnedOffline)
+	}
+}
