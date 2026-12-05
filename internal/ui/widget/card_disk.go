@@ -17,8 +17,8 @@ import (
 type DiskCard struct {
 	cardBase
 
-	percentText  string
-	ratioText    string
+	percentText   string
+	ratioText     string
 	readText      string
 	writeText     string
 	lastReadRate  float64
