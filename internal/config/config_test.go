@@ -32,6 +32,15 @@ func TestDefault(t *testing.T) {
 	if cfg.Language != model.LangAuto {
 		t.Fatalf("Language = %v, want %v", cfg.Language, model.LangAuto)
 	}
+	if cfg.NetUnit != model.NetUnitBytes {
+		t.Fatalf("NetUnit = %v, want %v", cfg.NetUnit, model.NetUnitBytes)
+	}
+	if cfg.PinnedNIC != "" {
+		t.Fatalf("PinnedNIC = %q, want empty", cfg.PinnedNIC)
+	}
+	if cfg.PrimaryVolume != "" {
+		t.Fatalf("PrimaryVolume = %q, want empty", cfg.PrimaryVolume)
+	}
 	if cfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked = true, want false")
 	}
@@ -137,11 +146,14 @@ func TestConfig_Normalize(t *testing.T) {
 			}(),
 		},
 		{
-			name: "clamps high interval and resets out-of-range TrayStyle and Language",
+			name: "clamps high interval and resets out-of-range TrayStyle, Language, and NetUnit",
 			in: config.Config{
 				SampleIntervalMS: 99999,
 				TrayStyle:        model.TrayStyle(250),
 				Language:         model.Language(250),
+				NetUnit:          model.NetUnit(250),
+				PinnedNIC:        " \x00en0\t\x7f\n ",
+				PrimaryVolume:    " \x1f/Volumes/Media\x07 ",
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -150,8 +162,32 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: config.MaxSampleIntervalMS,
 				TrayStyle:        model.StyleBars,
 				Language:         model.LangAuto,
+				NetUnit:          model.NetUnitBytes,
+				PinnedNIC:        "en0",
+				PrimaryVolume:    "/Volumes/Media",
 				WidgetsLocked:    true,
 				AutoStart:        true,
+				Widgets:          config.Default().Widgets,
+			},
+		},
+		{
+			name: "sanitizes long ASCII and multi-byte UTF-8 selection strings to MaxSelectionBytes",
+			in: config.Config{
+				SampleIntervalMS: 1000,
+				TrayStyle:        model.StyleBars,
+				Language:         model.LangAuto,
+				NetUnit:          model.NetUnitBits,
+				PinnedNIC:        "  " + strings.Repeat("a", 200) + "  ",
+				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", 50),
+				Widgets:          config.Default().Widgets,
+			},
+			want: config.Config{
+				SampleIntervalMS: 1000,
+				TrayStyle:        model.StyleBars,
+				Language:         model.LangAuto,
+				NetUnit:          model.NetUnitBits,
+				PinnedNIC:        strings.Repeat("a", config.MaxSelectionBytes),
+				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", (config.MaxSelectionBytes-len("/Volumes/"))/3),
 				Widgets:          config.Default().Widgets,
 			},
 		},
@@ -161,6 +197,9 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
 				Language:         model.LangZH,
+				NetUnit:          model.NetUnitBits,
+				PinnedNIC:        "Ethernet",
+				PrimaryVolume:    `D:\`,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:       {Enabled: false, X: -100000, Y: 100000, HasPosition: true},
 					model.WidgetNetwork:   {Enabled: true, X: 32767, Y: -32768, HasPosition: true},
@@ -173,6 +212,9 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
 				Language:         model.LangZH,
+				NetUnit:          model.NetUnitBits,
+				PinnedNIC:        "Ethernet",
+				PrimaryVolume:    `D:\`,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:     {Enabled: false, X: config.MinWidgetCoord, Y: config.MaxWidgetCoord, HasPosition: true},
 					model.WidgetMemory:  {Enabled: true},
@@ -311,9 +353,28 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "null widgets, null sample_interval_ms, null tray_style, and null language restore canonical defaults",
-			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "widgets": null}`,
+			name: "null widgets, null sample_interval_ms, null tray_style, null language, and null net_unit restore canonical defaults",
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "widgets": null}`,
 			want: config.Default(),
+		},
+		{
+			name: "explicit net_unit, pinned_nic, and primary_volume parse and sanitize",
+			raw:  `{"net_unit": "  BITS ", "pinned_nic": "  en0\u0000 ", "primary_volume": "  /Volumes/Data\u001f "}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.NetUnit = model.NetUnitBits
+				c.PinnedNIC = "en0"
+				c.PrimaryVolume = "/Volumes/Data"
+			}),
+		},
+		{
+			name: "unknown string net_unit downgrades to NetUnitBytes while preserving other fields",
+			raw:  `{"net_unit": "packets", "pinned_nic": "Wi-Fi", "primary_volume": "D:\\", "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.NetUnit = model.NetUnitBytes
+				c.PinnedNIC = "Wi-Fi"
+				c.PrimaryVolume = `D:\`
+				c.AutoStart = true
+			}),
 		},
 		{
 			name: "explicit language tokens parse case-insensitively",
@@ -457,6 +518,12 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		{name: "array language rejected", payload: []byte(`{"language": []}`), wantErrIs: config.ErrCorrupt},
 		{name: "object language rejected", payload: []byte(`{"language": {}}`), wantErrIs: config.ErrCorrupt},
 		{name: "boolean language rejected", payload: []byte(`{"language": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric net_unit rejected", payload: []byte(`{"net_unit": 1}`), wantErrIs: config.ErrCorrupt},
+		{name: "array net_unit rejected", payload: []byte(`{"net_unit": []}`), wantErrIs: config.ErrCorrupt},
+		{name: "object net_unit rejected", payload: []byte(`{"net_unit": {}}`), wantErrIs: config.ErrCorrupt},
+		{name: "boolean net_unit rejected", payload: []byte(`{"net_unit": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric pinned_nic rejected", payload: []byte(`{"pinned_nic": 42}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric primary_volume rejected", payload: []byte(`{"primary_volume": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "non-object widget placement rejected", payload: []byte(`{"widgets": {"cpu": 123}}`), wantErrIs: config.ErrCorrupt},
 		{name: "trailing garbage", payload: []byte(`{"auto_start": true} trailing`), wantErrIs: config.ErrCorrupt},
 		{name: "duplicate JSON keys", payload: []byte(`{"auto_start": true, "auto_start": false}`), wantErrIs: config.ErrCorrupt},
@@ -668,6 +735,9 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	updated.SampleIntervalMS = 500
 	updated.TrayStyle = model.StyleTextLoad
 	updated.Language = model.LangZH
+	updated.NetUnit = model.NetUnitBits
+	updated.PinnedNIC = "en0"
+	updated.PrimaryVolume = "/Volumes/Work"
 	if err := config.Save(dir, updated); err != nil {
 		t.Fatalf("third Save(%q): %v", dir, err)
 	}

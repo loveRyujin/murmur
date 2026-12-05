@@ -68,6 +68,9 @@ type Catalog struct {
 	Offline         string
 	DiskReadPrefix  string
 	DiskWritePrefix string
+	NetUnitBytes    string
+	NetUnitBits     string
+	SelectionAuto   string
 
 	// Area charts and progress bar labels.
 	ChartCPUHistory      string
@@ -83,23 +86,30 @@ type Catalog struct {
 	ProgressDiskCapacity string
 
 	// Details panel sections, detail rows, and top-process states.
-	SectionConnection   string
-	RowLANAddress       string
-	RowInterface        string
-	RowDownloaded       string
-	RowUploaded         string
-	SectionStorage      string
-	RowUsed             string
-	RowFree             string
-	RowRead             string
-	RowWrite            string
-	SectionTopProcesses string
-	ProcessUnitCPU      string
-	ProcessUnitMemory   string
-	ProcessLoading      string
-	ProcessMeasuring    string
-	ProcessUnavailable  string
-	ProcessEmpty        string
+	SectionConnection    string
+	RowLANAddress        string
+	RowInterface         string
+	RowDownloaded        string
+	RowUploaded          string
+	NetPinnedOffline     string
+	NetSwitchToAuto      string
+	NetUnitToggleTooltip string
+	SectionStorage       string
+	SectionVolumes       string
+	VolumePrimaryBadge   string
+	VolumeFallbackHint   string
+	VolumeClickHint      string
+	RowUsed              string
+	RowFree              string
+	RowRead              string
+	RowWrite             string
+	SectionTopProcesses  string
+	ProcessUnitCPU       string
+	ProcessUnitMemory    string
+	ProcessLoading       string
+	ProcessMeasuring     string
+	ProcessUnavailable   string
+	ProcessEmpty         string
 
 	// Preferences window.
 	SettingsWindowTitle        string
@@ -107,6 +117,10 @@ type Catalog struct {
 	SettingsLiveApplyHint      string
 	SettingsSectionSampling    string
 	SettingsIntervalCustom     string
+	SettingsSectionNetworkDisk string
+	SettingsNetUnitLabel       string
+	SettingsNetAdapterLabel    string
+	SettingsPrimaryVolumeLabel string
 	SettingsSectionWidgets     string
 	SettingsResetPositions     string
 	SettingsLockWidgets        string
@@ -171,6 +185,9 @@ var enCatalog = Catalog{
 	Offline:         "Offline",
 	DiskReadPrefix:  "R ",
 	DiskWritePrefix: "W ",
+	NetUnitBytes:    "B/s",
+	NetUnitBits:     "bps",
+	SelectionAuto:   "Auto",
 
 	ChartCPUHistory:      "CPU History",
 	ChartMemoryHistory:   "Memory History",
@@ -184,29 +201,40 @@ var enCatalog = Catalog{
 	ProgressDiskUsage:    "Disk Usage",
 	ProgressDiskCapacity: "Disk capacity",
 
-	SectionConnection:   "Connection",
-	RowLANAddress:       "LAN Address",
-	RowInterface:        "Interface",
-	RowDownloaded:       "Downloaded",
-	RowUploaded:         "Uploaded",
-	SectionStorage:      "Storage",
-	RowUsed:             "Used",
-	RowFree:             "Free",
-	RowRead:             "Read",
-	RowWrite:            "Write",
-	SectionTopProcesses: "Top Processes",
-	ProcessUnitCPU:      "CPU %",
-	ProcessUnitMemory:   "Memory",
-	ProcessLoading:      "Sampling top processes…",
-	ProcessMeasuring:    "Measuring CPU activity…",
-	ProcessUnavailable:  "Process telemetry unavailable",
-	ProcessEmpty:        "No active processes",
+	SectionConnection:    "Connection",
+	RowLANAddress:        "LAN Address",
+	RowInterface:         "Interface",
+	RowDownloaded:        "Downloaded",
+	RowUploaded:          "Uploaded",
+	NetPinnedOffline:     "Pinned adapter offline",
+	NetSwitchToAuto:      "Switch to Auto",
+	NetUnitToggleTooltip: "Switch network speed unit",
+	SectionStorage:       "Storage",
+	SectionVolumes:       "Volumes",
+	VolumePrimaryBadge:   "Primary",
+	VolumeFallbackHint:   "Pinned volume unavailable; showing default",
+	VolumeClickHint:      "Click a volume to pin as primary",
+	RowUsed:              "Used",
+	RowFree:              "Free",
+	RowRead:              "Read",
+	RowWrite:             "Write",
+	SectionTopProcesses:  "Top Processes",
+	ProcessUnitCPU:       "CPU %",
+	ProcessUnitMemory:    "Memory",
+	ProcessLoading:       "Sampling top processes…",
+	ProcessMeasuring:     "Measuring CPU activity…",
+	ProcessUnavailable:   "Process telemetry unavailable",
+	ProcessEmpty:         "No active processes",
 
 	SettingsWindowTitle:        "Murmur Preferences",
 	SettingsSectionTray:        "Menu Bar & Tray Icon",
 	SettingsLiveApplyHint:      "Changes apply immediately",
 	SettingsSectionSampling:    "Sampling",
 	SettingsIntervalCustom:     "Custom",
+	SettingsSectionNetworkDisk: "Network & Disk",
+	SettingsNetUnitLabel:       "Speed Unit",
+	SettingsNetAdapterLabel:    "Network Adapter",
+	SettingsPrimaryVolumeLabel: "Primary Volume",
 	SettingsSectionWidgets:     "Desktop Widgets",
 	SettingsResetPositions:     "Reset Positions",
 	SettingsLockWidgets:        "Lock Desktop Widgets (Click-Through)",
@@ -271,6 +299,9 @@ var zhCatalog = Catalog{
 	Offline:         "离线",
 	DiskReadPrefix:  "读 ",
 	DiskWritePrefix: "写 ",
+	NetUnitBytes:    "B/s",
+	NetUnitBits:     "bps",
+	SelectionAuto:   "自动",
 
 	ChartCPUHistory:      "CPU 历史",
 	ChartMemoryHistory:   "内存历史",
@@ -284,29 +315,40 @@ var zhCatalog = Catalog{
 	ProgressDiskUsage:    "磁盘占用",
 	ProgressDiskCapacity: "磁盘容量",
 
-	SectionConnection:   "连接信息",
-	RowLANAddress:       "局域网 IP",
-	RowInterface:        "网络接口",
-	RowDownloaded:       "累计下载",
-	RowUploaded:         "累计上传",
-	SectionStorage:      "存储详情",
-	RowUsed:             "已用",
-	RowFree:             "可用",
-	RowRead:             "读取",
-	RowWrite:            "写入",
-	SectionTopProcesses: "进程排行",
-	ProcessUnitCPU:      "CPU %",
-	ProcessUnitMemory:   "内存",
-	ProcessLoading:      "正在采样进程…",
-	ProcessMeasuring:    "正在测量 CPU 占用…",
-	ProcessUnavailable:  "进程数据暂不可用",
-	ProcessEmpty:        "暂无活跃进程",
+	SectionConnection:    "连接信息",
+	RowLANAddress:        "局域网 IP",
+	RowInterface:         "网络接口",
+	RowDownloaded:        "累计下载",
+	RowUploaded:          "累计上传",
+	NetPinnedOffline:     "已锁定网卡离线",
+	NetSwitchToAuto:      "切回自动",
+	NetUnitToggleTooltip: "切换网速单位",
+	SectionStorage:       "存储详情",
+	SectionVolumes:       "磁盘分区",
+	VolumePrimaryBadge:   "主卷",
+	VolumeFallbackHint:   "已锁定分区不可用，已回退默认主盘",
+	VolumeClickHint:      "点击分区设为主监控卷",
+	RowUsed:              "已用",
+	RowFree:              "可用",
+	RowRead:              "读取",
+	RowWrite:             "写入",
+	SectionTopProcesses:  "进程排行",
+	ProcessUnitCPU:       "CPU %",
+	ProcessUnitMemory:    "内存",
+	ProcessLoading:       "正在采样进程…",
+	ProcessMeasuring:     "正在测量 CPU 占用…",
+	ProcessUnavailable:   "进程数据暂不可用",
+	ProcessEmpty:         "暂无活跃进程",
 
 	SettingsWindowTitle:        "Murmur 偏好设置",
 	SettingsSectionTray:        "菜单栏与托盘图标",
 	SettingsLiveApplyHint:      "修改即时生效",
 	SettingsSectionSampling:    "采样频率",
 	SettingsIntervalCustom:     "自定义",
+	SettingsSectionNetworkDisk: "网络与磁盘",
+	SettingsNetUnitLabel:       "网速单位",
+	SettingsNetAdapterLabel:    "监控网卡",
+	SettingsPrimaryVolumeLabel: "主监控磁盘",
 	SettingsSectionWidgets:     "桌面挂件",
 	SettingsResetPositions:     "重置位置",
 	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
@@ -404,6 +446,22 @@ func (c *Catalog) LanguageLabel(lang model.Language) string {
 		return c.LangZHLabel
 	case model.LangEN:
 		return c.LangENLabel
+	default:
+		return ""
+	}
+}
+
+// NetUnitLabel returns the localized display label for unit, or "" when unit
+// is not a supported [model.NetUnit]. A nil receiver falls back to [EN].
+func (c *Catalog) NetUnitLabel(unit model.NetUnit) string {
+	if c == nil {
+		c = EN
+	}
+	switch unit {
+	case model.NetUnitBytes:
+		return c.NetUnitBytes
+	case model.NetUnitBits:
+		return c.NetUnitBits
 	default:
 		return ""
 	}

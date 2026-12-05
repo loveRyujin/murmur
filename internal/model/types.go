@@ -15,6 +15,9 @@ var ErrInvalidTrayStyle = errors.New("model: invalid tray style")
 // ErrInvalidLanguage indicates an unrecognized or uninitialized [Language].
 var ErrInvalidLanguage = errors.New("model: invalid language")
 
+// ErrInvalidNetUnit indicates an unrecognized or uninitialized [NetUnit].
+var ErrInvalidNetUnit = errors.New("model: invalid network unit")
+
 // TrayStyle selects which compact visualization Murmur renders inside its
 // single 32x32 taskbar status icon.
 //
@@ -236,6 +239,100 @@ func AllLanguages() []Language {
 		LangAuto,
 		LangZH,
 		LangEN,
+	}
+}
+
+// NetUnit selects whether Murmur formats network throughput rates in bytes per
+// second (B/s) or bits per second (bps).
+//
+// The zero value is invalid so uninitialized configuration structs and omitted
+// JSON fields can be distinguished from an explicit user selection.
+type NetUnit uint8
+
+const (
+	_ NetUnit = iota
+	NetUnitBytes
+	NetUnitBits
+)
+
+var (
+	_ encoding.TextMarshaler   = NetUnit(0)
+	_ encoding.TextUnmarshaler = (*NetUnit)(nil)
+)
+
+// Valid reports whether u is one of the supported network throughput units.
+func (u NetUnit) Valid() bool {
+	return u >= NetUnitBytes && u <= NetUnitBits
+}
+
+// String returns the canonical configuration token for u ("bytes" or "bits"),
+// or "unknown" when u is invalid.
+func (u NetUnit) String() string {
+	switch u {
+	case NetUnitBytes:
+		return "bytes"
+	case NetUnitBits:
+		return "bits"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseNetUnit parses a canonical network unit token ("bytes" or "bits"),
+// ignoring surrounding whitespace and ASCII case.
+func ParseNetUnit(s string) (NetUnit, error) {
+	if unit, ok := matchNetUnit(s); ok {
+		return unit, nil
+	}
+	if unit, ok := matchNetUnit(strings.ToLower(strings.TrimSpace(s))); ok {
+		return unit, nil
+	}
+	return 0, fmt.Errorf("%w: %q", ErrInvalidNetUnit, s)
+}
+
+func matchNetUnit(s string) (NetUnit, bool) {
+	switch s {
+	case "bytes":
+		return NetUnitBytes, true
+	case "bits":
+		return NetUnitBits, true
+	default:
+		return 0, false
+	}
+}
+
+// MarshalText implements [encoding.TextMarshaler].
+func (u NetUnit) MarshalText() ([]byte, error) {
+	switch u {
+	case NetUnitBytes:
+		return []byte("bytes"), nil
+	case NetUnitBits:
+		return []byte("bits"), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrInvalidNetUnit, uint8(u))
+	}
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler].
+func (u *NetUnit) UnmarshalText(text []byte) error {
+	if u == nil {
+		return fmt.Errorf("%w: nil receiver", ErrInvalidNetUnit)
+	}
+	parsed, err := ParseNetUnit(string(text))
+	if err != nil {
+		return err
+	}
+	*u = parsed
+	return nil
+}
+
+// AllNetUnits returns all supported network throughput units in canonical
+// display order. A fresh slice is returned on each call so callers cannot
+// mutate shared package state.
+func AllNetUnits() []NetUnit {
+	return []NetUnit{
+		NetUnitBytes,
+		NetUnitBits,
 	}
 }
 

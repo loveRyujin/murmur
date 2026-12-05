@@ -25,6 +25,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"murmur/internal/model"
 )
@@ -60,6 +62,10 @@ const (
 	// MaxConfigBytes caps the maximum size of config.json read into memory (1 MiB)
 	// so corrupt or misdirected files cannot exhaust Murmur's RSS budget.
 	MaxConfigBytes = 1 << 20
+
+	// MaxSelectionBytes caps the UTF-8 byte length of user-selected device
+	// identifiers such as [Config.PinnedNIC] and [Config.PrimaryVolume].
+	MaxSelectionBytes = 128
 
 	staleTempMaxAge = time.Minute
 )
@@ -132,6 +138,33 @@ var loadUnmarshalers = json.JoinUnmarshalers(
 			return errors.ErrUnsupported
 		}
 	}),
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *model.NetUnit) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*dst = model.NetUnitBytes
+			return nil
+		case '"':
+			var raw string
+			if err := json.UnmarshalDecode(dec, &raw); err != nil {
+				return err
+			}
+			parsed, err := model.ParseNetUnit(raw)
+			if err != nil {
+				// Unknown net_unit token (e.g. downgraded from a newer Murmur
+				// release): fall back to NetUnitBytes without discarding other
+				// user settings.
+				*dst = model.NetUnitBytes
+				return nil
+			}
+			*dst = parsed
+			return nil
+		default:
+			return errors.ErrUnsupported
+		}
+	}),
 	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPlacement) error {
 		if dec.PeekKind() == 'n' {
 			// Preserve existing default placement when a widget entry is null
@@ -160,6 +193,9 @@ type Config struct {
 	SampleIntervalMS int                                `json:"sample_interval_ms"`
 	TrayStyle        model.TrayStyle                    `json:"tray_style"`
 	Language         model.Language                     `json:"language"`
+	NetUnit          model.NetUnit                      `json:"net_unit"`
+	PinnedNIC        string                             `json:"pinned_nic"`
+	PrimaryVolume    string                             `json:"primary_volume"`
 	WidgetsLocked    bool                               `json:"widgets_locked"`
 	AutoStart        bool                               `json:"auto_start"`
 	Widgets          map[model.WidgetID]WidgetPlacement `json:"widgets"`
@@ -167,8 +203,9 @@ type Config struct {
 
 // Default returns a fresh, normalized [Config] populated with Murmur's
 // out-of-the-box settings: 1000 ms sampling, [model.StyleBars] tray icon,
-// [model.LangAuto] display language, unlocked widgets, auto-start disabled,
-// and CPU + Memory desktop widgets enabled (Network + Disk disabled).
+// [model.LangAuto] display language, [model.NetUnitBytes] throughput unit,
+// automatic NIC and primary volume selection, unlocked widgets, auto-start
+// disabled, and CPU + Memory desktop widgets enabled (Network + Disk disabled).
 func Default() Config {
 	allIDs := model.AllWidgetIDs()
 	widgets := make(map[model.WidgetID]WidgetPlacement, len(allIDs))
@@ -179,6 +216,7 @@ func Default() Config {
 		SampleIntervalMS: DefaultSampleIntervalMS,
 		TrayStyle:        model.StyleBars,
 		Language:         model.LangAuto,
+		NetUnit:          model.NetUnitBytes,
 		WidgetsLocked:    false,
 		AutoStart:        false,
 		Widgets:          widgets,
@@ -224,6 +262,11 @@ func (c *Config) Normalize() {
 	if !c.Language.Valid() {
 		c.Language = model.LangAuto
 	}
+	if !c.NetUnit.Valid() {
+		c.NetUnit = model.NetUnitBytes
+	}
+	c.PinnedNIC = sanitizeSelection(c.PinnedNIC)
+	c.PrimaryVolume = sanitizeSelection(c.PrimaryVolume)
 
 	allIDs := model.AllWidgetIDs()
 	if c.Widgets == nil {
@@ -262,9 +305,49 @@ func (c Config) Equal(other Config) bool {
 	return c.SampleIntervalMS == other.SampleIntervalMS &&
 		c.TrayStyle == other.TrayStyle &&
 		c.Language == other.Language &&
+		c.NetUnit == other.NetUnit &&
+		c.PinnedNIC == other.PinnedNIC &&
+		c.PrimaryVolume == other.PrimaryVolume &&
 		c.WidgetsLocked == other.WidgetsLocked &&
 		c.AutoStart == other.AutoStart &&
 		maps.Equal(c.Widgets, other.Widgets)
+}
+
+func sanitizeSelection(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+
+	needsRewrite := len(trimmed) > MaxSelectionBytes
+	if !needsRewrite {
+		for _, r := range trimmed {
+			if unicode.IsControl(r) {
+				needsRewrite = true
+				break
+			}
+		}
+	}
+	if !needsRewrite {
+		return trimmed
+	}
+
+	var b strings.Builder
+	b.Grow(min(len(trimmed), MaxSelectionBytes))
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			continue
+		}
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			continue
+		}
+		if b.Len()+n > MaxSelectionBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func normalizeIntervalMS(ms int) int {

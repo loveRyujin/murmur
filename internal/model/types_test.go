@@ -391,3 +391,164 @@ func TestAllLanguages(t *testing.T) {
 		t.Fatalf("AllLanguages() aliased internal backing slice: got %v", got)
 	}
 }
+
+func TestNetUnit_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		unit      model.NetUnit
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", unit: 0, wantValid: false, wantStr: "unknown"},
+		{name: "bytes", unit: model.NetUnitBytes, wantValid: true, wantStr: "bytes"},
+		{name: "bits", unit: model.NetUnitBits, wantValid: true, wantStr: "bits"},
+		{name: "out of range", unit: model.NetUnit(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.unit.Valid(); got != tc.wantValid {
+				t.Fatalf("NetUnit(%d).Valid() = %v, want %v", tc.unit, got, tc.wantValid)
+			}
+			if got := tc.unit.String(); got != tc.wantStr {
+				t.Fatalf("NetUnit(%d).String() = %q, want %q", tc.unit, got, tc.wantStr)
+			}
+		})
+	}
+}
+
+func TestParseNetUnit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.NetUnit
+		wantErr bool
+	}{
+		{name: "canonical bytes", input: "bytes", want: model.NetUnitBytes},
+		{name: "canonical bits", input: "bits", want: model.NetUnitBits},
+		{name: "trimmed uppercase bytes", input: "  BYTES\n", want: model.NetUnitBytes},
+		{name: "mixed case bits", input: " Bits ", want: model.NetUnitBits},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "unknown", wantErr: true},
+		{name: "display suffix rejected", input: "bps", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseNetUnit(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidNetUnit) {
+					t.Fatalf("ParseNetUnit(%q) error = %v, want ErrInvalidNetUnit", tc.input, err)
+				}
+				if got != 0 {
+					t.Fatalf("ParseNetUnit(%q) = %v on error, want 0", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseNetUnit(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseNetUnit(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseNetUnit_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseNetUnit("bytes")
+		_, _ = model.ParseNetUnit("bits")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseNetUnit canonical allocs = %v, want 0", allocs)
+	}
+}
+
+func TestNetUnit_TextAndJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	type sampleConfig struct {
+		NetUnit model.NetUnit `json:"net_unit"`
+	}
+
+	for _, unit := range model.AllNetUnits() {
+		text, err := unit.MarshalText()
+		if err != nil {
+			t.Fatalf("%v.MarshalText() unexpected error: %v", unit, err)
+		}
+
+		var decoded model.NetUnit
+		if err := decoded.UnmarshalText(text); err != nil {
+			t.Fatalf("UnmarshalText(%q) unexpected error: %v", text, err)
+		}
+		if decoded != unit {
+			t.Fatalf("round-trip net unit = %v, want %v", decoded, unit)
+		}
+
+		rawJSON, err := json.Marshal(sampleConfig{NetUnit: unit})
+		if err != nil {
+			t.Fatalf("json.Marshal(%v) unexpected error: %v", unit, err)
+		}
+		var parsed sampleConfig
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal(%s) unexpected error: %v", rawJSON, err)
+		}
+		if parsed.NetUnit != unit {
+			t.Fatalf("JSON round-trip net unit = %v, want %v", parsed.NetUnit, unit)
+		}
+	}
+
+	t.Run("marshal rejects invalid net unit", func(t *testing.T) {
+		t.Parallel()
+		var zero model.NetUnit
+		if _, err := zero.MarshalText(); !errors.Is(err, model.ErrInvalidNetUnit) {
+			t.Fatalf("zero.MarshalText() error = %v, want ErrInvalidNetUnit", err)
+		}
+	})
+
+	t.Run("unmarshal preserves receiver on error and guards nil", func(t *testing.T) {
+		t.Parallel()
+		existing := model.NetUnitBits
+		if err := existing.UnmarshalText([]byte("bogus")); !errors.Is(err, model.ErrInvalidNetUnit) {
+			t.Fatalf("UnmarshalText(bogus) error = %v, want ErrInvalidNetUnit", err)
+		}
+		if existing != model.NetUnitBits {
+			t.Fatalf("receiver mutated on error: got %v, want %v", existing, model.NetUnitBits)
+		}
+
+		var nilPtr *model.NetUnit
+		if err := nilPtr.UnmarshalText([]byte("bytes")); !errors.Is(err, model.ErrInvalidNetUnit) {
+			t.Fatalf("nilPtr.UnmarshalText error = %v, want ErrInvalidNetUnit", err)
+		}
+	})
+}
+
+func TestAllNetUnits(t *testing.T) {
+	t.Parallel()
+
+	all := model.AllNetUnits()
+	want := []model.NetUnit{
+		model.NetUnitBytes,
+		model.NetUnitBits,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllNetUnits() = %v, want %v", all, want)
+	}
+	for _, u := range all {
+		if !u.Valid() {
+			t.Fatalf("AllNetUnits() element %v is not valid", u)
+		}
+	}
+
+	all[0] = 0
+	if got := model.AllNetUnits(); got[0] != model.NetUnitBytes {
+		t.Fatalf("AllNetUnits() aliased internal backing slice: got %v", got)
+	}
+}
