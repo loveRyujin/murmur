@@ -84,27 +84,35 @@ func TestCPUCard_WindowConfigAndIdentity(t *testing.T) {
 	if unpositioned.WindowMode != app.WindowFrameless {
 		t.Errorf("WindowMode = %v, want WindowFrameless", unpositioned.WindowMode)
 	}
-	if !unpositioned.Transparent {
-		t.Error("Transparent = false, want true")
-	}
-	wantClear := app.Color{
-		Red:   float64(theme.PanelBackgroundSolid.Red),
-		Green: float64(theme.PanelBackgroundSolid.Green),
-		Blue:  float64(theme.PanelBackgroundSolid.Blue),
-		Alpha: float64(theme.PanelBackgroundSolid.Alpha),
-	}
-	if unpositioned.ClearColor != wantClear {
-		t.Errorf("ClearColor = %+v, want opaque fallback %+v", unpositioned.ClearColor, wantClear)
-	}
-	if unpositioned.WindowBackdrop == nil {
-		t.Fatal("WindowBackdrop is nil, want non-nil Acrylic/Mica provider")
-	}
-	style := unpositioned.WindowBackdrop()
-	if style.Kind != app.BackdropAcrylic || !style.Dark {
-		t.Errorf("WindowBackdrop() = %+v, want dark BackdropAcrylic", style)
-	}
 	if unpositioned.Origin != nil {
 		t.Errorf("Origin = %+v, want nil when HasPosition is false", unpositioned.Origin)
+	}
+
+	// Verify all four desktop widget cards share the exact transparent R20 window contract.
+	for _, cfg := range []app.Config{
+		unpositioned,
+		widget.NewMemoryCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
+		widget.NewNetworkCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
+		widget.NewDiskCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
+	} {
+		if cfg.WindowMode != app.WindowFrameless {
+			t.Errorf("%s WindowMode = %v, want WindowFrameless", cfg.Title, cfg.WindowMode)
+		}
+		if !cfg.Transparent {
+			t.Errorf("%s Transparent = false, want true", cfg.Title)
+		}
+		if cfg.ClearColor != (app.Color{}) {
+			t.Errorf("%s ClearColor = %+v, want zero-alpha transparent app.Color{}", cfg.Title, cfg.ClearColor)
+		}
+		if cfg.WindowBackdrop != nil {
+			t.Errorf("%s WindowBackdrop is non-nil, want nil on frameless R20 widgets", cfg.Title)
+		}
+		if cfg.OnTransparentChange == nil {
+			t.Errorf("%s OnTransparentChange is nil, want non-nil callback", cfg.Title)
+		}
+		if cfg.OnBackdropChange != nil {
+			t.Errorf("%s OnBackdropChange is non-nil, want nil when WindowBackdrop is nil", cfg.Title)
+		}
 	}
 
 	positioned := card.WindowConfig(config.WidgetPlacement{
@@ -250,25 +258,171 @@ func TestCPUCard_HeadlessLayoutDragAndFallback(t *testing.T) {
 	}
 	assertLayoutCleanAndNamed(t, session)
 
-	// Opaque fallback when transparency or backdrop becomes inactive.
+	// Transparent mode uses WidgetRadius with zero-alpha clear color and no opaque
+	// square backdrop behind the rounded root card.
 	if card.OpaqueFallback() {
 		t.Error("OpaqueFallback() = true initially, want false")
 	}
-	if !card.SetTransparent(false) {
-		t.Error("SetTransparent(false) = false, want true")
+	if got := card.CornerRadius(); got != theme.WidgetRadius {
+		t.Errorf("transparent CornerRadius() = %v, want %v", got, theme.WidgetRadius)
+	}
+	assertCardSurfaceTransitions(t, card, session)
+}
+
+type surfaceCard interface {
+	Title() string
+	OpaqueFallback() bool
+	CornerRadius() float32
+	SetTransparent(active bool) bool
+	SetPreferOpaqueFill(prefer bool) bool
+	WindowConfig(placement config.WidgetPlacement) app.Config
+	PageConfig() ui.PageConfig
+}
+
+func assertCardSurfaceTransitions(t *testing.T, card surfaceCard, session *headless.Session) {
+	t.Helper()
+
+	fullBounds := gfx.Rect{Width: float32(theme.WidgetWidth), Height: float32(theme.WidgetHeight)}
+
+	// 1. Default transparent + translucent fill: zero-alpha clear, R20 rounded root,
+	// no square full-window background behind the rounded card.
+	transSnap := session.Snapshot()
+	if transSnap.Clear != (app.Color{}) {
+		t.Errorf("%s transparent snapshot Clear = %+v, want app.Color{}", card.Title(), transSnap.Clear)
+	}
+	foundRoundedTranslucent := false
+	for _, p := range transSnap.Primitives {
+		if p.Bounds != fullBounds {
+			continue
+		}
+		if p.Radius == 0 && p.Color.Alpha > 0 {
+			t.Errorf("%s transparent snapshot painted square full-window primitive %+v behind R20 card", card.Title(), p)
+		}
+		if p.Radius == theme.WidgetRadius && p.Color == theme.WidgetBackground {
+			foundRoundedTranslucent = true
+		}
+	}
+	if !foundRoundedTranslucent {
+		t.Errorf("%s transparent snapshot missing R20 root primitive with WidgetBackground fill", card.Title())
+	}
+
+	// 2. OS accessibility/personalization solid fill (High Contrast or Transparency Off)
+	// while window transparency stays active: keeps crisp R20 rounded corners with
+	// opaque PanelBackgroundSolid card fill and NO square opaque page background.
+	if !card.SetPreferOpaqueFill(true) {
+		t.Errorf("%s SetPreferOpaqueFill(true) = false, want true", card.Title())
 	}
 	if !card.OpaqueFallback() {
-		t.Error("OpaqueFallback() = false after SetTransparent(false), want true")
+		t.Errorf("%s OpaqueFallback() = false after SetPreferOpaqueFill(true), want true", card.Title())
+	}
+	if got := card.CornerRadius(); got != theme.WidgetRadius {
+		t.Errorf("%s preferOpaqueFill CornerRadius() = %v, want %v", card.Title(), got, theme.WidgetRadius)
 	}
 	if err := session.Frame(); err != nil {
-		t.Fatalf("Frame() in opaque fallback: %v", err)
+		t.Fatalf("%s Frame() in preferOpaqueFill mode: %v", card.Title(), err)
 	}
 	assertLayoutCleanAndNamed(t, session)
-
-	if !card.SetTransparent(true) || card.OpaqueFallback() {
-		t.Error("restoring SetTransparent(true) should clear OpaqueFallback")
+	solidR20Snap := session.Snapshot()
+	insetBounds := gfx.Rect{
+		X:      theme.BorderWidth,
+		Y:      theme.BorderWidth,
+		Width:  float32(theme.WidgetWidth) - 2*theme.BorderWidth,
+		Height: float32(theme.WidgetHeight) - 2*theme.BorderWidth,
 	}
-	if !card.SetBackdropActive(false) || !card.OpaqueFallback() {
-		t.Error("SetBackdropActive(false) should activate OpaqueFallback")
+	foundOuterR20 := false
+	foundRoundedSolid := false
+	for _, p := range solidR20Snap.Primitives {
+		if p.Bounds == fullBounds {
+			if p.Radius == 0 && p.Color.Alpha > 0 {
+				t.Errorf("%s preferOpaqueFill painted square full-window primitive %+v behind R20 card", card.Title(), p)
+			}
+			if p.Radius == theme.WidgetRadius {
+				foundOuterR20 = true
+			}
+			if p.Radius == theme.WidgetRadius && p.Color == theme.PanelBackgroundSolid {
+				foundRoundedSolid = true
+			}
+		}
+		// Viva optimizes opaque bordered rounded rects by painting the inner fill
+		// inset by BorderWidth with Radius = WidgetRadius - BorderWidth.
+		if p.Bounds == insetBounds && p.Radius == theme.WidgetRadius-theme.BorderWidth && p.Color == theme.PanelBackgroundSolid {
+			foundRoundedSolid = true
+		}
+	}
+	if !foundOuterR20 {
+		t.Errorf("%s preferOpaqueFill snapshot missing outer full-window primitive with Radius=%v", card.Title(), theme.WidgetRadius)
+	}
+	if !foundRoundedSolid {
+		t.Errorf("%s preferOpaqueFill snapshot missing rounded PanelBackgroundSolid fill primitive", card.Title())
+	}
+
+	// 3. Non-composited window fallback (OnTransparentChange(false)) flattens radius to 0
+	// so no rounded border is ever drawn inside an opaque square window.
+	if !card.SetTransparent(false) {
+		t.Errorf("%s SetTransparent(false) = false, want true", card.Title())
+	}
+	if !card.OpaqueFallback() {
+		t.Errorf("%s OpaqueFallback() = false after SetTransparent(false), want true", card.Title())
+	}
+	if got := card.CornerRadius(); got != 0 {
+		t.Errorf("%s non-transparent CornerRadius() = %v, want 0", card.Title(), got)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("%s Frame() in non-transparent fallback: %v", card.Title(), err)
+	}
+	assertLayoutCleanAndNamed(t, session)
+	opaqueSnap := session.Snapshot()
+	foundSquareRoot := false
+	for _, p := range opaqueSnap.Primitives {
+		if p.Bounds != fullBounds {
+			continue
+		}
+		if p.Radius != 0 {
+			t.Errorf("%s non-transparent fallback painted rounded full-window primitive Radius=%v, want 0", card.Title(), p.Radius)
+		}
+		if p.Color.Alpha >= 1 {
+			foundSquareRoot = true
+		}
+	}
+	if !foundSquareRoot {
+		t.Errorf("%s non-transparent fallback snapshot missing opaque square full-window root primitive", card.Title())
+	}
+
+	// 4. Restoring window transparency while preferOpaqueFill is still true restores
+	// R20 corners while keeping OpaqueFallback active; clearing preferOpaqueFill then
+	// restores translucent glass mode.
+	if !card.SetTransparent(true) {
+		t.Errorf("%s SetTransparent(true) = false, want true", card.Title())
+	}
+	if got := card.CornerRadius(); got != theme.WidgetRadius {
+		t.Errorf("%s restored transparent CornerRadius() = %v, want %v", card.Title(), got, theme.WidgetRadius)
+	}
+	if !card.OpaqueFallback() {
+		t.Errorf("%s OpaqueFallback() = false while preferOpaqueFill still true", card.Title())
+	}
+	if !card.SetPreferOpaqueFill(false) || card.OpaqueFallback() {
+		t.Errorf("%s clearing SetPreferOpaqueFill(false) should restore translucent mode", card.Title())
+	}
+	if got := card.CornerRadius(); got != theme.WidgetRadius {
+		t.Errorf("%s final CornerRadius() = %v, want %v", card.Title(), got, theme.WidgetRadius)
+	}
+}
+
+func TestAllWidgetCards_CornerRadiusAndOpaqueFallbackHeadless(t *testing.T) {
+	t.Parallel()
+
+	cards := []surfaceCard{
+		widget.NewCPUCard(),
+		widget.NewMemoryCard(),
+		widget.NewNetworkCard(),
+		widget.NewDiskCard(),
+	}
+	for _, card := range cards {
+		t.Run(card.Title(), func(t *testing.T) {
+			t.Parallel()
+			session := openCardHeadless(t, card.WindowConfig(config.WidgetPlacement{Enabled: true}), card.PageConfig())
+			assertLayoutCleanAndNamed(t, session)
+			assertCardSurfaceTransitions(t, card, session)
+		})
 	}
 }

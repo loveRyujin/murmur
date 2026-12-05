@@ -48,12 +48,21 @@ type Runtime interface {
 	Quit()
 }
 
+// appearanceWatcher is optionally implemented by a [Runtime] capable of
+// observing live OS appearance / High Contrast transitions on the UI thread.
+type appearanceWatcher interface {
+	WatchSystemAppearance(changed func()) (stop func())
+}
+
 // VivaRuntime adapts a live [*vivaapp.Application] to [Runtime].
 type VivaRuntime struct {
 	App *vivaapp.Application
 }
 
-var _ Runtime = (*VivaRuntime)(nil)
+var (
+	_ Runtime           = (*VivaRuntime)(nil)
+	_ appearanceWatcher = (*VivaRuntime)(nil)
+)
 
 // NewVivaRuntime wraps a live [*vivaapp.Application] in a [VivaRuntime].
 func NewVivaRuntime(application *vivaapp.Application) *VivaRuntime {
@@ -119,6 +128,16 @@ func (r *VivaRuntime) Quit() {
 		return
 	}
 	r.App.Quit()
+}
+
+// WatchSystemAppearance registers changed to run on Viva's event-loop thread
+// whenever OS appearance or High Contrast settings change, returning an
+// idempotent stop callback.
+func (r *VivaRuntime) WatchSystemAppearance(changed func()) (stop func()) {
+	if r == nil || r.App == nil || changed == nil {
+		return func() {}
+	}
+	return vivaapp.WatchSystemAppearance(changed)
 }
 
 type runtimeWidgetOpener struct {

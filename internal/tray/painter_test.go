@@ -137,6 +137,14 @@ func TestPainter_AllStylesValidPNGAndRegions(t *testing.T) {
 			if bgPix.A < 220 || bgPix.A == 255 {
 				t.Fatalf("%v charcoal pill backdrop at (16,3) = %+v, want ~94%% alpha", style, bgPix)
 			}
+			// Softened 1px inner rim at (16, 1) stays subtly brighter than the
+			// interior charcoal fill without forming a harsh grey outline.
+			// With backdropAlpha=240 (R≈26) and rimAlpha=22 at 0.5 edge coverage
+			// (sa=11), the premultiplied R channel lifts by ~10 (+1..+12 bound).
+			rimPix := img.RGBAAt(16, 1)
+			if rimPix.R <= bgPix.R || rimPix.R-bgPix.R > 12 {
+				t.Fatalf("%v inner rim at (16,1) = %+v vs interior (16,3) = %+v, want subtle softened rim (+1..+12 R)", style, rimPix, bgPix)
+			}
 			if lit := countOpaqueOrTranslucentInRect(img, 0, 0, 31, 31, 1); lit == 0 {
 				t.Fatalf("%v produced a completely blank 32x32 image", style)
 			}
