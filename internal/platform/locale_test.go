@@ -51,6 +51,10 @@ func TestParseLocaleTag(t *testing.T) {
 		{name: "uppercase ZH-CN", raw: "  ZH-CN  ", want: model.LangZH, wantOK: true},
 		{name: "quoted zh-Hans", raw: `"zh-Hans"`, want: model.LangZH, wantOK: true},
 		{name: "bare zh", raw: "zh", want: model.LangZH, wantOK: true},
+		{name: "ISO 639-3 zho", raw: "zho-CN", want: model.LangZH, wantOK: true},
+		{name: "ISO 639-3 cmn", raw: "cmn-Hans-CN", want: model.LangZH, wantOK: true},
+		{name: "ISO 639-3 yue", raw: "yue-Hant-HK", want: model.LangZH, wantOK: true},
+		{name: "ISO 639-3 wuu", raw: "wuu", want: model.LangZH, wantOK: true},
 		{name: "POSIX en_US UTF-8", raw: "en_US.UTF-8", want: model.LangEN, wantOK: true},
 		{name: "BCP47 en-GB", raw: "en-GB", want: model.LangEN, wantOK: true},
 		{name: "non-zh locale ja_JP maps to EN", raw: "ja_JP.UTF-8", want: model.LangEN, wantOK: true},
@@ -60,6 +64,12 @@ func TestParseLocaleTag(t *testing.T) {
 		{name: "POSIX C ignored", raw: "C", want: 0, wantOK: false},
 		{name: "POSIX C.UTF-8 ignored", raw: "C.UTF-8", want: 0, wantOK: false},
 		{name: "POSIX ignored", raw: "POSIX", want: 0, wantOK: false},
+		{name: "macOS UTF-8 encoding ignored", raw: "UTF-8", want: 0, wantOK: false},
+		{name: "UTF8 encoding ignored", raw: "UTF8", want: 0, wantOK: false},
+		{name: "ASCII encoding ignored", raw: "ASCII", want: 0, wantOK: false},
+		{name: "ISO-8859-1 encoding ignored", raw: "ISO-8859-1", want: 0, wantOK: false},
+		{name: "UCS-2 encoding ignored", raw: "UCS-2", want: 0, wantOK: false},
+		{name: "arbitrary long token foobar ignored", raw: "foobar", want: 0, wantOK: false},
 		{name: "numeric malformed ignored", raw: "123_45", want: 0, wantOK: false},
 	}
 
@@ -98,6 +108,24 @@ func TestDetectLanguageFromEnv(t *testing.T) {
 		{
 			name:   "neutral LC_ALL falls through to LANG",
 			env:    map[string]string{"LC_ALL": "C.UTF-8", "LANG": "zh_CN.UTF-8"},
+			want:   model.LangZH,
+			wantOK: true,
+		},
+		{
+			name:   "macOS LC_ALL=UTF-8 falls through to LANG=zh_CN.UTF-8",
+			env:    map[string]string{"LC_ALL": "UTF-8", "LANG": "zh_CN.UTF-8"},
+			want:   model.LangZH,
+			wantOK: true,
+		},
+		{
+			name:   "invalid LC_ALL=foobar falls through to LANG=zh_CN.UTF-8",
+			env:    map[string]string{"LC_ALL": "foobar", "LANG": "zh_CN.UTF-8"},
+			want:   model.LangZH,
+			wantOK: true,
+		},
+		{
+			name:   "charset LC_ALL=ASCII falls through to LANG=zh_CN.UTF-8",
+			env:    map[string]string{"LC_ALL": "ASCII", "LANG": "zh_CN.UTF-8"},
 			want:   model.LangZH,
 			wantOK: true,
 		},

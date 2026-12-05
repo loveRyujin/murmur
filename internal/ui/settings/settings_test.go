@@ -669,6 +669,9 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 	if err := session.Frame(); err != nil {
 		t.Fatalf("ZH Frame() failed: %v", err)
 	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict() failed: %v", err)
+	}
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("ZH layout check failed: %v", err)
 	}

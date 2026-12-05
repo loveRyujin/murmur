@@ -3,7 +3,9 @@ package tray_test
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -1105,5 +1107,46 @@ func TestController_UpdateUnchangedZeroAllocsZH(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("unchanged ZH Update allocs/op = %v, want 0", allocs)
+	}
+}
+
+func TestController_OversizedUTF8TooltipTruncationZeroAllocs(t *testing.T) {
+	snap := sampleSnapshot(42, 68, 420*tray.BytesPerKB, 2.4*tray.BytesPerMB)
+
+	// Build a catalog whose multi-byte Chinese AppName crosses the 128-byte
+	// tooltip buffer boundary at every UTF-8 rune offset (0, 1, 2 bytes).
+	for _, prefix := range []string{"", "a", "ab"} {
+		t.Run("offset_"+prefix, func(t *testing.T) {
+			longCat := *i18n.ZH
+			longCat.AppName = prefix + strings.Repeat("微澜系统状态", 12)
+
+			sink := &fakeStatusItemSink{}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			ctrl.SetCatalog(&longCat)
+			cfg := ctrl.StatusItemConfig(model.StyleBars, snap)
+			ctrl.Attach(sink)
+
+			if !utf8.ValidString(cfg.Tooltip) {
+				t.Fatalf("initial truncated tooltip is invalid UTF-8: %q", cfg.Tooltip)
+			}
+			if len(cfg.Tooltip) == 0 || len(cfg.Tooltip) > 128 {
+				t.Fatalf("len(truncated tooltip) = %d, want in [1, 128]", len(cfg.Tooltip))
+			}
+
+			// Steady-state unchanged updates must recognize the truncated bytes
+			// as identical with 0 allocations and 0 redundant SetTooltip calls.
+			allocs := testing.AllocsPerRun(500, func() {
+				updated, err := ctrl.Update(snap)
+				if err != nil || updated {
+					t.Fatalf("unchanged oversized Update = (%v, %v), want (false, nil)", updated, err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("unchanged oversized Update allocs/op = %v, want 0", allocs)
+			}
+			if sink.setTooltipCalls != 0 {
+				t.Fatalf("unchanged oversized Update called SetTooltip %d times, want 0", sink.setTooltipCalls)
+			}
+		})
 	}
 }

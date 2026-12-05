@@ -29,8 +29,8 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	if widgetW != 232 || theme.WidgetHeight != 130 {
 		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
 	}
-	if theme.SettingsWidth != 480 || theme.SettingsHeight != 548 {
-		t.Fatalf("settings size = %dx%d, want 480x548", theme.SettingsWidth, theme.SettingsHeight)
+	if theme.SettingsWidth != 480 || theme.SettingsHeight != 588 {
+		t.Fatalf("settings size = %dx%d, want 480x588", theme.SettingsWidth, theme.SettingsHeight)
 	}
 	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SettingsGroupRadius != 11 {
 		t.Fatalf("radii = (card=%v widget=%v settings=%v), want (13, 20, 11)",

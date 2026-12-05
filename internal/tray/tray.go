@@ -515,12 +515,13 @@ func (c *Controller) pushIconAndTooltip(rgba []byte, snap collector.Snapshot) er
 }
 
 func (c *Controller) setCachedTooltip(b []byte) {
+	b = truncateUTF8(b, len(c.lastTooltipBytes))
 	c.lastTooltipLen = copy(c.lastTooltipBytes[:], b)
 	c.lastTooltip = string(c.lastTooltipBytes[:c.lastTooltipLen])
 }
 
 func (c *Controller) syncTooltip(snap collector.Snapshot) bool {
-	next := c.formatTooltipBuf(snap)
+	next := truncateUTF8(c.formatTooltipBuf(snap), len(c.lastTooltipBytes))
 	if bytes.Equal(c.lastTooltipBytes[:c.lastTooltipLen], next) {
 		return false
 	}
@@ -532,6 +533,54 @@ func (c *Controller) syncTooltip(snap collector.Snapshot) bool {
 		c.pendingTooltip = true
 	}
 	return true
+}
+
+// truncateUTF8 returns the longest valid UTF-8 prefix of b whose byte length
+// does not exceed maxBytes without allocating.
+func truncateUTF8(b []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return b[:0]
+	}
+	if len(b) > maxBytes {
+		b = b[:maxBytes]
+	}
+	i := len(b)
+	for i > 0 && !utf8.RuneStart(b[i-1]) {
+		i--
+	}
+	if i == 0 {
+		return b[:0]
+	}
+	start := i - 1
+	r, size := utf8.DecodeRune(b[start:])
+	if r == utf8.RuneError && size == 1 && !utf8.FullRune(b[start:]) {
+		return b[:start]
+	}
+	return b
+}
+
+func appendBoundedString(dst []byte, s string, limit int) []byte {
+	rem := limit - len(dst)
+	if rem <= 0 {
+		return dst
+	}
+	if len(s) > rem {
+		s = s[:rem]
+	}
+	return append(dst, s...)
+}
+
+func appendBoundedInt(dst []byte, v int64, limit int) []byte {
+	var scratch [24]byte
+	num := strconv.AppendInt(scratch[:0], v, 10)
+	rem := limit - len(dst)
+	if rem <= 0 {
+		return dst
+	}
+	if len(num) > rem {
+		num = num[:rem]
+	}
+	return append(dst, num...)
 }
 
 func (c *Controller) ensurePainter() *Painter {
@@ -559,20 +608,34 @@ func (c *Controller) catalog() *i18n.Catalog {
 func (c *Controller) formatTooltipBuf(snap collector.Snapshot) []byte {
 	cat := c.catalog()
 	buf := c.tooltipBuf[:0]
-	buf = append(buf, cat.AppName...)
-	buf = append(buf, " — "...)
-	buf = append(buf, cat.TooltipCPULabel...)
-	buf = append(buf, ' ')
-	buf = strconv.AppendInt(buf, int64(quantizePercent(snap.CPU.TotalPercent)), 10)
-	buf = append(buf, "% · "...)
-	buf = append(buf, cat.TooltipMemoryLabel...)
-	buf = append(buf, ' ')
-	buf = strconv.AppendInt(buf, int64(quantizePercent(snap.Memory.UsedPercent)), 10)
-	buf = append(buf, "% · "...)
-	buf = appendCompactRateTrimmed(buf, '↑', snap.Network.UploadBytesPerSec)
-	buf = append(buf, ' ')
-	buf = appendCompactRateTrimmed(buf, '↓', snap.Network.DownloadBytesPerSec)
-	return buf
+	buf = appendBoundedString(buf, cat.AppName, tooltipBufCap)
+	buf = appendBoundedString(buf, " — ", tooltipBufCap)
+	buf = appendBoundedString(buf, cat.TooltipCPULabel, tooltipBufCap)
+	buf = appendBoundedString(buf, " ", tooltipBufCap)
+	buf = appendBoundedInt(buf, int64(quantizePercent(snap.CPU.TotalPercent)), tooltipBufCap)
+	buf = appendBoundedString(buf, "% · ", tooltipBufCap)
+	buf = appendBoundedString(buf, cat.TooltipMemoryLabel, tooltipBufCap)
+	buf = appendBoundedString(buf, " ", tooltipBufCap)
+	buf = appendBoundedInt(buf, int64(quantizePercent(snap.Memory.UsedPercent)), tooltipBufCap)
+	buf = appendBoundedString(buf, "% · ", tooltipBufCap)
+	var rateScratch [16]byte
+	up := appendCompactRateTrimmed(rateScratch[:0], '↑', snap.Network.UploadBytesPerSec)
+	buf = appendBoundedBytes(buf, up, tooltipBufCap)
+	buf = appendBoundedString(buf, " ", tooltipBufCap)
+	down := appendCompactRateTrimmed(rateScratch[:0], '↓', snap.Network.DownloadBytesPerSec)
+	buf = appendBoundedBytes(buf, down, tooltipBufCap)
+	return truncateUTF8(buf, tooltipBufCap)
+}
+
+func appendBoundedBytes(dst, src []byte, limit int) []byte {
+	rem := limit - len(dst)
+	if rem <= 0 {
+		return dst
+	}
+	if len(src) > rem {
+		src = src[:rem]
+	}
+	return append(dst, src...)
 }
 
 func appendCompactRateTrimmed(dst []byte, arrow rune, bytesPerSec float64) []byte {

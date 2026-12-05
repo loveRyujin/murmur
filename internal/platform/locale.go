@@ -51,8 +51,9 @@ func detectLanguageFromEnv(getenv func(string) string) (model.Language, bool) {
 
 // parseLocaleTag parses a POSIX or BCP 47 locale tag (such as "zh_CN.UTF-8",
 // "zh-Hans-CN", "en_US.UTF-8", or "ja-JP") into a concrete [model.Language].
-// Empty, malformed, or neutral POSIX ("C", "POSIX") tags return (0, false) so
-// callers can try lower-priority fallbacks.
+// Empty, malformed, charset-only ("UTF-8", "ISO-8859-1", "ASCII"), or neutral
+// POSIX ("C", "POSIX") tags return (0, false) so callers can try lower-priority
+// fallbacks.
 func parseLocaleTag(raw string) (model.Language, bool) {
 	tag := strings.TrimSpace(raw)
 	tag = strings.Trim(tag, `"'`)
@@ -71,13 +72,30 @@ func parseLocaleTag(raw string) (model.Language, bool) {
 	if idx := strings.IndexAny(tag, "-_"); idx >= 0 {
 		primary = tag[:idx]
 	}
-	if len(primary) < 2 || len(primary) > 8 || !isAllASCIIAlpha(primary) {
+	if (len(primary) != 2 && len(primary) != 3) || !isAllASCIIAlpha(primary) {
 		return 0, false
 	}
-	if strings.EqualFold(primary, "zh") {
+	if isNonLanguageLocaleToken(primary) {
+		return 0, false
+	}
+	if isChinesePrimarySubtag(primary) {
 		return model.LangZH, true
 	}
 	return model.LangEN, true
+}
+
+func isNonLanguageLocaleToken(primary string) bool {
+	return strings.EqualFold(primary, "utf") ||
+		strings.EqualFold(primary, "ucs") ||
+		strings.EqualFold(primary, "iso")
+}
+
+func isChinesePrimarySubtag(primary string) bool {
+	return strings.EqualFold(primary, "zh") ||
+		strings.EqualFold(primary, "zho") ||
+		strings.EqualFold(primary, "cmn") ||
+		strings.EqualFold(primary, "yue") ||
+		strings.EqualFold(primary, "wuu")
 }
 
 // parseAppleLanguagesOutput parses the plist array output of
