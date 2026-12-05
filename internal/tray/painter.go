@@ -25,7 +25,7 @@ const (
 
 	initialPNGCap = 2048
 	backdropAlpha = 240 // ~94% neutral charcoal pill opacity
-	rimAlpha      = 36  // ~14% subtle 1px specular inner rim
+	rimAlpha      = 22  // ~9% soft 1px specular inner rim
 	trackAlpha    = 36  // ~14% subtle white capsule/ring track
 
 	// Bar capsule vertical span inside the 32x32 charcoal pill (y=5..27, 22px tall).
