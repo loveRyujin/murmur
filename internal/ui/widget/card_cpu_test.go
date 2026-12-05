@@ -54,8 +54,9 @@ func TestWindowTitle(t *testing.T) {
 		{name: "memory", id: model.WidgetMemory, want: widget.TitleMemory, valid: true},
 		{name: "network", id: model.WidgetNetwork, want: widget.TitleNetwork, valid: true},
 		{name: "disk", id: model.WidgetDisk, want: widget.TitleDisk, valid: true},
+		{name: "gpu", id: model.WidgetGPU, want: widget.TitleGPU, valid: true},
 		{name: "empty", id: "", want: "", valid: false},
-		{name: "unknown", id: model.WidgetID("gpu"), want: "", valid: false},
+		{name: "unknown", id: model.WidgetID("temp"), want: "", valid: false},
 	}
 
 	for _, tt := range tests {
@@ -88,12 +89,13 @@ func TestCPUCard_WindowConfigAndIdentity(t *testing.T) {
 		t.Errorf("Origin = %+v, want nil when HasPosition is false", unpositioned.Origin)
 	}
 
-	// Verify all four desktop widget cards share the exact transparent R20 window contract.
+	// Verify all five desktop widget cards share the exact transparent R20 window contract.
 	for _, cfg := range []app.Config{
 		unpositioned,
 		widget.NewMemoryCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
 		widget.NewNetworkCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
 		widget.NewDiskCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
+		widget.NewGPUCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
 	} {
 		if cfg.WindowMode != app.WindowFrameless {
 			t.Errorf("%s WindowMode = %v, want WindowFrameless", cfg.Title, cfg.WindowMode)
@@ -416,6 +418,7 @@ func TestAllWidgetCards_CornerRadiusAndOpaqueFallbackHeadless(t *testing.T) {
 		widget.NewMemoryCard(),
 		widget.NewNetworkCard(),
 		widget.NewDiskCard(),
+		widget.NewGPUCard(),
 	}
 	for _, card := range cards {
 		t.Run(card.Title(), func(t *testing.T) {

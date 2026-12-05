@@ -24,8 +24,9 @@ const (
 	segTrackRadius       float32 = 9
 	segItemRadius        float32 = 7
 	pillRadius           float32 = 999
-	overviewChartHeight  float32 = 58
+	overviewChartHeight  float32 = 42
 	cpuDetailChartHeight float32 = 78
+	gpuDetailChartHeight float32 = 82
 	memDetailChartHeight float32 = 64
 	dualDetailChartH     float32 = 92
 	netDetailChartH      float32 = 68
@@ -167,7 +168,10 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 
 func (p *Panel) renderAllTab(c ui.C) {
 	p.renderOverviewCPUTile(c)
-	p.renderOverviewMemoryTile(c)
+	ui.Row(c).FillWidth().Items(ui.Stretch).Gap(theme.SectionGap).Children(func() {
+		p.renderOverviewMemoryTile(c)
+		p.renderOverviewGPUTile(c)
+	})
 	ui.Row(c).FillWidth().Grow(1).Gap(theme.SectionGap).Children(func() {
 		p.renderOverviewNetworkTile(c)
 		p.renderOverviewDiskTile(c)
@@ -182,7 +186,7 @@ func (p *Panel) renderOverviewBatteryStrip(c ui.C) {
 	ui.Row(c).
 		FillWidth().
 		PadX(tilePadX).
-		PadY(8).
+		PadY(7).
 		Gap(10).
 		Items(ui.Center).
 		Radius(theme.CardRadius).
@@ -264,7 +268,7 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 
 func (p *Panel) renderOverviewMemoryTile(c ui.C) {
 	cat := p.catalog()
-	if clickableTile(c, cat.OpenMemTab, func() {
+	if clickableHalfTile(c, cat.OpenMemTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
 			ui.Text(c, cat.MetricMemory).
 				FontSize(tileTitleFontSize).
@@ -286,21 +290,70 @@ func (p *Panel) renderOverviewMemoryTile(c ui.C) {
 			Height(theme.ProgressTrackHeight).
 			Label(cat.ProgressMemoryUsage)
 
-		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+		ui.Column(c).FillWidth().Gap(tightGap).Children(func() {
 			ui.Text(c, p.memOfText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
 				Color(theme.TextSecondary).
-				Grow(1).
 				Ellipsis()
 
 			ui.Text(c, p.swapPercentText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.TextMuted)
+				Color(theme.TextMuted).
+				Ellipsis()
 		})
 	}).Clicked() {
 		p.SetTab(TabMem)
+	}
+}
+
+func (p *Panel) renderOverviewGPUTile(c ui.C) {
+	cat := p.catalog()
+	if clickableHalfTile(c, cat.OpenGPUTab, func() {
+		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
+			ui.Text(c, cat.MetricGPU).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(theme.TextPrimary)
+
+			ui.Spacer(c)
+
+			ui.Text(c, p.gpuPercentText).
+				FontSize(midMetricFontSize).
+				Bold().
+				Mono().
+				Color(p.gpuHeroColor)
+		})
+
+		var barFrac float32
+		if p.gpuAvailable {
+			if p.gpuHasDedicatedVRAM {
+				barFrac = p.gpuVRAMPercent / 100
+			} else {
+				barFrac = p.gpuPercent / 100
+			}
+		}
+		gpuProgressBar(c, cat.ProgressVRAMUsage, barFrac, p.gpuVRAMLevel)
+
+		ui.Column(c).FillWidth().Gap(tightGap).Children(func() {
+			nameCol := theme.TextSecondary
+			if !p.gpuAvailable {
+				nameCol = theme.TextMuted
+			}
+			ui.Text(c, p.gpuNameText).
+				FontSize(theme.CaptionFontSize).
+				Color(nameCol).
+				Ellipsis()
+
+			ui.Text(c, p.gpuVRAMShortText).
+				FontSize(theme.CaptionFontSize).
+				Mono().
+				Color(theme.TextMuted).
+				Ellipsis()
+		})
+	}).Clicked() {
+		p.SetTab(TabGPU)
 	}
 }
 
@@ -441,6 +494,100 @@ func (p *Panel) renderCPUTab(c ui.C) {
 	})
 
 	p.renderProcessTile(c, cat.ProcessUnitCPU, p.cpuProcs[:p.cpuProcCount], theme.LoadNormalColor, theme.AccentUpload, true)
+}
+
+func (p *Panel) renderGPUTab(c ui.C) {
+	cat := p.catalog()
+	if !p.gpuAvailable {
+		growingCard(c, func() {
+			ui.Text(c, cat.MetricGPU).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(theme.TextPrimary)
+
+			ui.Column(c).FillWidth().Grow(1).Justify(ui.Center).Items(ui.Center).Children(func() {
+				ui.Text(c, cat.GPUUnavailable).
+					FontSize(rowTextFontSize).
+					Color(theme.TextMuted)
+			})
+		})
+		return
+	}
+
+	panelCard(c, func() {
+		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
+			ui.Text(c, cat.MetricGPU).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(theme.TextPrimary).
+				Shrink(0)
+
+			if p.gpuTypeText != "" {
+				ui.Text(c, p.gpuTypeText).
+					FontSize(theme.CaptionFontSize).
+					Color(theme.TextMuted).
+					Shrink(1).
+					Ellipsis()
+			}
+
+			ui.Spacer(c)
+
+			ui.Text(c, p.gpuPercent1DP).
+				FontSize(theme.MetricFontSize).
+				Bold().
+				Mono().
+				Color(p.gpuHeroColor1DP).
+				Shrink(0)
+		})
+
+		if p.gpuAdapterCount > 1 || p.pinnedGPU != "" {
+			prevGPU := p.selectedGPU
+			changed := ui.Select(
+				c.Key("gpu-adapter"),
+				&p.selectedGPU,
+				p.gpuChoicesBuf[:p.gpuChoiceCount],
+				p.gpuLabelFn,
+			).
+				FillWidth().
+				Label(cat.SettingsGPUAdapterLabel).
+				Changed()
+			if changed || p.selectedGPU != prevGPU {
+				p.selectGPUFromUI(p.selectedGPU)
+			}
+		} else {
+			ui.Text(c, p.gpuNameText).
+				FontSize(theme.CaptionFontSize).
+				Color(theme.TextSecondary).
+				Ellipsis()
+		}
+
+		chart.View(c, cat.ChartGPUHistory, p.gpuChart).
+			FillWidth().
+			Height(gpuDetailChartHeight)
+	})
+
+	growingCard(c, func() {
+		ui.Text(c, cat.SectionGPUDetails).
+			FontSize(tileTitleFontSize).
+			Bold().
+			Color(theme.TextPrimary)
+
+		if p.gpuHasDedicatedVRAM {
+			gpuProgressBar(c, cat.ProgressVRAMUsage, p.gpuVRAMPercent/100, p.gpuVRAMLevel)
+		}
+
+		ui.Column(c).FillWidth().Children(func() {
+			renderDetailRow(c, cat.RowGPUAdapter, p.gpuNameText, true)
+			memLabel := cat.RowGPUMemory
+			if p.gpuHasDedicatedVRAM {
+				memLabel = cat.RowVRAM
+			}
+			renderDetailRow(c, memLabel, p.gpuVRAMText, p.gpuHasShared)
+			if p.gpuHasShared {
+				renderDetailRow(c, cat.RowSharedMemory, p.gpuSharedText, false)
+			}
+		})
+	})
 }
 
 func (p *Panel) renderMemTab(c ui.C) {
@@ -997,6 +1144,21 @@ func diskProgressBar(c ui.C, label string, fraction float32, level theme.LoadLev
 	}
 }
 
+func gpuProgressBar(c ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {
+	bar := ui.Progress(c, fraction).
+		Label(label).
+		FillWidth().
+		Height(theme.ProgressTrackHeight)
+	switch level {
+	case theme.LoadWarning:
+		return bar.Status(ui.StatusWarning)
+	case theme.LoadCritical:
+		return bar.Status(ui.StatusDanger)
+	default:
+		return bar.Status(ui.StatusDefault)
+	}
+}
+
 func renderHairline(c ui.C) {
 	ui.Container(c).FillWidth().Height(1).Background(hairlineDivider)
 }
@@ -1063,6 +1225,26 @@ func clickableTile(c ui.C, label string, body func()) ui.Box {
 	var hit ui.Box
 	ui.Stack(c).FillWidth().Children(func() {
 		panelCard(c, body)
+		hit = ui.ButtonBase(c, label).
+			Fill().
+			Radius(theme.CardRadius).
+			Hover(ui.Look{}.Background(ui.RGBA(255, 255, 255, 0.045)))
+	})
+	return hit
+}
+
+func clickableHalfTile(c ui.C, label string, body func()) ui.Box {
+	var hit ui.Box
+	ui.Stack(c).Basis(0).Grow(1).Children(func() {
+		ui.Column(c).
+			FillWidth().
+			PadX(tilePadX).
+			PadY(8).
+			Gap(4).
+			Radius(theme.CardRadius).
+			Background(theme.CardBackground).
+			Border(theme.BorderWidth, theme.BorderSubtle).
+			Children(body)
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).

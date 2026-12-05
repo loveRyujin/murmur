@@ -35,6 +35,14 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 			ReadBytesPerSec:  64000,
 			WriteBytesPerSec: 16000,
 		},
+		GPU: collector.GPUMetrics{
+			Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+				{ID: "gpu-0", Name: "RTX 4070", UtilPercent: 33.5, Valid: true},
+			},
+			Count:       1,
+			ActiveIndex: 0,
+			Available:   true,
+		},
 	}
 	store.Ingest(&snap1)
 
@@ -44,6 +52,9 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 	}
 	if got.CPU.TotalPercent != 42.5 {
 		t.Errorf("Latest CPU = %v, want 42.5", got.CPU.TotalPercent)
+	}
+	if v, ok := store.GPUHistory().Latest(); !ok || v != 33.5 {
+		t.Errorf("GPUHistory().Latest() = (%v, %v), want (33.5, true)", v, ok)
 	}
 	if store.SampleCount() != 1 {
 		t.Errorf("SampleCount() = %d, want 1", store.SampleCount())
@@ -88,13 +99,17 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 	if v, ok := store.DiskWriteHistory().Latest(); !ok || v != 0 {
 		t.Errorf("DiskWriteHistory().Latest() = (%v, %v), want (0, true)", v, ok)
 	}
+	if v, ok := store.GPUHistory().Latest(); !ok || v != 0 {
+		t.Errorf("GPUHistory().Latest() when unavailable = (%v, %v), want (0, true)", v, ok)
+	}
 
 	views := store.HistoryViews()
-	if views.CPU != store.CPUHistory() || views.Download != store.NetDownHistory() || views.Upload != store.NetUpHistory() {
+	if views.CPU != store.CPUHistory() || views.GPU != store.GPUHistory() || views.Download != store.NetDownHistory() || views.Upload != store.NetUpHistory() {
 		t.Fatal("HistoryViews() pointers do not match store ring buffers")
 	}
 	panelViews := store.PanelHistoryViews()
 	if panelViews.CPU != store.CPUHistory() ||
+		panelViews.GPU != store.GPUHistory() ||
 		panelViews.Memory != store.MemoryHistory() ||
 		panelViews.Download != store.NetDownHistory() ||
 		panelViews.Upload != store.NetUpHistory() ||
@@ -111,6 +126,14 @@ func TestMetricsStoreIngestZeroAllocs(t *testing.T) {
 		Network: collector.NetworkMetrics{
 			DownloadBytesPerSec: 1_500_000,
 			UploadBytesPerSec:   250_000,
+		},
+		GPU: collector.GPUMetrics{
+			Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+				{ID: "gpu-0", Name: "RTX 4070", UtilPercent: 48.0, Valid: true},
+			},
+			Count:       1,
+			ActiveIndex: 0,
+			Available:   true,
 		},
 	}
 	store.Ingest(&snap)

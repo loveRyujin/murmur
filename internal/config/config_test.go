@@ -41,6 +41,9 @@ func TestDefault(t *testing.T) {
 	if cfg.PrimaryVolume != "" {
 		t.Fatalf("PrimaryVolume = %q, want empty", cfg.PrimaryVolume)
 	}
+	if cfg.PinnedGPU != "" {
+		t.Fatalf("PinnedGPU = %q, want empty", cfg.PinnedGPU)
+	}
 	if cfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked = true, want false")
 	}
@@ -61,6 +64,7 @@ func TestDefault(t *testing.T) {
 		model.WidgetMemory:  true,
 		model.WidgetNetwork: false,
 		model.WidgetDisk:    false,
+		model.WidgetGPU:     false,
 	}
 	for _, id := range allIDs {
 		got, ok := cfg.Widgets[id]
@@ -154,6 +158,7 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnit(250),
 				PinnedNIC:        " \x00en0\t\x7f\n ",
 				PrimaryVolume:    " \x1f/Volumes/Media\x07 ",
+				PinnedGPU:        " \x000x0000000000012345\t\x7f\n ",
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -165,6 +170,7 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnitBytes,
 				PinnedNIC:        "en0",
 				PrimaryVolume:    "/Volumes/Media",
+				PinnedGPU:        "0x0000000000012345",
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -179,6 +185,7 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "  " + strings.Repeat("a", 200) + "  ",
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", 50),
+				PinnedGPU:        "  " + strings.Repeat("g", 180) + "\x01  ",
 				Widgets:          config.Default().Widgets,
 			},
 			want: config.Config{
@@ -188,6 +195,7 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        strings.Repeat("a", config.MaxSelectionBytes),
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", (config.MaxSelectionBytes-len("/Volumes/"))/3),
+				PinnedGPU:        strings.Repeat("g", config.MaxSelectionBytes),
 				Widgets:          config.Default().Widgets,
 			},
 		},
@@ -200,12 +208,14 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
+				PinnedGPU:        "luid:00000000:00012345",
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
-					model.WidgetCPU:       {Enabled: false, X: -100000, Y: 100000, HasPosition: true},
-					model.WidgetNetwork:   {Enabled: true, X: 32767, Y: -32768, HasPosition: true},
-					model.WidgetID(""):    {Enabled: true, X: 10, Y: 20, HasPosition: true},
-					model.WidgetID("gpu"): {Enabled: true, X: 50, Y: 60, HasPosition: true},
-					model.WidgetID("CPU"): {Enabled: true, X: 70, Y: 80, HasPosition: true},
+					model.WidgetCPU:        {Enabled: false, X: -100000, Y: 100000, HasPosition: true},
+					model.WidgetNetwork:    {Enabled: true, X: 32767, Y: -32768, HasPosition: true},
+					model.WidgetGPU:        {Enabled: true, X: 50, Y: 60, HasPosition: true},
+					model.WidgetID(""):     {Enabled: true, X: 10, Y: 20, HasPosition: true},
+					model.WidgetID("temp"): {Enabled: true, X: 50, Y: 60, HasPosition: true},
+					model.WidgetID("CPU"):  {Enabled: true, X: 70, Y: 80, HasPosition: true},
 				},
 			},
 			want: config.Config{
@@ -215,11 +225,13 @@ func TestConfig_Normalize(t *testing.T) {
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
+				PinnedGPU:        "luid:00000000:00012345",
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:     {Enabled: false, X: config.MinWidgetCoord, Y: config.MaxWidgetCoord, HasPosition: true},
 					model.WidgetMemory:  {Enabled: true},
 					model.WidgetNetwork: {Enabled: true, X: config.MaxWidgetCoord, Y: config.MinWidgetCoord, HasPosition: true},
 					model.WidgetDisk:    {Enabled: false},
+					model.WidgetGPU:     {Enabled: true, X: 50, Y: 60, HasPosition: true},
 				},
 			},
 		},
@@ -354,16 +366,17 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 		},
 		{
 			name: "null widgets, null sample_interval_ms, null tray_style, null language, and null net_unit restore canonical defaults",
-			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "widgets": null}`,
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "pinned_gpu": null, "widgets": null}`,
 			want: config.Default(),
 		},
 		{
-			name: "explicit net_unit, pinned_nic, and primary_volume parse and sanitize",
-			raw:  `{"net_unit": "  BITS ", "pinned_nic": "  en0\u0000 ", "primary_volume": "  /Volumes/Data\u001f "}`,
+			name: "explicit net_unit, pinned_nic, primary_volume, and pinned_gpu parse and sanitize",
+			raw:  `{"net_unit": "  BITS ", "pinned_nic": "  en0\u0000 ", "primary_volume": "  /Volumes/Data\u001f ", "pinned_gpu": "  0x100000691\u0007 "}`,
 			want: modifyDefault(func(c *config.Config) {
 				c.NetUnit = model.NetUnitBits
 				c.PinnedNIC = "en0"
 				c.PrimaryVolume = "/Volumes/Data"
+				c.PinnedGPU = "0x100000691"
 			}),
 		},
 		{
@@ -458,7 +471,7 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 				"future_unknown_field": "ignored",
 				"widgets": {
 					"cpu": {"enabled": true, "x": 999999, "y": -999999, "has_position": true},
-					"gpu": {"enabled": true, "x": 100, "y": 100, "has_position": true}
+					"temp": {"enabled": true, "x": 100, "y": 100, "has_position": true}
 				}
 			}`,
 			want: modifyDefault(func(c *config.Config) {
@@ -524,6 +537,7 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		{name: "boolean net_unit rejected", payload: []byte(`{"net_unit": true}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric pinned_nic rejected", payload: []byte(`{"pinned_nic": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric primary_volume rejected", payload: []byte(`{"primary_volume": 42}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric pinned_gpu rejected", payload: []byte(`{"pinned_gpu": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "non-object widget placement rejected", payload: []byte(`{"widgets": {"cpu": 123}}`), wantErrIs: config.ErrCorrupt},
 		{name: "trailing garbage", payload: []byte(`{"auto_start": true} trailing`), wantErrIs: config.ErrCorrupt},
 		{name: "duplicate JSON keys", payload: []byte(`{"auto_start": true, "auto_start": false}`), wantErrIs: config.ErrCorrupt},
@@ -655,9 +669,9 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "sub", "Murmur")
 	callerWidgets := map[model.WidgetID]config.WidgetPlacement{
-		model.WidgetCPU:       {Enabled: false, X: -50000, Y: 50000, HasPosition: true},
-		model.WidgetDisk:      {Enabled: true, X: 320, Y: 640, HasPosition: true},
-		model.WidgetID("gpu"): {Enabled: true, X: 10, Y: 20, HasPosition: true},
+		model.WidgetCPU:        {Enabled: false, X: -50000, Y: 50000, HasPosition: true},
+		model.WidgetDisk:       {Enabled: true, X: 320, Y: 640, HasPosition: true},
+		model.WidgetID("temp"): {Enabled: true, X: 10, Y: 20, HasPosition: true},
 	}
 	rawCfg := config.Config{
 		SampleIntervalMS: 999999,
@@ -672,7 +686,7 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	}
 
 	// Save must not mutate the caller's map in place.
-	if _, exists := callerWidgets[model.WidgetID("gpu")]; !exists {
+	if _, exists := callerWidgets[model.WidgetID("temp")]; !exists {
 		t.Fatal("Save mutated caller's Widgets map by deleting unknown key")
 	}
 	if callerWidgets[model.WidgetCPU].X != -50000 {
@@ -700,8 +714,8 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	if !bytes.Contains(firstBytes, []byte("\n  \"sample_interval_ms\": 10000,")) {
 		t.Fatalf("%s is not 2-space indented as expected:\n%s", config.FileName, firstBytes)
 	}
-	if bytes.Contains(firstBytes, []byte(`"gpu"`)) {
-		t.Fatalf("%s persisted pruned unknown widget key 'gpu':\n%s", config.FileName, firstBytes)
+	if bytes.Contains(firstBytes, []byte(`"temp"`)) {
+		t.Fatalf("%s persisted pruned unknown widget key 'temp':\n%s", config.FileName, firstBytes)
 	}
 
 	loaded, err := config.Load(dir)
@@ -738,6 +752,7 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	updated.NetUnit = model.NetUnitBits
 	updated.PinnedNIC = "en0"
 	updated.PrimaryVolume = "/Volumes/Work"
+	updated.PinnedGPU = "0x100000691"
 	if err := config.Save(dir, updated); err != nil {
 		t.Fatalf("third Save(%q): %v", dir, err)
 	}

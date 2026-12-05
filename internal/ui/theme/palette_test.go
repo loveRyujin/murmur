@@ -20,11 +20,11 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 		panelWFlt float32 = theme.PanelWidth
 		panelHFlt float32 = theme.PanelHeight
 	)
-	if panelWInt != 352 || panelHInt != 522 {
-		t.Fatalf("panel size = %dx%d, want 352x522", panelWInt, panelHInt)
+	if panelWInt != 384 || panelHInt != 522 {
+		t.Fatalf("panel size = %dx%d, want 384x522", panelWInt, panelHInt)
 	}
-	if panelWFlt != 352 || panelHFlt != 522 {
-		t.Fatalf("panel float size = %vx%v, want 352x522", panelWFlt, panelHFlt)
+	if panelWFlt != 384 || panelHFlt != 522 {
+		t.Fatalf("panel float size = %vx%v, want 384x522", panelWFlt, panelHFlt)
 	}
 	if widgetW != 232 || theme.WidgetHeight != 130 {
 		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)

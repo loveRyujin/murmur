@@ -192,8 +192,9 @@ func TestWidgetID_ValidAndAllWidgetIDs(t *testing.T) {
 		{name: "memory", id: model.WidgetMemory, wantValid: true, wantStr: "memory"},
 		{name: "network", id: model.WidgetNetwork, wantValid: true, wantStr: "network"},
 		{name: "disk", id: model.WidgetDisk, wantValid: true, wantStr: "disk"},
+		{name: "gpu", id: model.WidgetGPU, wantValid: true, wantStr: "gpu"},
 		{name: "uppercase rejected", id: "CPU", wantValid: false, wantStr: "CPU"},
-		{name: "unknown rejected", id: "gpu", wantValid: false, wantStr: "gpu"},
+		{name: "unknown rejected", id: "temp", wantValid: false, wantStr: "temp"},
 	}
 
 	for _, tc := range tests {
@@ -214,6 +215,7 @@ func TestWidgetID_ValidAndAllWidgetIDs(t *testing.T) {
 		model.WidgetMemory,
 		model.WidgetNetwork,
 		model.WidgetDisk,
+		model.WidgetGPU,
 	}
 	if !slices.Equal(all, want) {
 		t.Fatalf("AllWidgetIDs() = %v, want %v", all, want)
@@ -222,6 +224,62 @@ func TestWidgetID_ValidAndAllWidgetIDs(t *testing.T) {
 	all[0] = "tampered"
 	if got := model.AllWidgetIDs(); got[0] != model.WidgetCPU {
 		t.Fatalf("AllWidgetIDs() aliased internal backing slice: got %v", got)
+	}
+}
+
+func TestParseWidgetID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.WidgetID
+		wantErr bool
+	}{
+		{name: "canonical cpu", input: "cpu", want: model.WidgetCPU},
+		{name: "canonical memory", input: "memory", want: model.WidgetMemory},
+		{name: "canonical network", input: "network", want: model.WidgetNetwork},
+		{name: "canonical disk", input: "disk", want: model.WidgetDisk},
+		{name: "canonical gpu", input: "gpu", want: model.WidgetGPU},
+		{name: "trimmed uppercase gpu", input: "  GPU\n", want: model.WidgetGPU},
+		{name: "mixed case memory", input: " Memory ", want: model.WidgetMemory},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "temp", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseWidgetID(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidWidgetID) {
+					t.Fatalf("ParseWidgetID(%q) error = %v, want ErrInvalidWidgetID", tc.input, err)
+				}
+				if got != "" {
+					t.Fatalf("ParseWidgetID(%q) = %q on error, want empty", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseWidgetID(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseWidgetID(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseWidgetID_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseWidgetID("cpu")
+		_, _ = model.ParseWidgetID("memory")
+		_, _ = model.ParseWidgetID("network")
+		_, _ = model.ParseWidgetID("disk")
+		_, _ = model.ParseWidgetID("gpu")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseWidgetID canonical allocs = %v, want 0", allocs)
 	}
 }
 

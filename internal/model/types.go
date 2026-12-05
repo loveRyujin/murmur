@@ -18,6 +18,9 @@ var ErrInvalidLanguage = errors.New("model: invalid language")
 // ErrInvalidNetUnit indicates an unrecognized or uninitialized [NetUnit].
 var ErrInvalidNetUnit = errors.New("model: invalid network unit")
 
+// ErrInvalidWidgetID indicates an unrecognized or empty [WidgetID].
+var ErrInvalidWidgetID = errors.New("model: invalid widget ID")
+
 // TrayStyle selects which compact visualization Murmur renders inside its
 // single 32x32 taskbar status icon.
 //
@@ -346,12 +349,13 @@ const (
 	WidgetMemory  WidgetID = "memory"
 	WidgetNetwork WidgetID = "network"
 	WidgetDisk    WidgetID = "disk"
+	WidgetGPU     WidgetID = "gpu"
 )
 
 // Valid reports whether id is one of the supported desktop widget identifiers.
 func (id WidgetID) Valid() bool {
 	switch id {
-	case WidgetCPU, WidgetMemory, WidgetNetwork, WidgetDisk:
+	case WidgetCPU, WidgetMemory, WidgetNetwork, WidgetDisk, WidgetGPU:
 		return true
 	default:
 		return false
@@ -363,6 +367,35 @@ func (id WidgetID) String() string {
 	return string(id)
 }
 
+// ParseWidgetID parses a canonical widget identifier ("cpu", "memory",
+// "network", "disk", or "gpu"), ignoring surrounding whitespace and ASCII case.
+func ParseWidgetID(s string) (WidgetID, error) {
+	if id, ok := matchWidgetID(s); ok {
+		return id, nil
+	}
+	if id, ok := matchWidgetID(strings.ToLower(strings.TrimSpace(s))); ok {
+		return id, nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrInvalidWidgetID, s)
+}
+
+func matchWidgetID(s string) (WidgetID, bool) {
+	switch s {
+	case "cpu":
+		return WidgetCPU, true
+	case "memory":
+		return WidgetMemory, true
+	case "network":
+		return WidgetNetwork, true
+	case "disk":
+		return WidgetDisk, true
+	case "gpu":
+		return WidgetGPU, true
+	default:
+		return "", false
+	}
+}
+
 // AllWidgetIDs returns all supported desktop widget identifiers in canonical
 // display order. A fresh slice is returned on each call so callers cannot
 // mutate shared package state.
@@ -372,5 +405,6 @@ func AllWidgetIDs() []WidgetID {
 		WidgetMemory,
 		WidgetNetwork,
 		WidgetDisk,
+		WidgetGPU,
 	}
 }

@@ -25,6 +25,11 @@ const MaxDiskVolumes = 8
 // per-tick slice allocations.
 const MaxNetworkAdapters = 8
 
+// MaxGPUs caps the inline hardware GPU adapter array stored in [GPUMetrics] so
+// [Snapshot] remains a fixed-size value type with zero per-tick slice
+// allocations.
+const MaxGPUs = 4
+
 // Snapshot is a point-in-time system status reading produced by the background
 // sampler and consumed on the Viva UI main thread.
 //
@@ -46,6 +51,7 @@ type Snapshot struct {
 	Disk      DiskMetrics
 	CPU       CPUMetrics
 	Battery   BatteryMetrics
+	GPU       GPUMetrics
 }
 
 // CPUMetrics holds aggregate and per-logical-core CPU utilization percentages
@@ -171,6 +177,59 @@ type BatteryMetrics struct {
 	RemainingSeconds int32   // estimated remaining time in seconds; < 0 means unknown
 	PowerMilliwatts  int32   // positive magnitude in mW; 0 when unavailable
 	HasPowerRate     bool    // true when PowerMilliwatts holds a valid reading
+}
+
+// GPUAdapterMetrics holds user-mode utilization and memory telemetry for a
+// single hardware GPU adapter.
+//
+// ID and Name are immutable Go strings once published.
+type GPUAdapterMetrics struct {
+	ID              string  // stable adapter ID (Windows: LUID hex; macOS: registry ID)
+	Name            string  // adapter display name (e.g. "NVIDIA GeForce RTX 4070", "Apple M5 Pro")
+	UtilPercent     float32 // utilization clamped to [0, 100]
+	VRAMUsedBytes   uint64  // dedicated VRAM in use (or active unified GPU memory on Apple Silicon)
+	VRAMTotalBytes  uint64  // total dedicated VRAM (0 on unified-memory GPUs)
+	SharedUsedBytes uint64  // non-local/shared system memory used by the GPU
+	IsDiscrete      bool    // true for discrete GPUs; false for integrated/unified GPUs
+	Valid           bool    // true when this adapter entry holds valid data
+}
+
+// GPUMetrics holds up to [MaxGPUs] detected hardware GPU adapters together with
+// the active adapter index chosen by auto-selection or user pinning.
+type GPUMetrics struct {
+	Adapters    [MaxGPUs]GPUAdapterMetrics
+	Count       uint8
+	ActiveIndex uint8
+	Available   bool
+}
+
+// ActiveAdapters returns a zero-allocation slice view over the detected GPU
+// adapters in g, clamped safely to [0, MaxGPUs].
+func (g *GPUMetrics) ActiveAdapters() []GPUAdapterMetrics {
+	n := min(int(g.Count), len(g.Adapters))
+	return g.Adapters[:n]
+}
+
+// Active returns the currently selected [GPUAdapterMetrics] and true when at
+// least one valid hardware GPU is available, or a zero value and false
+// otherwise.
+func (g *GPUMetrics) Active() (GPUAdapterMetrics, bool) {
+	if !g.Available || g.Count == 0 {
+		return GPUAdapterMetrics{}, false
+	}
+	n := min(int(g.Count), len(g.Adapters))
+	if n == 0 {
+		return GPUAdapterMetrics{}, false
+	}
+	idx := int(g.ActiveIndex)
+	if idx >= n {
+		idx = 0
+	}
+	a := g.Adapters[idx]
+	if !a.Valid {
+		return GPUAdapterMetrics{}, false
+	}
+	return a, true
 }
 
 // ClampPercent normalizes a percentage reading into [0, 100], mapping NaN,

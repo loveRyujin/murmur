@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"murmur/internal/collector"
+	"murmur/internal/platform"
 )
 
 type stubHostProvider struct {
@@ -39,6 +40,7 @@ type mockRig struct {
 	net     *countingNetProvider
 	disk    *countingDiskProvider
 	battery *stubBatteryProvider
+	gpu     *stubGPUReader
 	host    *stubHostProvider
 }
 
@@ -184,7 +186,20 @@ func newMockRig() *mockRig {
 			stepWrite: 6_000,
 		},
 		battery: &stubBatteryProvider{},
-		host:    &stubHostProvider{},
+		gpu: &stubGPUReader{
+			adapters: []platform.GPUAdapterStatus{
+				{
+					ID:             "0x0000000000012345",
+					Name:           "NVIDIA GeForce RTX 4070",
+					UtilPercent:    34,
+					VRAMUsedBytes:  3 << 30,
+					VRAMTotalBytes: 12 << 30,
+					IsDiscrete:     true,
+					Valid:          true,
+				},
+			},
+		},
+		host: &stubHostProvider{},
 	}
 	r.host.uptime.Store(int64(3 * time.Hour))
 	return r
@@ -198,6 +213,7 @@ func (r *mockRig) newSamplerConfig(mb *collector.SnapshotMailbox) collector.Samp
 		Network: collector.NewNetworkProbe(r.net),
 		Disk:    collector.NewDiskProbeWithOS(r.disk, "darwin", ""),
 		Battery: collector.NewBatteryProbe(r.battery),
+		GPU:     collector.NewGPUProbeWithDemandGating(r.gpu, false),
 		Host:    r.host,
 	}
 }
@@ -1106,6 +1122,8 @@ func TestSampler_SetPinnedInterfaceAndPrimaryVolume(t *testing.T) {
 		Memory:          collector.NewMemoryProbe(rig.mem),
 		Network:         collector.NewNetworkProbe(netProv),
 		Disk:            collector.NewDiskProbeWithOS(diskProv, "darwin", ""),
+		Battery:         collector.NewBatteryProbe(rig.battery),
+		GPU:             collector.NewGPUProbeWithDemandGating(rig.gpu, false),
 		Host:            rig.host,
 		PinnedInterface: "en5",
 		PrimaryVolume:   "/Volumes/Work",
@@ -1135,5 +1153,64 @@ func TestSampler_SetPinnedInterfaceAndPrimaryVolume(t *testing.T) {
 	}
 	if snap2.Disk.PrimaryMount != "/" || snap2.Disk.TotalBytes != 1000 {
 		t.Fatalf("auto primary volume = (%q, total=%d), want (/, 1000)", snap2.Disk.PrimaryMount, snap2.Disk.TotalBytes)
+	}
+}
+
+func TestSampler_GPUSelectionDemandGatingAndClose(t *testing.T) {
+	t.Parallel()
+
+	rig := newMockRig()
+	gpuReader := &stubGPUReader{
+		adapters: []platform.GPUAdapterStatus{
+			{ID: "igpu-0", Name: "Intel UHD 770", UtilPercent: 12, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+			{ID: "dgpu-1", Name: "NVIDIA RTX 4070", UtilPercent: 61, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+		},
+	}
+	cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg.GPU = collector.NewGPUProbeWithDemandGating(gpuReader, true)
+	cfg.PinnedGPU = "igpu-0"
+
+	sampler := collector.NewSampler(cfg)
+
+	// Demand-gated inactive: zero GPU reader calls.
+	snap0, err := sampler.CollectOnce(t.Context())
+	if err != nil {
+		t.Fatalf("inactive CollectOnce() error = %v", err)
+	}
+	if snap0.GPU.Available || gpuReader.samples != 0 {
+		t.Fatalf("inactive GPU = (avail=%v, samples=%d), want (false, 0)", snap0.GPU.Available, gpuReader.samples)
+	}
+
+	// Activate GPU sampling -> respects initial PinnedGPU ("igpu-0").
+	sampler.SetGPUActive(true)
+	snap1, err := sampler.CollectOnce(t.Context())
+	if err != nil {
+		t.Fatalf("active CollectOnce() error = %v", err)
+	}
+	active1, ok := snap1.GPU.Active()
+	if !ok || active1.ID != "igpu-0" {
+		t.Fatalf("pinned GPU active = (%+v, %v), want igpu-0", active1, ok)
+	}
+
+	// Live switch back to Auto ("") -> picks discrete dgpu-1.
+	sampler.SetPinnedGPU("")
+	snap2, err := sampler.CollectOnce(t.Context())
+	if err != nil {
+		t.Fatalf("auto CollectOnce() error = %v", err)
+	}
+	active2, ok := snap2.GPU.Active()
+	if !ok || active2.ID != "dgpu-1" {
+		t.Fatalf("auto GPU active = (%+v, %v), want dgpu-1", active2, ok)
+	}
+
+	// Sampler.Close releases underlying GPUReader exactly once.
+	if err := sampler.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if err := sampler.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+	if gpuReader.closes != 1 {
+		t.Fatalf("gpuReader.closes = %d, want 1", gpuReader.closes)
 	}
 }

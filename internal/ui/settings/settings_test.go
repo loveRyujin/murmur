@@ -304,6 +304,7 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	initial.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, X: 360, Y: 240, HasPosition: true}
 	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false, X: 120, Y: 400, HasPosition: true}
 	initial.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: false, X: 360, Y: 400, HasPosition: true}
+	initial.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false, X: 120, Y: 560, HasPosition: true}
 
 	var events []string
 	var lastCfg config.Config
@@ -318,7 +319,7 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	})
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 
-	// Toggle all four widgets independently.
+	// Toggle all five widgets independently.
 	toggleChecks := []struct {
 		label       string
 		id          model.WidgetID
@@ -328,6 +329,7 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		{label: "Memory", id: model.WidgetMemory, wantEnabled: false},
 		{label: "Network", id: model.WidgetNetwork, wantEnabled: true},
 		{label: "Disk", id: model.WidgetDisk, wantEnabled: true},
+		{label: "GPU", id: model.WidgetGPU, wantEnabled: true},
 	}
 
 	for _, tc := range toggleChecks {
@@ -722,12 +724,16 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 	})
 	s.SetAvailableAdapters([]string{"en0", "en5"})
 	s.SetAvailableVolumes([]string{"/", "/Volumes/Work"})
+	s.SetAvailableGPUs([]GPUOption{
+		{ID: "0x0000000000012345", Name: "NVIDIA GeForce RTX 4070"},
+		{ID: "0x000000000000beef", Name: "Intel UHD Graphics 770"},
+	})
 
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 	if err := session.CheckStrict(); err != nil {
 		t.Fatalf("EN CheckStrict failed: %v", err)
 	}
-	for _, want := range []string{"Network & Disk", "Speed Unit", "Network Adapter", "Primary Volume", "B/s", "bps"} {
+	for _, want := range []string{"Network & Disk", "Speed Unit", "Network Adapter", "Primary Volume", "GPU Adapter", "B/s", "bps", "GPU"} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("EN missing %q: %v", want, err)
 		}
@@ -754,6 +760,8 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 		i18n.ZH.SettingsNetUnitLabel,
 		i18n.ZH.SettingsNetAdapterLabel,
 		i18n.ZH.SettingsPrimaryVolumeLabel,
+		i18n.ZH.SettingsGPUAdapterLabel,
+		i18n.ZH.MetricGPU,
 	} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("ZH missing %q: %v", want, err)

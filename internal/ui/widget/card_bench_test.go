@@ -36,19 +36,39 @@ func benchmarkSnapshot() (*collector.Snapshot, widget.HistoryViews) {
 			ReadBytesPerSec:  45.2 * 1024 * 1024,
 			WriteBytesPerSec: 12.8 * 1024 * 1024,
 		},
+		GPU: collector.GPUMetrics{
+			Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+				{
+					ID:              "0x0000000000012345",
+					Name:            "NVIDIA GeForce RTX 4070",
+					UtilPercent:     38.2,
+					VRAMUsedBytes:   4 * gb,
+					VRAMTotalBytes:  12 * gb,
+					SharedUsedBytes: 256 * (1 << 20),
+					IsDiscrete:      true,
+					Valid:           true,
+				},
+			},
+			Count:       1,
+			ActiveIndex: 0,
+			Available:   true,
+		},
 	}
 	snap.CPU.SetCores([]float32{22, 41, 35, 68, 19, 55, 48, 30, 62, 27, 44, 51})
 
 	cpuRB := collector.NewRingBuffer()
+	gpuRB := collector.NewRingBuffer()
 	downRB := collector.NewRingBuffer()
 	upRB := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		cpuRB.Push(float32(30 + i%25))
+		gpuRB.Push(float32(25 + i%40))
 		downRB.Push(float32(1024 * (10 + i%20)))
 		upRB.Push(float32(1024 * (2 + i%8)))
 	}
 	return snap, widget.HistoryViews{
 		CPU:      cpuRB,
+		GPU:      gpuRB,
 		Download: downRB,
 		Upload:   upRB,
 	}
@@ -86,6 +106,15 @@ func BenchmarkCardsApplySteadyState(b *testing.B) {
 
 	b.Run("Disk", func(b *testing.B) {
 		card := widget.NewDiskCard()
+		card.Apply(snap, hist)
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = card.Apply(snap, hist)
+		}
+	})
+
+	b.Run("GPU", func(b *testing.B) {
+		card := widget.NewGPUCard()
 		card.Apply(snap, hist)
 		b.ReportAllocs()
 		for b.Loop() {
@@ -137,6 +166,12 @@ func BenchmarkCardsWarmPaint(b *testing.B) {
 
 	b.Run("Disk", func(b *testing.B) {
 		card := widget.NewDiskCard()
+		card.Apply(snap, hist)
+		benchPaint(b, card.PageConfig())
+	})
+
+	b.Run("GPU", func(b *testing.B) {
+		card := widget.NewGPUCard()
 		card.Apply(snap, hist)
 		benchPaint(b, card.PageConfig())
 	})
@@ -217,6 +252,26 @@ func TestCards_ZeroAllocSteadyStateApply(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "GPU",
+			apply: func() {
+				c := widget.NewGPUCard()
+				c.Apply(snap, hist)
+				allocs := testing.AllocsPerRun(50, func() {
+					_ = c.Apply(snap, hist)
+				})
+				if allocs != 0 {
+					t.Errorf("GPUCard steady-state Apply allocs = %v, want 0", allocs)
+				}
+				rollingAllocs := testing.AllocsPerRun(50, func() {
+					hist.GPU.Push(38.2)
+					_ = c.Apply(snap, hist)
+				})
+				if rollingAllocs != 0 {
+					t.Errorf("GPUCard rolling-tick Apply allocs = %v, want 0", rollingAllocs)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cards {
@@ -268,6 +323,11 @@ func TestCards_ZeroAllocWarmPaint(t *testing.T) {
 	})
 	t.Run("Disk", func(t *testing.T) {
 		c := widget.NewDiskCard()
+		c.Apply(snap, hist)
+		checkWarmPaint(t, c.PageConfig())
+	})
+	t.Run("GPU", func(t *testing.T) {
+		c := widget.NewGPUCard()
 		c.Apply(snap, hist)
 		checkWarmPaint(t, c.PageConfig())
 	})

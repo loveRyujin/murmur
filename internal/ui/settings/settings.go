@@ -40,9 +40,15 @@ var (
 	trayStyleChoices      = [4]model.TrayStyle{model.StyleBars, model.StyleRing, model.StyleTextLoad, model.StyleTextNet}
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
 	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
-	widgetChoices         = [4]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
+	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk, model.WidgetGPU}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
+
+// GPUOption identifies a selectable hardware GPU adapter in Preferences.
+type GPUOption struct {
+	ID   string
+	Name string
+}
 
 // Callbacks wires user preference edits from [Settings] back to the
 // application coordinator. Any nil callback is safely ignored.
@@ -90,7 +96,10 @@ type Settings struct {
 	adapterChoices     []string
 	availableVolumes   []string
 	volumeChoices      []string
+	availableGPUs      []GPUOption
+	gpuChoices         []string
 	selectionLabelFn   func(string) string
+	gpuLabelFn         func(string) string
 	autoStartSupported bool
 	autoStartStatus    string
 	autoStartIsError   bool
@@ -111,9 +120,11 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		autoStartSupported: platform.AutoStartSupported(),
 	}
 	s.selectionLabelFn = s.formatSelectionLabel
+	s.gpuLabelFn = s.formatGPULabel
 	s.syncWidgetEnabledFromConfig()
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
+	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
 	return s
 }
@@ -161,6 +172,7 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.syncWidgetEnabledFromConfig()
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
+	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
 	s.autoStartStatus = ""
 	s.autoStartIsError = false
@@ -195,11 +207,37 @@ func (s *Settings) SetAvailableVolumes(volumes []string) {
 	}
 }
 
+// SetAvailableGPUs updates the detected selectable GPU adapters shown alongside
+// "Auto" in Preferences and requests a repaint only when the option list
+// changed.
+func (s *Settings) SetAvailableGPUs(gpus []GPUOption) {
+	cleaned := dedupeGPUOptions(gpus)
+	if slices.Equal(s.availableGPUs, cleaned) {
+		return
+	}
+	s.availableGPUs = cleaned
+	if s.rebuildGPUChoices() {
+		s.invalidate()
+	}
+}
+
 func (s *Settings) formatSelectionLabel(val string) string {
 	if val == "" {
 		return s.catalog().SelectionAuto
 	}
 	return val
+}
+
+func (s *Settings) formatGPULabel(id string) string {
+	if id == "" {
+		return s.catalog().GPUAuto
+	}
+	for _, opt := range s.availableGPUs {
+		if opt.ID == id && opt.Name != "" {
+			return opt.Name
+		}
+	}
+	return id
 }
 
 func (s *Settings) rebuildAdapterChoices() bool {
@@ -218,6 +256,48 @@ func (s *Settings) rebuildVolumeChoices() bool {
 	}
 	s.volumeChoices = next
 	return true
+}
+
+func (s *Settings) rebuildGPUChoices() bool {
+	ids := make([]string, 0, len(s.availableGPUs))
+	for _, opt := range s.availableGPUs {
+		if opt.ID != "" {
+			ids = append(ids, opt.ID)
+		}
+	}
+	next := buildSelectionChoices(ids, s.cfg.PinnedGPU)
+	if slices.Equal(s.gpuChoices, next) {
+		return false
+	}
+	s.gpuChoices = next
+	return true
+}
+
+func dedupeGPUOptions(items []GPUOption) []GPUOption {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]GPUOption, 0, len(items))
+	for _, item := range items {
+		if item.ID == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range out {
+			if existing.ID == item.ID {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if item.Name == "" {
+			item.Name = item.ID
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func dedupeNonEmpty(items []string) []string {
@@ -461,6 +541,23 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 					s.notifyChange()
 				}
 			})
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsGPUAdapterLabel).
+					FontSize(theme.BodyFontSize).
+					Color(theme.TextPrimary).
+					Shrink(0)
+
+				prevGPU := s.cfg.PinnedGPU
+				changed := ui.Select(c.Key("pinned_gpu"), &s.cfg.PinnedGPU, s.gpuChoices, s.gpuLabelFn).
+					Width(210).
+					Label(cat.SettingsGPUAdapterLabel).
+					Changed()
+				if changed || s.cfg.PinnedGPU != prevGPU {
+					s.rebuildGPUChoices()
+					s.notifyChange()
+				}
+			})
 		})
 	})
 }
@@ -552,6 +649,11 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
 				s.renderWidgetToggle(c, 2)
 				s.renderWidgetToggle(c, 3)
+			})
+			renderSettingsHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
+				s.renderWidgetToggle(c, 4)
+				ui.Row(c).Basis(0).Grow(1)
 			})
 			renderSettingsHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {

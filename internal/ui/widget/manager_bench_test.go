@@ -68,6 +68,7 @@ func BenchmarkManagerApply(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			hist.CPU.Push(42.4)
+			hist.GPU.Push(38.2)
 			hist.Download.Push(12 * 1024)
 			hist.Upload.Push(2 * 1024)
 			_ = mgr.Apply(snap, hist)
@@ -121,6 +122,7 @@ func TestManager_ZeroAllocApply(t *testing.T) {
 
 		allocs := testing.AllocsPerRun(50, func() {
 			hist.CPU.Push(42.4)
+			hist.GPU.Push(38.2)
 			hist.Download.Push(12 * 1024)
 			hist.Upload.Push(2 * 1024)
 			_ = mgr.Apply(snap, hist)
