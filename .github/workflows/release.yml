@@ -26,6 +26,7 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
       viva_version: ${{ steps.version.outputs.viva_version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
 
@@ -64,18 +65,26 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Checkout release tag
+      - name: Checkout release tag with full history
         uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Verify tag matches viva.toml version
+      - name: Verify commit ancestry and viva.toml version
         id: version
         env:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
           IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
           set -euo pipefail
+          commit_sha="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+          if ! git merge-base --is-ancestor "$commit_sha" origin/main; then
+            echo "::error::Tag '${RELEASE_TAG}' (${commit_sha}) is not an ancestor of origin/main"
+            exit 1
+          fi
+
           viva_version="$(python3 - <<'PY'
           import tomllib
           with open("viva.toml", "rb") as f:
@@ -89,8 +98,12 @@ jobs:
             echo "::error::Release tag '$RELEASE_TAG' does not match viva.toml [app] version '$viva_version'"
             exit 1
           fi
-          echo "Verified tag $RELEASE_TAG against viva.toml version $viva_version (prerelease=$IS_PRERELEASE)"
-          echo "viva_version=$viva_version" >> "$GITHUB_OUTPUT"
+
+          echo "Verified tag ${RELEASE_TAG} (${commit_sha}, ancestor of origin/main) against viva.toml version ${viva_version} (prerelease=${IS_PRERELEASE})"
+          {
+            echo "sha=$commit_sha"
+            echo "viva_version=$viva_version"
+          } >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Verify & Build Windows
@@ -104,10 +117,11 @@ jobs:
         shell: bash
 
     steps:
-      - name: Checkout release tag
+      - name: Checkout pinned release commit
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -118,10 +132,21 @@ jobs:
       - name: Run Windows CGO_ENABLED=0 tests
         env:
           CGO_ENABLED: "0"
+        run: go test -shuffle=on -count=1 ./...
+
+      - name: Verify Windows amd64 and arm64 vet and dependency purity
         run: |
           set -euo pipefail
-          go test -shuffle=on -count=1 ./...
-          go test -count=1 -run 'ZeroAlloc|HeapStability' ./internal/...
+          for arch in amd64 arm64; do
+            echo "Verifying windows/${arch} vet and dependency purity..."
+            GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go vet ./...
+            deps="$(GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go list -deps ./cmd/murmur)"
+            if printf '%s\n' "$deps" | grep -Eq 'gopsutil/v4/process|^regexp(/|$)'; then
+              echo "::error::Forbidden dependency detected in windows/${arch} build graph:"
+              printf '%s\n' "$deps" | grep -E 'gopsutil/v4/process|^regexp(/|$)'
+              exit 1
+            fi
+          done
 
       - name: Build Windows amd64 and arm64 binaries
         run: |
@@ -167,10 +192,11 @@ jobs:
       contents: read
 
     steps:
-      - name: Checkout release tag
+      - name: Checkout pinned release commit
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.validate.outputs.tag }}
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -178,11 +204,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run macOS tests and allocation gates
-        run: |
-          set -euo pipefail
-          go test -race -shuffle=on -count=1 ./...
-          go test -count=1 -run 'ZeroAlloc|HeapStability' ./internal/...
+      - name: Run macOS tests with race detector
+        run: go test -race -shuffle=on -skip 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' -count=1 ./...
+
+      - name: Run macOS zero-alloc and heap-stability gates
+        run: go test -count=1 -run 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' ./internal/...
 
       - name: Package macOS arm64 preview bundle
         env:
@@ -216,32 +242,57 @@ jobs:
       contents: write
 
     steps:
+      - name: Verify tag still points to validated commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          read -r obj_type obj_sha < <(gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" --jq '.object.type + " " + .object.sha')
+          while [ "$obj_type" = "tag" ]; do
+            read -r obj_type obj_sha < <(gh api "repos/${GH_REPO}/git/tags/${obj_sha}" --jq '.object.type + " " + .object.sha')
+          done
+          if [ "$obj_type" != "commit" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' resolved to unexpected object type '${obj_type}'"
+            exit 1
+          fi
+          if [ "$obj_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' moved during release (expected ${EXPECTED_SHA}, now ${obj_sha})"
+            exit 1
+          fi
+          echo "Verified refs/tags/${RELEASE_TAG} still points to ${EXPECTED_SHA}"
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: 'release-*'
           path: release-assets
           merge-multiple: true
 
-      - name: Generate and verify SHA256SUMS.txt
+      - name: Generate and verify binary SHA256SUMS.txt
         run: |
           set -euo pipefail
           cd release-assets
-          for f in \
-            murmur-windows-amd64.exe \
-            murmur-windows-amd64.zip \
-            murmur-windows-arm64.exe \
-            murmur-windows-arm64.zip \
-            murmur-macos-arm64-preview.zip; do
+          files=(
+            murmur-windows-amd64.exe
+            murmur-windows-amd64.zip
+            murmur-windows-arm64.exe
+            murmur-windows-arm64.zip
+            murmur-macos-arm64-preview.zip
+          )
+          for f in "${files[@]}"; do
             if [ ! -f "$f" ]; then
               echo "::error::Missing expected release artifact: $f"
               exit 1
             fi
           done
-          LC_ALL=C sha256sum *.exe *.zip > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
+          LC_ALL=C sha256sum -b "${files[@]}" > SHA256SUMS.txt
+          sha256sum -b -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -249,6 +300,15 @@ jobs:
           IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           set -euo pipefail
+          assets=(
+            release-assets/murmur-windows-amd64.exe
+            release-assets/murmur-windows-amd64.zip
+            release-assets/murmur-windows-arm64.exe
+            release-assets/murmur-windows-arm64.zip
+            release-assets/murmur-macos-arm64-preview.zip
+            release-assets/SHA256SUMS.txt
+          )
+
           notes="$(cat <<'EOF'
           ### Downloads & Installation
 
@@ -260,18 +320,30 @@ jobs:
           EOF
           )"
 
-          args=(
-            release create "$RELEASE_TAG"
-            --verify-tag
-            --title "Murmur ${RELEASE_TAG}"
-            --notes "$notes"
-            --generate-notes
-          )
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            args+=(--prerelease)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; clobbering assets and finalizing release."
+            gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
+            edit_args=(
+              release edit "$RELEASE_TAG"
+              --title "Murmur ${RELEASE_TAG}"
+              --draft=false
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            gh "${edit_args[@]}"
+          else
+            create_args=(
+              release create "$RELEASE_TAG"
+              --verify-tag
+              --title "Murmur ${RELEASE_TAG}"
+              --notes "$notes"
+              --generate-notes
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh "${create_args[@]}" "${assets[@]}"
           fi
-
-          gh "${args[@]}" \
-            release-assets/*.exe \
-            release-assets/*.zip \
-            release-assets/SHA256SUMS.txt
