@@ -89,6 +89,18 @@ func (s *Scratch) Uptime(d time.Duration) []byte {
 	return AppendUptime(s[:0], d)
 }
 
+// BatteryDuration formats remaining battery seconds into s[:0] via
+// [AppendBatteryDuration] and returns a slice aliasing s.
+func (s *Scratch) BatteryDuration(seconds int32) []byte {
+	return AppendBatteryDuration(s[:0], seconds)
+}
+
+// Watts formats milliwatts into s[:0] via [AppendWatts] and returns a slice
+// aliasing s.
+func (s *Scratch) Watts(milliwatts int32) []byte {
+	return AppendWatts(s[:0], milliwatts)
+}
+
 // StringIfChanged returns prev without allocating when len(prev) == len(next)
 // and every byte matches, and allocates a fresh immutable string copy only when
 // the formatted text changed.
@@ -272,6 +284,60 @@ func AppendUptime(dst []byte, d time.Duration) []byte {
 func FormatUptime(d time.Duration) string {
 	var buf Scratch
 	return string(AppendUptime(buf[:0], d))
+}
+
+// AppendBatteryDuration appends a compact battery remaining duration in hours
+// and minutes (for example "4h 20m", "4h", "45m", or "1m" for positive
+// sub-minute estimates) without heap allocations. Non-positive values render as
+// "0m".
+func AppendBatteryDuration(dst []byte, seconds int32) []byte {
+	if seconds <= 0 {
+		return append(dst, "0m"...)
+	}
+	totalMinutes := int(seconds) / 60
+	if totalMinutes == 0 {
+		totalMinutes = 1
+	}
+	hours := totalMinutes / 60
+	mins := totalMinutes % 60
+	if hours > 0 {
+		dst = strconv.AppendInt(dst, int64(hours), 10)
+		dst = append(dst, 'h')
+		if mins > 0 {
+			dst = append(dst, ' ')
+			dst = appendTwoDigits(dst, mins)
+			dst = append(dst, 'm')
+		}
+		return dst
+	}
+	dst = strconv.AppendInt(dst, int64(mins), 10)
+	return append(dst, 'm')
+}
+
+// FormatBatteryDuration returns [AppendBatteryDuration] as a new string for
+// non-hot-path callers.
+func FormatBatteryDuration(seconds int32) string {
+	var buf Scratch
+	return string(AppendBatteryDuration(buf[:0], seconds))
+}
+
+// AppendWatts appends a milliwatt power magnitude formatted to one decimal
+// place in watts (for example "14.2 W") without heap allocations. Non-positive
+// inputs render as "0.0 W".
+func AppendWatts(dst []byte, milliwatts int32) []byte {
+	if milliwatts <= 0 {
+		return append(dst, "0.0 W"...)
+	}
+	tenths := (int64(milliwatts) + 50) / 100
+	dst = strconv.AppendInt(dst, tenths/10, 10)
+	dst = append(dst, '.', byte('0'+tenths%10))
+	return append(dst, " W"...)
+}
+
+// FormatWatts returns [AppendWatts] as a new string for non-hot-path callers.
+func FormatWatts(milliwatts int32) string {
+	var buf Scratch
+	return string(AppendWatts(buf[:0], milliwatts))
 }
 
 // scaleBinary reduces non-negative val by powers of 1024 into byteUnits,

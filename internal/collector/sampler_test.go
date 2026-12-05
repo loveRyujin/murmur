@@ -34,11 +34,32 @@ func (h *stubHostProvider) Uptime(ctx context.Context) (time.Duration, error) {
 }
 
 type mockRig struct {
-	cpu  *stubCPUProvider
-	mem  *stubMemoryProvider
-	net  *countingNetProvider
-	disk *countingDiskProvider
-	host *stubHostProvider
+	cpu     *stubCPUProvider
+	mem     *stubMemoryProvider
+	net     *countingNetProvider
+	disk    *countingDiskProvider
+	battery *stubBatteryProvider
+	host    *stubHostProvider
+}
+
+type stubBatteryProvider struct {
+	mu    sync.Mutex
+	state collector.BatteryMetrics
+	err   error
+	calls int
+}
+
+func (b *stubBatteryProvider) Read(ctx context.Context) (collector.BatteryMetrics, error) {
+	if err := ctx.Err(); err != nil {
+		return collector.BatteryMetrics{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls++
+	if b.err != nil {
+		return collector.BatteryMetrics{}, b.err
+	}
+	return b.state, nil
 }
 
 type countingNetProvider struct {
@@ -162,7 +183,8 @@ func newMockRig() *mockRig {
 			stepRead:  2_000,
 			stepWrite: 6_000,
 		},
-		host: &stubHostProvider{},
+		battery: &stubBatteryProvider{},
+		host:    &stubHostProvider{},
 	}
 	r.host.uptime.Store(int64(3 * time.Hour))
 	return r
@@ -175,6 +197,7 @@ func (r *mockRig) newSamplerConfig(mb *collector.SnapshotMailbox) collector.Samp
 		Memory:  collector.NewMemoryProbe(r.mem),
 		Network: collector.NewNetworkProbe(r.net),
 		Disk:    collector.NewDiskProbeWithOS(r.disk, "darwin", ""),
+		Battery: collector.NewBatteryProbe(r.battery),
 		Host:    r.host,
 	}
 }

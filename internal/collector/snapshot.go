@@ -45,6 +45,7 @@ type Snapshot struct {
 	Network   NetworkMetrics
 	Disk      DiskMetrics
 	CPU       CPUMetrics
+	Battery   BatteryMetrics
 }
 
 // CPUMetrics holds aggregate and per-logical-core CPU utilization percentages
@@ -156,6 +157,20 @@ type DiskMetrics struct {
 func (d *DiskMetrics) ActiveVolumes() []DiskVolume {
 	n := min(int(d.VolumeCount), len(d.Volumes))
 	return d.Volumes[:n]
+}
+
+// BatteryMetrics holds user-mode host battery and external power telemetry.
+//
+// Zero value indicates no battery is present (typical on desktop hosts).
+type BatteryMetrics struct {
+	Present          bool    // false = no battery (desktop PC)
+	ACOnline         bool    // external AC power connected
+	Charging         bool    // actively charging
+	Discharging      bool    // actively discharging
+	Percent          float32 // charge percentage clamped to [0, 100]
+	RemainingSeconds int32   // estimated remaining time in seconds; < 0 means unknown
+	PowerMilliwatts  int32   // positive magnitude in mW; 0 when unavailable
+	HasPowerRate     bool    // true when PowerMilliwatts holds a valid reading
 }
 
 // ClampPercent normalizes a percentage reading into [0, 100], mapping NaN,

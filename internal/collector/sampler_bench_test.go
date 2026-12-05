@@ -110,6 +110,17 @@ func (b *benchProvider) Uptime(_ context.Context) (time.Duration, error) {
 	return 24 * time.Hour, nil
 }
 
+func (b *benchProvider) Read(_ context.Context) (collector.BatteryMetrics, error) {
+	return collector.BatteryMetrics{
+		Present:          true,
+		Discharging:      true,
+		Percent:          72,
+		RemainingSeconds: 4*3600 + 20*60,
+		PowerMilliwatts:  14200,
+		HasPowerRate:     true,
+	}, nil
+}
+
 func BenchmarkProbes_SteadyState(b *testing.B) {
 	bp := newBenchProvider()
 	ctx := b.Context()
@@ -168,6 +179,7 @@ func BenchmarkSampler_CollectOncePublishConsume(b *testing.B) {
 		Memory:  collector.NewMemoryProbe(bp),
 		Network: collector.NewNetworkProbe(benchNetAdapter{bp}),
 		Disk:    collector.NewDiskProbeWithOS(benchDiskAdapter{bp}, "darwin", ""),
+		Battery: collector.NewBatteryProbe(bp),
 		Host:    bp,
 	})
 

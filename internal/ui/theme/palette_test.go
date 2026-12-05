@@ -336,3 +336,37 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 		t.Fatalf("WidgetUnlockedBorder alpha = %v, want > 0", theme.WidgetUnlockedBorder.Alpha)
 	}
 }
+
+func TestBatteryLevelAndColor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		pct       float32
+		charging  bool
+		wantLevel theme.LoadLevel
+		wantColor gfx.Color
+	}{
+		{name: "critical below 20 discharging", pct: 12, charging: false, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "critical 19.4 rounds to 19", pct: 19.4, charging: false, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+		{name: "19.6 rounds to 20 enters warning", pct: 19.6, charging: false, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "warning 25 discharging", pct: 25, charging: false, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "warning 34 discharging", pct: 34, charging: false, wantLevel: theme.LoadWarning, wantColor: theme.LoadWarningColor},
+		{name: "healthy 35 discharging", pct: 35, charging: false, wantLevel: theme.LoadNormal, wantColor: theme.AccentMemory},
+		{name: "healthy 80 discharging", pct: 80, charging: false, wantLevel: theme.LoadNormal, wantColor: theme.AccentMemory},
+		{name: "low battery charging is green", pct: 8, charging: true, wantLevel: theme.LoadNormal, wantColor: theme.AccentMemory},
+		{name: "nan discharging critical", pct: float32(math.NaN()), charging: false, wantLevel: theme.LoadCritical, wantColor: theme.LoadCriticalColor},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := theme.BatteryLevel(tc.pct, tc.charging); got != tc.wantLevel {
+				t.Errorf("BatteryLevel(%v, %v) = %v, want %v", tc.pct, tc.charging, got, tc.wantLevel)
+			}
+			if got := theme.BatteryColor(tc.pct, tc.charging); got != tc.wantColor {
+				t.Errorf("BatteryColor(%v, %v) = %+v, want %+v", tc.pct, tc.charging, got, tc.wantColor)
+			}
+		})
+	}
+}

@@ -111,6 +111,7 @@ type SamplerConfig struct {
 	Memory  *MemoryProbe
 	Network *NetworkProbe
 	Disk    *DiskProbe
+	Battery *BatteryProbe
 	Host    HostProvider
 	Process ProcessProvider
 }
@@ -146,6 +147,7 @@ type Sampler struct {
 	memory  *MemoryProbe
 	network *NetworkProbe
 	disk    *DiskProbe
+	battery *BatteryProbe
 	host    HostProvider
 	process ProcessProvider
 
@@ -175,6 +177,7 @@ func NewSampler(cfg SamplerConfig) *Sampler {
 		memory:               cfg.Memory,
 		network:              cfg.Network,
 		disk:                 cfg.Disk,
+		battery:              cfg.Battery,
 		host:                 cfg.Host,
 		process:              cfg.Process,
 		initialPinnedNIC:     cfg.PinnedInterface,
@@ -220,6 +223,9 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 		}
 		if s.initialPrimaryVolume != "" {
 			s.disk.SetPrimaryVolume(s.initialPrimaryVolume)
+		}
+		if s.battery == nil {
+			s.battery = NewBatteryProbe(nil)
 		}
 		if s.host == nil {
 			s.host = defaultHostProvider{}
@@ -583,7 +589,7 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	now := time.Now()
 	s.scratch.Timestamp = now
 
-	var hostErr, cpuErr, memErr, netErr, diskErr error
+	var hostErr, cpuErr, memErr, netErr, diskErr, batErr error
 
 	uptime, err := s.host.Uptime(ctx)
 	if err != nil {
@@ -597,11 +603,12 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	memErr = s.memory.Collect(ctx, &s.scratch.Memory)
 	netErr = s.network.Collect(ctx, &s.scratch.Network)
 	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
+	batErr = s.battery.Collect(ctx, &s.scratch.Battery)
 
-	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil {
+	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil {
 		return nil
 	}
-	return errors.Join(hostErr, cpuErr, memErr, netErr, diskErr)
+	return errors.Join(hostErr, cpuErr, memErr, netErr, diskErr, batErr)
 }
 
 func (s *Sampler) publishLocked() {

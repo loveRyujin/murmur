@@ -22,6 +22,7 @@ type Catalog struct {
 	MetricNetwork string
 	MetricDisk    string
 	MetricSwap    string
+	MetricBattery string
 
 	// Taskbar icon styles (shared by tray context menu and preferences).
 	StyleBars     string
@@ -84,6 +85,14 @@ type Catalog struct {
 	ProgressMemoryUsage  string
 	ProgressDiskUsage    string
 	ProgressDiskCapacity string
+	ProgressBatteryLevel string
+
+	// Battery status and remaining time labels.
+	BatteryCharging       string
+	BatteryOnBattery      string
+	BatteryPluggedIn      string
+	BatteryFull           string
+	BatteryRemainingLabel string
 
 	// Details panel sections, detail rows, and top-process states.
 	SectionConnection    string
@@ -144,6 +153,7 @@ var enCatalog = Catalog{
 	MetricNetwork: "Network",
 	MetricDisk:    "Disk",
 	MetricSwap:    "Swap",
+	MetricBattery: "Battery",
 
 	StyleBars:     "Dual Bars",
 	StyleRing:     "Concentric Rings",
@@ -200,6 +210,13 @@ var enCatalog = Catalog{
 	ProgressMemoryUsage:  "Memory Usage",
 	ProgressDiskUsage:    "Disk Usage",
 	ProgressDiskCapacity: "Disk capacity",
+	ProgressBatteryLevel: "Battery Level",
+
+	BatteryCharging:       "Charging",
+	BatteryOnBattery:      "On Battery",
+	BatteryPluggedIn:      "Plugged In",
+	BatteryFull:           "Full",
+	BatteryRemainingLabel: "left",
 
 	SectionConnection:    "Connection",
 	RowLANAddress:        "LAN Address",
@@ -258,6 +275,7 @@ var zhCatalog = Catalog{
 	MetricNetwork: "网络",
 	MetricDisk:    "磁盘",
 	MetricSwap:    "Swap",
+	MetricBattery: "电池",
 
 	StyleBars:     "双柱",
 	StyleRing:     "同心环",
@@ -314,6 +332,13 @@ var zhCatalog = Catalog{
 	ProgressMemoryUsage:  "内存占用",
 	ProgressDiskUsage:    "磁盘占用",
 	ProgressDiskCapacity: "磁盘容量",
+	ProgressBatteryLevel: "电池电量",
+
+	BatteryCharging:       "充电中",
+	BatteryOnBattery:      "电池供电",
+	BatteryPluggedIn:      "已接电源",
+	BatteryFull:           "已充满",
+	BatteryRemainingLabel: "剩余",
 
 	SectionConnection:    "连接信息",
 	RowLANAddress:        "局域网 IP",

@@ -398,4 +398,66 @@ func TestFormatters_ZeroAllocs(t *testing.T) {
 			t.Fatalf("stack-local Scratch + StringIfChanged unchanged allocs = %v, want 0", allocs)
 		}
 	})
+
+	t.Run("append battery duration and watts zero allocs", func(t *testing.T) {
+		allocs := testing.AllocsPerRun(1000, func() {
+			_ = theme.AppendBatteryDuration(s[:0], -1)
+			_ = theme.AppendBatteryDuration(s[:0], 45*60)
+			_ = theme.AppendBatteryDuration(s[:0], 4*3600+20*60)
+			_ = theme.AppendWatts(s[:0], 0)
+			_ = theme.AppendWatts(s[:0], 14200)
+			_ = theme.AppendWatts(s[:0], 140000)
+		})
+		if allocs != 0 {
+			t.Fatalf("AppendBatteryDuration/AppendWatts allocs = %v, want 0", allocs)
+		}
+	})
+}
+
+func TestAppendAndFormatBatteryHelpers(t *testing.T) {
+	t.Parallel()
+
+	durTests := []struct {
+		secs int32
+		want string
+	}{
+		{-10, "0m"},
+		{0, "0m"},
+		{30, "1m"},
+		{60, "1m"},
+		{45 * 60, "45m"},
+		{4 * 3600, "4h"},
+		{4*3600 + 5*60, "4h 05m"},
+		{4*3600 + 20*60, "4h 20m"},
+	}
+	for _, tc := range durTests {
+		if got := theme.FormatBatteryDuration(tc.secs); got != tc.want {
+			t.Errorf("FormatBatteryDuration(%d) = %q, want %q", tc.secs, got, tc.want)
+		}
+		var s theme.Scratch
+		if got := string(s.BatteryDuration(tc.secs)); got != tc.want {
+			t.Errorf("Scratch.BatteryDuration(%d) = %q, want %q", tc.secs, got, tc.want)
+		}
+	}
+
+	wattTests := []struct {
+		mw   int32
+		want string
+	}{
+		{-100, "0.0 W"},
+		{0, "0.0 W"},
+		{50, "0.1 W"},
+		{14200, "14.2 W"},
+		{14250, "14.3 W"},
+		{140000, "140.0 W"},
+	}
+	for _, tc := range wattTests {
+		if got := theme.FormatWatts(tc.mw); got != tc.want {
+			t.Errorf("FormatWatts(%d) = %q, want %q", tc.mw, got, tc.want)
+		}
+		var s theme.Scratch
+		if got := string(s.Watts(tc.mw)); got != tc.want {
+			t.Errorf("Scratch.Watts(%d) = %q, want %q", tc.mw, got, tc.want)
+		}
+	}
 }
