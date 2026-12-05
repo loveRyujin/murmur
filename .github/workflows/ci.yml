@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions: {}
+
+jobs:
+  verify-macos:
+    name: Verify (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting and module hygiene
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go mod tidy -diff
+
+      - name: Run static checks
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go fix -diff ./...
+          go tool viva vet ./...
+
+      - name: Run tests with race detector
+        run: go test -race -shuffle=on -skip 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' -count=1 ./...
+
+      - name: Run pure-Go CGO_ENABLED=0 tests
+        env:
+          CGO_ENABLED: "0"
+        run: >-
+          go test -count=1
+          ./internal/model/...
+          ./internal/config/...
+          ./internal/collector/...
+          ./internal/ui/theme/...
+          ./internal/platform/...
+
+      - name: Run zero-alloc and heap-stability gates
+        run: go test -count=1 -run 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' ./internal/...
+
+      - name: Run golangci-lint
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+
+      - name: Run govulncheck (Darwin)
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$RUNNER_TEMP/bin/govulncheck" ./...
+
+      - name: Build host packages
+        run: go build ./...
+
+  verify-windows:
+    name: Verify (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Windows CGO_ENABLED=0 tests
+        env:
+          CGO_ENABLED: "0"
+        run: go test -shuffle=on -count=1 ./...
+
+      - name: Run Windows static checks and lint
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go fix -diff ./...
+          go tool viva vet ./...
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+
+      - name: Verify Windows amd64 and arm64 vet and dependency purity
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            echo "Verifying windows/${arch} vet and dependency purity..."
+            GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go vet ./...
+            deps="$(GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go list -deps ./cmd/murmur)"
+            if printf '%s\n' "$deps" | grep -Eq 'gopsutil/v4/process|^regexp(/|$)'; then
+              echo "::error::Forbidden dependency detected in windows/${arch} build graph:"
+              printf '%s\n' "$deps" | grep -E 'gopsutil/v4/process|^regexp(/|$)'
+              exit 1
+            fi
+          done
+
+      - name: Build Windows amd64 release binary
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          go tool viva build --target windows --arch amd64 -o build/murmur-windows-amd64.exe
+
+      - name: Upload Windows amd64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: murmur-windows-amd64
+          path: build/murmur-windows-amd64.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  security:
+    name: Security (govulncheck Windows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run govulncheck (Windows amd64 and arm64)
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$RUNNER_TEMP/bin/govulncheck" ./...
+          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 "$RUNNER_TEMP/bin/govulncheck" ./...

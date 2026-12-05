@@ -1,0 +1,358 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate Release Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      viva_version: ${{ steps.version.outputs.viva_version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+
+    steps:
+      - name: Validate release tag format
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "::error::Release workflow must run on a Git tag (got ref_type=$REF_TYPE)"
+              exit 1
+            fi
+            tag="$REF_NAME"
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$tag' (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+
+          prerelease="false"
+          if [[ "$tag" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag with full history
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify commit ancestry and viva.toml version
+        id: version
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          commit_sha="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+          if ! git merge-base --is-ancestor "$commit_sha" origin/main; then
+            echo "::error::Tag '${RELEASE_TAG}' (${commit_sha}) is not an ancestor of origin/main"
+            exit 1
+          fi
+
+          viva_version="$(python3 - <<'PY'
+          import tomllib
+          with open("viva.toml", "rb") as f:
+              data = tomllib.load(f)
+          print(data["app"]["version"])
+          PY
+          )"
+          tag_version="${RELEASE_TAG#v}"
+          tag_base="${tag_version%%-*}"
+          if [ "$viva_version" != "$tag_version" ] && ! { [ "$IS_PRERELEASE" = "true" ] && [ "$viva_version" = "$tag_base" ]; }; then
+            echo "::error::Release tag '$RELEASE_TAG' does not match viva.toml [app] version '$viva_version'"
+            exit 1
+          fi
+
+          echo "Verified tag ${RELEASE_TAG} (${commit_sha}, ancestor of origin/main) against viva.toml version ${viva_version} (prerelease=${IS_PRERELEASE})"
+          {
+            echo "sha=$commit_sha"
+            echo "viva_version=$viva_version"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Verify & Build Windows
+    needs: [validate]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout pinned release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Windows CGO_ENABLED=0 tests
+        env:
+          CGO_ENABLED: "0"
+        run: go test -shuffle=on -count=1 ./...
+
+      - name: Verify Windows amd64 and arm64 vet and dependency purity
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            echo "Verifying windows/${arch} vet and dependency purity..."
+            GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go vet ./...
+            deps="$(GOOS=windows GOARCH="$arch" CGO_ENABLED=0 go list -deps ./cmd/murmur)"
+            if printf '%s\n' "$deps" | grep -Eq 'gopsutil/v4/process|^regexp(/|$)'; then
+              echo "::error::Forbidden dependency detected in windows/${arch} build graph:"
+              printf '%s\n' "$deps" | grep -E 'gopsutil/v4/process|^regexp(/|$)'
+              exit 1
+            fi
+          done
+
+      - name: Build Windows amd64 and arm64 binaries
+        run: |
+          set -euo pipefail
+          mkdir -p build dist
+          go tool viva build --target windows --arch amd64 -o build/murmur-windows-amd64.exe
+          go tool viva build --target windows --arch arm64 -o build/murmur-windows-arm64.exe
+          cp build/murmur-windows-amd64.exe dist/murmur-windows-amd64.exe
+          cp build/murmur-windows-arm64.exe dist/murmur-windows-arm64.exe
+
+      - name: Package Windows zip archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($arch in @('amd64', 'arm64')) {
+            $stage = "build/stage-windows-$arch"
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item "build/murmur-windows-$arch.exe" "$stage/murmur.exe"
+            Copy-Item "LICENSE" "$stage/LICENSE"
+            Copy-Item "README.md" "$stage/README.md"
+            Compress-Archive -Path "$stage/*" -DestinationPath "dist/murmur-windows-$arch.zip" -Force
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            dist/murmur-windows-amd64.exe
+            dist/murmur-windows-amd64.zip
+            dist/murmur-windows-arm64.exe
+            dist/murmur-windows-arm64.zip
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  build-macos:
+    name: Verify & Package macOS Preview
+    needs: [validate]
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout pinned release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run macOS tests with race detector
+        run: go test -race -shuffle=on -skip 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' -count=1 ./...
+
+      - name: Run macOS zero-alloc and heap-stability gates
+        run: go test -count=1 -run 'ZeroAlloc|HeapStability|TestPanelApplyClosedNoOp' ./internal/...
+
+      - name: Package macOS arm64 preview bundle
+        env:
+          VIVA_VERSION: ${{ needs.validate.outputs.viva_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go tool viva package --target darwin --arch arm64 --format zip --no-sign
+          src="build/murmur-${VIVA_VERSION}-darwin-arm64.zip"
+          if [ ! -f "$src" ]; then
+            echo "::error::Expected macOS preview archive not found: $src"
+            ls -la build/
+            exit 1
+          fi
+          cp "$src" dist/murmur-macos-arm64-preview.zip
+
+      - name: Upload macOS preview artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: dist/murmur-macos-arm64-preview.zip
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Verify tag still points to validated commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          read -r obj_type obj_sha < <(gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" --jq '.object.type + " " + .object.sha')
+          while [ "$obj_type" = "tag" ]; do
+            read -r obj_type obj_sha < <(gh api "repos/${GH_REPO}/git/tags/${obj_sha}" --jq '.object.type + " " + .object.sha')
+          done
+          if [ "$obj_type" != "commit" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' resolved to unexpected object type '${obj_type}'"
+            exit 1
+          fi
+          if [ "$obj_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag '${RELEASE_TAG}' moved during release (expected ${EXPECTED_SHA}, now ${obj_sha})"
+            exit 1
+          fi
+          echo "Verified refs/tags/${RELEASE_TAG} still points to ${EXPECTED_SHA}"
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'release-*'
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify binary SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          files=(
+            murmur-windows-amd64.exe
+            murmur-windows-amd64.zip
+            murmur-windows-arm64.exe
+            murmur-windows-arm64.zip
+            murmur-macos-arm64-preview.zip
+          )
+          for f in "${files[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing expected release artifact: $f"
+              exit 1
+            fi
+          done
+          LC_ALL=C sha256sum -b "${files[@]}" > SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          assets=(
+            release-assets/murmur-windows-amd64.exe
+            release-assets/murmur-windows-amd64.zip
+            release-assets/murmur-windows-arm64.exe
+            release-assets/murmur-windows-arm64.zip
+            release-assets/murmur-macos-arm64-preview.zip
+            release-assets/SHA256SUMS.txt
+          )
+
+          notes="$(cat <<'EOF'
+          ### Downloads & Installation
+
+          - **Windows (Official — `amd64` / `arm64`)**: Pure-Go `CGO_ENABLED=0` single-file binary with zero UAC prompts, zero kernel drivers, and zero WebView runtime.
+            - Standalone binary: `murmur-windows-amd64.exe` / `murmur-windows-arm64.exe`
+            - Archive with `LICENSE` & `README.md`: `murmur-windows-amd64.zip` / `murmur-windows-arm64.zip`
+          - **macOS (Preview — Apple Silicon `arm64`, unsigned)**: `murmur-macos-arm64-preview.zip` (macOS 13+). Unsigned preview bundle; if Gatekeeper blocks first launch, clear quarantine (`xattr -dr com.apple.quarantine Murmur.app`) or allow it in System Settings → Privacy & Security.
+          - **Verification**: Verify integrity with `SHA256SUMS.txt`.
+          EOF
+          )"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::Release ${RELEASE_TAG} is already published; refusing to overwrite published assets."
+              exit 1
+            fi
+            echo "Draft release ${RELEASE_TAG} found; clobbering assets and finalizing release."
+            gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
+            edit_args=(
+              release edit "$RELEASE_TAG"
+              --title "Murmur ${RELEASE_TAG}"
+              --draft=false
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            gh "${edit_args[@]}"
+          else
+            create_args=(
+              release create "$RELEASE_TAG"
+              --draft
+              --verify-tag
+              --title "Murmur ${RELEASE_TAG}"
+              --notes "$notes"
+              --generate-notes
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh "${create_args[@]}" "${assets[@]}"
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
