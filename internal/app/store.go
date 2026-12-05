@@ -28,6 +28,7 @@ type MetricsStore struct {
 	noCopy noCopy
 
 	cpu       collector.RingBuffer
+	gpu       collector.RingBuffer
 	mem       collector.RingBuffer
 	netDown   collector.RingBuffer
 	netUp     collector.RingBuffer
@@ -56,6 +57,11 @@ func (s *MetricsStore) Ingest(snap *collector.Snapshot) {
 	s.count++
 
 	s.cpu.Push(collector.ClampPercent(snap.CPU.TotalPercent))
+	var gpuPct float32
+	if activeGPU, ok := snap.GPU.Active(); ok {
+		gpuPct = collector.ClampPercent(activeGPU.UtilPercent)
+	}
+	s.gpu.Push(gpuPct)
 	s.mem.Push(collector.ClampPercent(snap.Memory.UsedPercent))
 	s.netDown.Push(float32(collector.ClampRate(snap.Network.DownloadBytesPerSec)))
 	s.netUp.Push(float32(collector.ClampRate(snap.Network.UploadBytesPerSec)))
@@ -82,6 +88,11 @@ func (s *MetricsStore) SampleCount() uint64 {
 // CPUHistory returns the 60-point rolling CPU utilization buffer.
 func (s *MetricsStore) CPUHistory() *collector.RingBuffer {
 	return &s.cpu
+}
+
+// GPUHistory returns the 60-point rolling active GPU utilization buffer.
+func (s *MetricsStore) GPUHistory() *collector.RingBuffer {
+	return &s.gpu
 }
 
 // MemoryHistory returns the 60-point rolling memory utilization buffer.
@@ -118,16 +129,18 @@ func (s *MetricsStore) DiskWriteHistory() *collector.RingBuffer {
 func (s *MetricsStore) HistoryViews() widget.HistoryViews {
 	return widget.HistoryViews{
 		CPU:      &s.cpu,
+		GPU:      &s.gpu,
 		Download: &s.netDown,
 		Upload:   &s.netUp,
 	}
 }
 
-// PanelHistoryViews bundles all six rolling ring buffers for zero-allocation
+// PanelHistoryViews bundles all seven rolling ring buffers for zero-allocation
 // handoff to [panel.Panel.ApplyHistories].
 func (s *MetricsStore) PanelHistoryViews() panel.HistoryViews {
 	return panel.HistoryViews{
 		CPU:       &s.cpu,
+		GPU:       &s.gpu,
 		Memory:    &s.mem,
 		Download:  &s.netDown,
 		Upload:    &s.netUp,

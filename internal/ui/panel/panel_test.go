@@ -49,11 +49,39 @@ func sampleSnapshot() collector.Snapshot {
 		FreeBytes:        128 * gib,
 		UsedPercent:      75.0,
 	}
+
+	snap.GPU = collector.GPUMetrics{
+		Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+			{
+				ID:              "0x0000000000012345",
+				Name:            "NVIDIA GeForce RTX 4070",
+				UtilPercent:     36.5,
+				VRAMUsedBytes:   4 * gib,
+				VRAMTotalBytes:  12 * gib,
+				SharedUsedBytes: 512 * (1 << 20),
+				IsDiscrete:      true,
+				Valid:           true,
+			},
+			{
+				ID:             "0x000000000000beef",
+				Name:           "Intel UHD Graphics 770",
+				UtilPercent:    8.0,
+				VRAMUsedBytes:  64 * (1 << 20),
+				VRAMTotalBytes: 128 * (1 << 20),
+				IsDiscrete:     false,
+				Valid:          true,
+			},
+		},
+		Count:       2,
+		ActiveIndex: 0,
+		Available:   true,
+	}
 	return snap
 }
 
 func sampleHistories() HistoryViews {
 	cpuRB := collector.NewRingBuffer()
+	gpuRB := collector.NewRingBuffer()
 	memRB := collector.NewRingBuffer()
 	downRB := collector.NewRingBuffer()
 	upRB := collector.NewRingBuffer()
@@ -61,6 +89,7 @@ func sampleHistories() HistoryViews {
 	writeRB := collector.NewRingBuffer()
 	for i := range collector.HistoryPoints {
 		cpuRB.Push(float32((i * 7) % 100))
+		gpuRB.Push(float32((i * 5) % 100))
 		memRB.Push(float32(40 + (i % 30)))
 		downRB.Push(float32(i+1) * 1024 * 1024)
 		upRB.Push(float32(i+1) * 256 * 1024)
@@ -69,6 +98,7 @@ func sampleHistories() HistoryViews {
 	}
 	return HistoryViews{
 		CPU:       cpuRB,
+		GPU:       gpuRB,
 		Memory:    memRB,
 		Download:  downRB,
 		Upload:    upRB,
@@ -137,6 +167,7 @@ func TestTabMethods(t *testing.T) {
 	}{
 		{TabAll, true, "All", false},
 		{TabCPU, true, "CPU", true},
+		{TabGPU, true, "GPU", false},
 		{TabMem, true, "Mem", true},
 		{TabNet, true, "Net", false},
 		{TabDisk, true, "Disk", false},
@@ -695,16 +726,28 @@ func TestPanelHeadlessOverviewCardClickAndArrowKeySwitch(t *testing.T) {
 		t.Fatalf("after Enter on focused CPU tab, Tab() = %v, want TabCPU (must not revert)", p.Tab())
 	}
 	if err := session.Keys("right"); err != nil {
+		t.Fatalf("focused Keys(right) -> GPU: %v", err)
+	}
+	if p.Tab() != TabGPU {
+		t.Fatalf("focused Right from CPU: Tab() = %v, want TabGPU", p.Tab())
+	}
+	if err := session.Keys("right"); err != nil {
 		t.Fatalf("focused Keys(right) -> Mem: %v", err)
 	}
 	if p.Tab() != TabMem {
-		t.Fatalf("focused Right from CPU: Tab() = %v, want TabMem", p.Tab())
+		t.Fatalf("focused Right from GPU: Tab() = %v, want TabMem", p.Tab())
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("focused Keys(left) -> GPU: %v", err)
+	}
+	if p.Tab() != TabGPU {
+		t.Fatalf("focused Left from Mem: Tab() = %v, want TabGPU", p.Tab())
 	}
 	if err := session.Keys("left"); err != nil {
 		t.Fatalf("focused Keys(left) -> CPU: %v", err)
 	}
 	if p.Tab() != TabCPU {
-		t.Fatalf("focused Left from Mem: Tab() = %v, want TabCPU", p.Tab())
+		t.Fatalf("focused Left from GPU: Tab() = %v, want TabCPU", p.Tab())
 	}
 }
 
@@ -1542,5 +1585,137 @@ func TestPanelBatterySteadyStateZeroAllocs(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
+	t.Parallel()
+
+	var selectedGPU string
+	p := New(Actions{
+		OnSelectGPU: func(id string) {
+			selectedGPU = id
+		},
+	})
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	hist := sampleHistories()
+	snap := sampleSnapshot()
+	p.ApplyHistories(&snap, hist)
+
+	// Overview GPU tile click jumps to TabGPU.
+	if err := session.Frame(); err != nil {
+		t.Fatalf("overview Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("overview layout not clean: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.OpenGPUTab); err != nil {
+		t.Fatalf("ClickLabel(OpenGPUTab): %v", err)
+	}
+	if p.Tab() != TabGPU {
+		t.Fatalf("Tab() after GPU overview click = %v, want TabGPU", p.Tab())
+	}
+
+	// Render TabGPU with multi-GPU discrete adapter in EN and ZH.
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		p.SetCatalog(cat)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("TabGPU multi-GPU %s Frame(): %v", cat.Code, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("TabGPU multi-GPU %s layout not clean: %v", cat.Code, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("TabGPU multi-GPU %s named check failed: %v", cat.Code, err)
+		}
+		assertTextsPresent(t, session, cat.MetricGPU, "36.5%", "NVIDIA GeForce RTX 4070", "4.0 / 12.0 GB", cat.RowSharedMemory)
+	}
+
+	// Trigger UI GPU selection callback.
+	p.selectGPUFromUI("0x000000000000beef")
+	if selectedGPU != "0x000000000000beef" || p.PinnedGPU() != "0x000000000000beef" {
+		t.Fatalf("selectGPUFromUI = (%q, pinned=%q), want 0x000000000000beef", selectedGPU, p.PinnedGPU())
+	}
+	p.SetPinnedGPU("")
+	if p.PinnedGPU() != "" {
+		t.Fatalf("SetPinnedGPU(\"\") left pinned=%q", p.PinnedGPU())
+	}
+
+	// Apple Silicon unified memory single-GPU rendering.
+	unifiedSnap := sampleSnapshot()
+	unifiedSnap.GPU = collector.GPUMetrics{
+		Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+			{
+				ID:              "0x100000691",
+				Name:            "Apple M5 Pro",
+				UtilPercent:     18.2,
+				VRAMUsedBytes:   765 * (1 << 20),
+				VRAMTotalBytes:  0,
+				SharedUsedBytes: 9 * (1 << 30),
+				IsDiscrete:      false,
+				Valid:           true,
+			},
+		},
+		Count:       1,
+		ActiveIndex: 0,
+		Available:   true,
+	}
+	p.SetCatalog(i18n.EN)
+	p.ApplyHistories(&unifiedSnap, hist)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("TabGPU unified Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabGPU unified layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session, "Apple M5 Pro", "18.2%", i18n.EN.RowGPUMemory, i18n.EN.RowSharedMemory)
+
+	// Unavailable GPU placeholder in EN & ZH.
+	unavailSnap := sampleSnapshot()
+	unavailSnap.GPU = collector.GPUMetrics{}
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		p.SetCatalog(cat)
+		p.ApplyHistories(&unavailSnap, hist)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("TabGPU unavailable %s Frame(): %v", cat.Code, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("TabGPU unavailable %s layout not clean: %v", cat.Code, err)
+		}
+		assertTextsPresent(t, session, cat.GPUUnavailable)
+	}
+}
+
+func TestPanelGPUTab_SteadyStateZeroAllocs(t *testing.T) {
+	p := New(Actions{})
+	p.SetOpen(true)
+	p.SetTab(TabGPU)
+	hist := sampleHistories()
+	snap := sampleSnapshot()
+	p.ApplyHistories(&snap, hist)
+
+	applyAllocs := testing.AllocsPerRun(500, func() {
+		p.ApplyHistories(&snap, hist)
+	})
+	if applyAllocs != 0 {
+		t.Fatalf("TabGPU ApplyHistories allocated %.2f allocs/op, want 0", applyAllocs)
+	}
+
+	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	if err := drv.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	paintAllocs := testing.AllocsPerRun(50, func() {
+		if err := drv.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if paintAllocs != 0 {
+		t.Fatalf("TabGPU warm Paint allocated %.2f allocs/op, want 0", paintAllocs)
 	}
 }

@@ -171,6 +171,8 @@ type Coordinator struct {
 	lastAdapterCount uint8
 	lastVolumes      [collector.MaxDiskVolumes]string
 	lastVolumeCount  uint8
+	lastGPUs         [collector.MaxGPUs]settings.GPUOption
+	lastGPUCount     uint8
 
 	// Cross-goroutine launch/lifecycle synchronization for single-instance
 	// notifications that may arrive before Start completes or during Shutdown.
@@ -274,11 +276,13 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnSelectNIC:           c.onPanelSelectNIC,
 		OnSelectNetUnit:       c.onPanelSelectNetUnit,
 		OnSelectPrimaryVolume: c.onPanelSelectPrimaryVolume,
+		OnSelectGPU:           c.onPanelSelectGPU,
 	})
 	c.panelView.SetCatalog(c.catalog)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 	c.panelView.SetNetUnit(c.cfg.NetUnit)
 	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
+	c.panelView.SetPinnedGPU(c.cfg.PinnedGPU)
 
 	c.settingsView = settings.New(c.cfg, settings.Callbacks{
 		OnChange:               c.onSettingsChange,
@@ -346,6 +350,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		samplerCfg.Interval = c.cfg.SampleInterval()
 		samplerCfg.PinnedInterface = c.cfg.PinnedNIC
 		samplerCfg.PrimaryVolume = c.cfg.PrimaryVolume
+		samplerCfg.PinnedGPU = c.cfg.PinnedGPU
 		samplerCfg.Mailbox = c.mailbox
 		samplerCfg.ProcessMailbox = c.procMailbox
 		samplerCfg.OnSample = c.onSample
@@ -354,6 +359,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 			samplerCfg.Logger = c.logger
 		}
 		c.sampler = collector.NewSampler(samplerCfg)
+		c.syncGPUActive()
 		samplerCtx, cancel := context.WithCancel(context.Background())
 		c.samplerCancel = cancel
 		c.samplerWG.Go(func() {
@@ -503,6 +509,7 @@ func (c *Coordinator) OpenSettings() {
 	c.settingsView.SetConfig(c.cfg)
 	c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 	c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+	c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	if c.autoStart != nil {
 		c.settingsView.SetAutoStartSupported(c.autoStart.Supported())
 	}
@@ -538,6 +545,7 @@ func (c *Coordinator) OpenSettings() {
 		return
 	}
 	c.settingsWin = win
+	c.syncGPUActive()
 }
 
 // ResetWidgetPositions clears saved widget coordinates across configuration,
@@ -563,6 +571,7 @@ func (c *Coordinator) ResetWidgetPositions() error {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	}
 	var err error
 	if c.widgetMgr != nil {
@@ -622,6 +631,11 @@ func (c *Coordinator) Shutdown() error {
 			c.samplerCancel()
 		}
 		c.samplerWG.Wait()
+		if c.sampler != nil {
+			if err := c.sampler.Close(); err != nil {
+				c.logWarn("close sampler failed", slog.Any("err", err))
+			}
+		}
 		if c.stopAppearanceWatch != nil {
 			c.stopAppearanceWatch()
 			c.stopAppearanceWatch = nil
@@ -678,6 +692,11 @@ func (c *Coordinator) ShutdownBackground() error {
 			c.samplerCancel()
 		}
 		c.samplerWG.Wait()
+		if c.sampler != nil {
+			if err := c.sampler.Close(); err != nil {
+				c.logWarn("close sampler failed", slog.Any("err", err))
+			}
+		}
 
 		if c.saver != nil {
 			c.shutdownErr = c.saver.Close()
@@ -854,6 +873,30 @@ func (c *Coordinator) syncTopologyToSettings(snap *collector.Snapshot) {
 			c.settingsView.SetAvailableVolumes(c.lastVolumes[:n])
 		}
 	}
+
+	gpus := snap.GPU.ActiveAdapters()
+	gpusChanged := len(gpus) != int(c.lastGPUCount)
+	if !gpusChanged {
+		for i := range gpus {
+			if c.lastGPUs[i].ID != gpus[i].ID || c.lastGPUs[i].Name != gpus[i].Name {
+				gpusChanged = true
+				break
+			}
+		}
+	}
+	if gpusChanged {
+		n := min(len(gpus), len(c.lastGPUs))
+		for i := range n {
+			c.lastGPUs[i] = settings.GPUOption{ID: gpus[i].ID, Name: gpus[i].Name}
+		}
+		if n < int(c.lastGPUCount) {
+			clear(c.lastGPUs[n:c.lastGPUCount])
+		}
+		c.lastGPUCount = uint8(n)
+		if c.settingsView != nil {
+			c.settingsView.SetAvailableGPUs(c.lastGPUs[:n])
+		}
+	}
 }
 
 func (c *Coordinator) applyProcesses(ps *collector.ProcessSnapshot) {
@@ -874,6 +917,14 @@ func (c *Coordinator) syncProcessSampling(triggerImmediate bool) {
 	if enabled && triggerImmediate {
 		c.sampler.TriggerProcessSample()
 	}
+}
+
+func (c *Coordinator) syncGPUActive() {
+	if c.sampler == nil {
+		return
+	}
+	gpuWidgetOpen := c.widgetMgr != nil && c.widgetMgr.IsOpen(model.WidgetGPU)
+	c.sampler.SetGPUActive(c.panelOpen() || gpuWidgetOpen || c.settingsOpen())
 }
 
 func (c *Coordinator) clearCachedProcesses() {
@@ -926,6 +977,7 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 	c.panelView.SetNetUnit(c.cfg.NetUnit)
 	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
+	c.panelView.SetPinnedGPU(c.cfg.PinnedGPU)
 	c.clearCachedProcesses()
 	if snap, ok := c.store.Latest(); ok {
 		c.panelView.ApplyHistories(snap, c.store.PanelHistoryViews())
@@ -946,6 +998,7 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 			c.panelInv = nil
 		}
 		c.syncProcessSampling(false)
+		c.syncGPUActive()
 		c.logWarn("open details panel failed", slog.Any("err", err))
 		return
 	}
@@ -955,6 +1008,7 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 			c.panelInv = nil
 		}
 		c.syncProcessSampling(false)
+		c.syncGPUActive()
 		return
 	}
 	if c.panelSeq != seq || !c.panelView.Open() {
@@ -962,10 +1016,12 @@ func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 			win.Close()
 		}
 		c.syncProcessSampling(false)
+		c.syncGPUActive()
 		return
 	}
 	c.panelWin = win
 	c.syncProcessSampling(true)
+	c.syncGPUActive()
 }
 
 func (c *Coordinator) closePanel() {
@@ -977,6 +1033,7 @@ func (c *Coordinator) closePanel() {
 		c.panelView.SetOpen(false)
 	}
 	c.syncProcessSampling(false)
+	c.syncGPUActive()
 	c.clearCachedProcesses()
 	if win != nil && !win.Closed() {
 		win.Close()
@@ -994,6 +1051,7 @@ func (c *Coordinator) handlePanelClosed(seq uint64) {
 		c.panelView.SetOpen(false)
 	}
 	c.syncProcessSampling(false)
+	c.syncGPUActive()
 	c.clearCachedProcesses()
 	c.quitIfNoVisibleSurfaceWithoutTray()
 }
@@ -1002,6 +1060,7 @@ func (c *Coordinator) closeSettings() {
 	win := c.settingsWin
 	c.settingsSeq++
 	c.settingsWin = nil
+	c.syncGPUActive()
 	if win != nil && !win.Closed() {
 		win.Close()
 	}
@@ -1013,6 +1072,7 @@ func (c *Coordinator) handleSettingsClosed(seq uint64) {
 	}
 	c.settingsSeq++
 	c.settingsWin = nil
+	c.syncGPUActive()
 	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
@@ -1064,6 +1124,7 @@ func (c *Coordinator) onTrayStyleChange(style model.TrayStyle) {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	}
 	c.persistConfig()
 }
@@ -1083,6 +1144,7 @@ func (c *Coordinator) cycleTrayStyle() {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	}
 	c.persistConfig()
 }
@@ -1136,6 +1198,7 @@ func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	}
 	c.persistConfig()
 }
@@ -1157,6 +1220,7 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	netUnitChanged := next.NetUnit != prev.NetUnit
 	nicChanged := next.PinnedNIC != prev.PinnedNIC
 	volChanged := next.PrimaryVolume != prev.PrimaryVolume
+	gpuChanged := next.PinnedGPU != prev.PinnedGPU
 	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
 	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
 	widgetsChanged := !maps.Equal(next.Widgets, prev.Widgets)
@@ -1186,6 +1250,17 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	}
 	if volChanged && c.sampler != nil {
 		c.sampler.SetPrimaryVolume(next.PrimaryVolume)
+	}
+	if gpuChanged {
+		if c.panelView != nil {
+			c.panelView.SetPinnedGPU(next.PinnedGPU)
+			if c.panelView.Open() && c.panelInv != nil {
+				c.panelInv.Invalidate()
+			}
+		}
+		if c.sampler != nil {
+			c.sampler.SetPinnedGPU(next.PinnedGPU)
+		}
 	}
 
 	if styleChanged && c.trayCtrl != nil {
@@ -1218,6 +1293,7 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
 		}
 		c.hydrateOpenWidgets()
+		c.syncGPUActive()
 	}
 
 	c.persistConfig()
@@ -1321,6 +1397,35 @@ func (c *Coordinator) onPanelSelectPrimaryVolume(mount string) {
 	c.persistConfig()
 }
 
+func (c *Coordinator) onPanelSelectGPU(id string) {
+	if c.quitting.Load() {
+		return
+	}
+	next := c.cfg.Clone()
+	next.PinnedGPU = id
+	next.Normalize()
+	if c.cfg.PinnedGPU == next.PinnedGPU {
+		return
+	}
+	c.cfg.PinnedGPU = next.PinnedGPU
+	if c.panelView != nil {
+		c.panelView.SetPinnedGPU(c.cfg.PinnedGPU)
+		if c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.sampler != nil {
+		c.sampler.SetPinnedGPU(c.cfg.PinnedGPU)
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
+	}
+	c.persistConfig()
+}
+
 func (c *Coordinator) onSettingsResetWidgetPositions() {
 	if err := c.ResetWidgetPositions(); err != nil {
 		c.logWarn("reset widget positions failed", slog.Any("err", err))
@@ -1353,6 +1458,7 @@ func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
 		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
 	}
 	c.persistConfig()
 }

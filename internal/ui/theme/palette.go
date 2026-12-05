@@ -38,7 +38,7 @@ const (
 // constants so callers can pass them directly to both int fields (app.Config)
 // and float32 layout methods (ui.Box / gfx.Rect) without casts.
 const (
-	PanelWidth     = 352
+	PanelWidth     = 384
 	PanelHeight    = 522
 	WidgetWidth    = 232
 	WidgetHeight   = 130
@@ -158,14 +158,13 @@ var (
 	// throughput.
 	AccentDiskWrite = gfx.RGB(94, 92, 230)
 
+	// AccentGPU is Apple System Purple (#BF5AF2) for GPU utilization and VRAM
+	// charts under normal load.
+	AccentGPU = gfx.RGB(191, 90, 242)
+
 	// ChartSeriesTeal is Apple System Cyan (#64D2FF) for secondary telemetry
 	// series.
 	ChartSeriesTeal = gfx.RGB(100, 210, 255)
-
-	// chartSeriesPurple is Apple System Purple (#BF5AF2), keeping all five
-	// Viva theme Chart series slots distinct without borrowing warning or
-	// critical hues.
-	chartSeriesPurple = gfx.RGB(191, 90, 242)
 )
 
 // LoadLevel classifies a percentage utilization metric into one of three
@@ -374,7 +373,7 @@ func DarkTheme() gfx.Theme {
 		AccentDownload,
 		ChartSeriesTeal,
 		AccentDiskWrite,
-		chartSeriesPurple,
+		AccentGPU,
 	}
 	t.Metrics.ControlHeight = ControlHeight
 	t.Metrics.RadiusControl = ControlRadius

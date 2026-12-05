@@ -1573,3 +1573,147 @@ func TestCoordinatorNetUnitNICLockAndPrimaryVolumeLiveWiring(t *testing.T) {
 			persisted.NetUnit, persisted.PinnedNIC, persisted.PrimaryVolume)
 	}
 }
+
+type fakeCoordinatorGPUReader struct {
+	mu       sync.Mutex
+	adapters []platform.GPUAdapterStatus
+	closes   atomic.Int32
+}
+
+func (f *fakeCoordinatorGPUReader) Sample(ctx context.Context) ([]platform.GPUAdapterStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.adapters, nil
+}
+
+func (f *fakeCoordinatorGPUReader) Close() error {
+	f.closes.Add(1)
+	return nil
+}
+
+func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	initial := config.Default()
+	initial.PinnedGPU = "0x000000000000beef"
+	if err := config.Save(dir, initial); err != nil {
+		t.Fatalf("seed config.Save: %v", err)
+	}
+
+	gpuReader := &fakeCoordinatorGPUReader{
+		adapters: []platform.GPUAdapterStatus{
+			{ID: "0x0000000000012345", Name: "NVIDIA GeForce RTX 4070", UtilPercent: 52, VRAMUsedBytes: 4 << 30, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+			{ID: "0x000000000000beef", Name: "Intel UHD Graphics 770", UtilPercent: 11, VRAMUsedBytes: 64 << 20, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+		},
+	}
+	gpuProbe := collector.NewGPUProbeWithDemandGating(gpuReader, true)
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		ConfigDir:            dir,
+		DisableSampler:       false,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+		SamplerConfig: collector.SamplerConfig{
+			Interval: 10 * time.Second,
+			GPU:      gpuProbe,
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	// Default config has WidgetGPU disabled and panel/settings closed -> demand-gated inactive.
+	if coord.Widgets().IsOpen(model.WidgetGPU) {
+		t.Fatal("WidgetGPU should be disabled by default")
+	}
+	if gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = true on startup with panel/settings/WidgetGPU closed, want false")
+	}
+	if coord.Panel().PinnedGPU() != "0x000000000000beef" || gpuProbe.PinnedGPU() != "0x000000000000beef" {
+		t.Fatalf("startup PinnedGPU = (panel=%q, probe=%q), want 0x000000000000beef", coord.Panel().PinnedGPU(), gpuProbe.PinnedGPU())
+	}
+
+	// Opening panel activates GPU sampling; closing panel deactivates it.
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	if !gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = false while panel is open, want true")
+	}
+	coord.Panel().SetTab(panel.TabGPU)
+	if coord.Panel().Tab() != panel.TabGPU {
+		t.Fatalf("Panel.Tab() = %v, want TabGPU", coord.Panel().Tab())
+	}
+
+	// Publish GPU snapshot and verify MetricsStore.GPUHistory & Panel/Widget sync.
+	snap := sampleSnapshot(25, 45, 500_000, 100_000)
+	snap.GPU = collector.GPUMetrics{
+		Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+			{ID: "0x0000000000012345", Name: "NVIDIA GeForce RTX 4070", UtilPercent: 52, VRAMUsedBytes: 4 << 30, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+			{ID: "0x000000000000beef", Name: "Intel UHD Graphics 770", UtilPercent: 11, VRAMUsedBytes: 64 << 20, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+		},
+		Count:       2,
+		ActiveIndex: 0,
+		Available:   true,
+	}
+	coord.PublishSnapshot(&snap)
+	rt.drainWakes()
+	if v, ok := coord.Store().GPUHistory().Latest(); !ok || v != 52 {
+		t.Fatalf("Store.GPUHistory().Latest() = (%v, %v), want (52, true)", v, ok)
+	}
+
+	// Select GPU from Panel -> updates Config, Panel, Probe, Settings, and persists.
+	coord.onPanelSelectGPU("0x0000000000012345")
+	if coord.Config().PinnedGPU != "0x0000000000012345" ||
+		coord.Panel().PinnedGPU() != "0x0000000000012345" ||
+		gpuProbe.PinnedGPU() != "0x0000000000012345" ||
+		coord.Settings().Config().PinnedGPU != "0x0000000000012345" {
+		t.Fatal("onPanelSelectGPU did not synchronize Config, Panel, Probe, and Settings")
+	}
+
+	// Close panel -> GPU sampling returns to inactive (WidgetGPU still disabled).
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	if gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = true after closing panel with WidgetGPU disabled, want false")
+	}
+
+	// Enable WidgetGPU and reset PinnedGPU to Auto via Settings.
+	edited := coord.Config()
+	edited.PinnedGPU = ""
+	edited.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: true}
+	coord.onSettingsChange(edited)
+	if !coord.Widgets().IsOpen(model.WidgetGPU) {
+		t.Fatal("WidgetGPU did not open after Settings toggle")
+	}
+	if !gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = false while WidgetGPU is open, want true")
+	}
+	if coord.Panel().PinnedGPU() != "" || gpuProbe.PinnedGPU() != "" {
+		t.Fatal("PinnedGPU reset to Auto did not propagate to Panel and Probe")
+	}
+	if coord.Widgets().GPUCard().PercentText() != "52%" {
+		t.Errorf("hydrated GPUCard.PercentText() = %q, want 52%%", coord.Widgets().GPUCard().PercentText())
+	}
+
+	if err := coord.FlushConfig(t.Context()); err != nil {
+		t.Fatalf("FlushConfig() error = %v", err)
+	}
+	persisted, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if persisted.PinnedGPU != "" || !persisted.Widgets[model.WidgetGPU].Enabled {
+		t.Fatalf("persisted GPU config = (pinned=%q, widget=%v), want (\"\", true)",
+			persisted.PinnedGPU, persisted.Widgets[model.WidgetGPU].Enabled)
+	}
+
+	// Shutdown must cleanly close Sampler and release GPUReader exactly once.
+	if err := coord.Shutdown(); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if got := gpuReader.closes.Load(); got != 1 {
+		t.Fatalf("GPUReader.Close() count after Shutdown = %d, want 1", got)
+	}
+}

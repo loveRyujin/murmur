@@ -22,7 +22,7 @@ const (
 	// widget drag before [Options.OnPositionChanged] is invoked.
 	DefaultPositionDebounce = 300 * time.Millisecond
 
-	widgetCount             = 4
+	widgetCount             = 5
 	maxPlatformBindAttempts = 3
 )
 
@@ -170,6 +170,7 @@ type Manager struct {
 	mem  *MemoryCard
 	net  *NetworkCard
 	disk *DiskCard
+	gpu  *GPUCard
 
 	cat     *i18n.Catalog
 	netUnit model.NetUnit
@@ -197,6 +198,7 @@ func NewManager(opts Options) *Manager {
 	mem := NewMemoryCard()
 	net := NewNetworkCard()
 	disk := NewDiskCard()
+	gpu := NewGPUCard()
 
 	preferOpaqueFn := opts.PreferOpaqueSurfaces
 	if preferOpaqueFn == nil {
@@ -214,6 +216,7 @@ func NewManager(opts Options) *Manager {
 		mem:               mem,
 		net:               net,
 		disk:              disk,
+		gpu:               gpu,
 		cat:               i18n.EN,
 		netUnit:           model.NetUnitBytes,
 	}
@@ -222,6 +225,7 @@ func NewManager(opts Options) *Manager {
 		{id: model.WidgetMemory, card: mem},
 		{id: model.WidgetNetwork, card: net},
 		{id: model.WidgetDisk, card: disk},
+		{id: model.WidgetGPU, card: gpu},
 	}
 	return m
 }
@@ -236,6 +240,8 @@ func widgetIndex(id model.WidgetID) (int, bool) {
 		return 2, true
 	case model.WidgetDisk:
 		return 3, true
+	case model.WidgetGPU:
+		return 4, true
 	default:
 		return -1, false
 	}
@@ -252,6 +258,9 @@ func (m *Manager) NetworkCard() *NetworkCard { return m.net }
 
 // DiskCard returns the managed [DiskCard] instance.
 func (m *Manager) DiskCard() *DiskCard { return m.disk }
+
+// GPUCard returns the managed [GPUCard] instance.
+func (m *Manager) GPUCard() *GPUCard { return m.gpu }
 
 // Catalog returns the active localization catalog, defaulting to [i18n.EN].
 func (m *Manager) Catalog() *i18n.Catalog {

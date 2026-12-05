@@ -37,8 +37,8 @@ var pipelineModes = []pipelineMode{
 	{
 		name:            "AllSurfacesOpen",
 		openPanel:       true,
-		enabledWidgets:  []model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk},
-		wantWidgetCount: 4,
+		enabledWidgets:  []model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk, model.WidgetGPU},
+		wantWidgetCount: 5,
 	},
 }
 
@@ -90,6 +90,23 @@ func realisticPipelineSnapshot(tick int) collector.Snapshot {
 		UsedPercent:      62.5,
 		ReadBytesPerSec:  float64(4+(tick*11)%90) * 1024 * 1024,
 		WriteBytesPerSec: float64(250+(tick*29)%4000) * 1024,
+	}
+	snap.GPU = collector.GPUMetrics{
+		Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+			{
+				ID:              "0x0000000000012345",
+				Name:            "NVIDIA GeForce RTX 4070",
+				UtilPercent:     float32(15 + (tick*6)%75),
+				VRAMUsedBytes:   4*gib + uint64(tick%8)*(256<<20),
+				VRAMTotalBytes:  12 * gib,
+				SharedUsedBytes: 256 << 20,
+				IsDiscrete:      true,
+				Valid:           true,
+			},
+		},
+		Count:       1,
+		ActiveIndex: 0,
+		Available:   true,
 	}
 	return snap
 }

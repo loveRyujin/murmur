@@ -820,7 +820,7 @@ func TestManager_HeadlessIntegrationAllFourWidgets(t *testing.T) {
 	})
 	defer mgr.CloseAll()
 
-	// Enable all 4 widgets simultaneously.
+	// Enable all 5 widgets simultaneously.
 	cfg := config.Default()
 	for _, id := range model.AllWidgetIDs() {
 		cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
@@ -828,8 +828,8 @@ func TestManager_HeadlessIntegrationAllFourWidgets(t *testing.T) {
 	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("SyncConfig(all enabled) failed: %v", err)
 	}
-	if mgr.OpenCount() != 4 {
-		t.Fatalf("OpenCount() = %d, want 4", mgr.OpenCount())
+	if mgr.OpenCount() != 5 {
+		t.Fatalf("OpenCount() = %d, want 5", mgr.OpenCount())
 	}
 
 	snap, hist := benchmarkSnapshot()
@@ -840,10 +840,7 @@ func TestManager_HeadlessIntegrationAllFourWidgets(t *testing.T) {
 	// Render every open headless session and verify layout cleanliness, naming,
 	// and unlocked move-region hit-testing.
 	for _, id := range model.AllWidgetIDs() {
-		title, ok := widget.WindowTitle(id)
-		if !ok {
-			continue
-		}
+		title, _ := widget.WindowTitle(id)
 		h := opener.handles[title]
 		if err := h.session.Frame(); err != nil {
 			t.Fatalf("%s Frame(): %v", title, err)
@@ -854,15 +851,12 @@ func TestManager_HeadlessIntegrationAllFourWidgets(t *testing.T) {
 		}
 	}
 
-	// Lock all widgets and verify drag move regions are disabled across all 4.
+	// Lock all widgets and verify drag move regions are disabled across all 5.
 	if err := mgr.SetLocked(true); err != nil {
 		t.Fatalf("SetLocked(true) failed: %v", err)
 	}
 	for _, id := range model.AllWidgetIDs() {
-		title, ok := widget.WindowTitle(id)
-		if !ok {
-			continue
-		}
+		title, _ := widget.WindowTitle(id)
 		h := opener.handles[title]
 		if err := h.session.Frame(); err != nil {
 			t.Fatalf("%s Frame() after lock: %v", title, err)
@@ -878,19 +872,15 @@ func TestWidgetCountMatchesModel(t *testing.T) {
 	t.Parallel()
 
 	ids := model.AllWidgetIDs()
-	if len(ids) < 4 {
-		t.Fatalf("len(model.AllWidgetIDs()) = %d, want >= 4", len(ids))
+	if len(ids) != 5 {
+		t.Fatalf("len(model.AllWidgetIDs()) = %d, want 5", len(ids))
 	}
 
 	titles := make(map[string]struct{}, len(ids))
 	cfg := config.Default()
-	managed := 0
 	for _, id := range ids {
 		title, ok := widget.WindowTitle(id)
-		if !ok {
-			continue
-		}
-		if title == "" {
+		if !ok || title == "" {
 			t.Fatalf("WindowTitle(%q) = (%q, %v), want valid non-empty title", id, title, ok)
 		}
 		if _, dup := titles[title]; dup {
@@ -898,7 +888,6 @@ func TestWidgetCountMatchesModel(t *testing.T) {
 		}
 		titles[title] = struct{}{}
 		cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
-		managed++
 	}
 
 	mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
@@ -906,8 +895,8 @@ func TestWidgetCountMatchesModel(t *testing.T) {
 	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("SyncConfig(all) failed: %v", err)
 	}
-	if mgr.OpenCount() != managed {
-		t.Errorf("OpenCount() = %d, want managed count = %d", mgr.OpenCount(), managed)
+	if mgr.OpenCount() != len(ids) {
+		t.Errorf("OpenCount() = %d, want len(model.AllWidgetIDs()) = %d", mgr.OpenCount(), len(ids))
 	}
 }
 
@@ -1386,12 +1375,10 @@ func TestManagerAndCards_SetCatalogHotSwitch(t *testing.T) {
 		model.WidgetMemory:  i18n.ZH.MetricMemory,
 		model.WidgetNetwork: i18n.ZH.MetricNetwork,
 		model.WidgetDisk:    i18n.ZH.MetricDisk,
+		model.WidgetGPU:     i18n.ZH.MetricGPU,
 	}
 	for _, id := range model.AllWidgetIDs() {
-		winTitle, ok := widget.WindowTitle(id)
-		if !ok {
-			continue
-		}
+		winTitle, _ := widget.WindowTitle(id)
 		h := opener.handles[winTitle]
 		if err := h.session.Frame(); err != nil {
 			t.Fatalf("%s Frame() in ZH: %v", winTitle, err)

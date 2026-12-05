@@ -33,6 +33,7 @@ const (
 	TitleMemory  = "MurmurWidget_Memory"
 	TitleNetwork = "MurmurWidget_Network"
 	TitleDisk    = "MurmurWidget_Disk"
+	TitleGPU     = "MurmurWidget_GPU"
 )
 
 const (
@@ -58,6 +59,8 @@ func WindowTitle(id model.WidgetID) (string, bool) {
 		return TitleNetwork, true
 	case model.WidgetDisk:
 		return TitleDisk, true
+	case model.WidgetGPU:
+		return TitleGPU, true
 	default:
 		return "", false
 	}
@@ -68,6 +71,7 @@ func WindowTitle(id model.WidgetID) (string, bool) {
 // flat zero series until a buffer is attached.
 type HistoryViews struct {
 	CPU      *collector.RingBuffer
+	GPU      *collector.RingBuffer
 	Download *collector.RingBuffer
 	Upload   *collector.RingBuffer
 }

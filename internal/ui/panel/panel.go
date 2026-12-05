@@ -31,17 +31,19 @@ const (
 
 var (
 	byteRatioSep = []byte(" / ")
-	allTabs      = [...]Tab{TabAll, TabCPU, TabMem, TabNet, TabDisk}
+	allTabs      = [...]Tab{TabAll, TabCPU, TabGPU, TabMem, TabNet, TabDisk}
 )
 
 // Tab selects the active view inside Murmur's detail panel segmented control.
 type Tab uint8
 
 const (
-	// TabAll renders the Control Center overview across CPU, Memory, Network, and Disk.
+	// TabAll renders the Control Center overview across CPU, GPU, Memory, Network, and Disk.
 	TabAll Tab = iota
 	// TabCPU renders detailed CPU telemetry and the top 5 CPU processes.
 	TabCPU
+	// TabGPU renders live GPU utilization, 60-second history, multi-GPU selection, and VRAM details.
+	TabGPU
 	// TabMem renders detailed Memory telemetry and the top 5 resident-memory processes.
 	TabMem
 	// TabNet renders live Network rates, 60-second dual throughput history, and connection details.
@@ -50,7 +52,7 @@ const (
 	TabDisk
 )
 
-// Valid reports whether t is one of Murmur's five supported panel tabs.
+// Valid reports whether t is one of Murmur's six supported panel tabs.
 func (t Tab) Valid() bool {
 	return t <= TabDisk
 }
@@ -62,6 +64,8 @@ func (t Tab) String() string {
 		return "All"
 	case TabCPU:
 		return "CPU"
+	case TabGPU:
+		return "GPU"
 	case TabMem:
 		return "Mem"
 	case TabNet:
@@ -74,7 +78,7 @@ func (t Tab) String() string {
 }
 
 // NeedsProcesses reports whether t displays demand-gated Top 5 process rows
-// (true for [TabCPU] and [TabMem], false for [TabAll], [TabNet], and [TabDisk]).
+// (true for [TabCPU] and [TabMem], false for [TabAll], [TabGPU], [TabNet], and [TabDisk]).
 func (t Tab) NeedsProcesses() bool {
 	return t == TabCPU || t == TabMem
 }
@@ -84,6 +88,7 @@ func (t Tab) NeedsProcesses() bool {
 // render a flat zero baseline without allocating.
 type HistoryViews struct {
 	CPU       *collector.RingBuffer
+	GPU       *collector.RingBuffer
 	Memory    *collector.RingBuffer
 	Download  *collector.RingBuffer
 	Upload    *collector.RingBuffer
@@ -109,6 +114,7 @@ type Actions struct {
 	OnSelectNIC           func(string)
 	OnSelectNetUnit       func(model.NetUnit)
 	OnSelectPrimaryVolume func(string)
+	OnSelectGPU           func(string)
 }
 
 type chartRingSync struct {
@@ -153,6 +159,11 @@ type volumeRowCache struct {
 	isPrimary   bool
 }
 
+type gpuAdapterChoice struct {
+	id   string
+	name string
+}
+
 // Panel holds the UI-thread-owned presentation state, cached theme, pre-bound
 // area charts, active tab state, and demand-gated process rows for Murmur's
 // tray detail popup.
@@ -182,6 +193,11 @@ type Panel struct {
 	cpuSeries  [1]chart.Series
 	cpuSync    chartRingSync
 	cpuVersion uint32
+
+	gpuChart   *chart.AreaChartView
+	gpuSeries  [1]chart.Series
+	gpuSync    chartRingSync
+	gpuVersion uint32
 
 	memChart   *chart.AreaChartView
 	memSeries  [1]chart.Series
@@ -213,6 +229,31 @@ type Panel struct {
 	cpuChartColor   ui.Color
 	coreBars        [maxDisplayedCores]float32
 	coreBarCount    int
+
+	// Cached GPU display state.
+	pinnedGPU           string
+	selectedGPU         string
+	gpuLabelFn          func(string) string
+	gpuChoicesBuf       [collector.MaxGPUs + 2]string
+	gpuChoiceCount      int
+	gpuAdapters         [collector.MaxGPUs]gpuAdapterChoice
+	gpuAdapterCount     int
+	gpuAvailable        bool
+	gpuHasDedicatedVRAM bool
+	gpuHasShared        bool
+	gpuPercent          float32
+	gpuHeroColor        ui.Color
+	gpuHeroColor1DP     ui.Color
+	gpuChartColor       ui.Color
+	gpuPercentText      string
+	gpuPercent1DP       string
+	gpuNameText         string
+	gpuTypeText         string
+	gpuVRAMPercent      float32
+	gpuVRAMLevel        theme.LoadLevel
+	gpuVRAMText         string
+	gpuVRAMShortText    string
+	gpuSharedText       string
 
 	// Cached Memory display state.
 	memPercent      float32
@@ -296,6 +337,7 @@ func New(actions Actions) *Panel {
 		activeTab:   TabAll,
 		netUnit:     model.NetUnitBytes,
 		cpuVersion:  1,
+		gpuVersion:  1,
 		memVersion:  1,
 		netVersion:  1,
 		diskVersion: 1,
@@ -303,6 +345,9 @@ func New(actions Actions) *Panel {
 	p.adapterLabelFn = p.formatAdapterChoice
 	p.netAdapterChoicesBuf[0] = ""
 	p.netAdapterChoiceCount = 1
+	p.gpuLabelFn = p.formatGPUChoice
+	p.gpuChoicesBuf[0] = ""
+	p.gpuChoiceCount = 1
 
 	cat := p.catalog()
 	p.zeroSingle[0] = p.zeroValues[:]
@@ -338,6 +383,36 @@ func New(actions Actions) *Panel {
 			HideTooltip: true,
 			Label:       cat.ChartCPUHistory,
 			Version:     p.cpuVersion,
+		},
+	}
+
+	p.gpuSeries[0] = chart.Series{
+		Key:   "gpu",
+		Label: cat.MetricGPU,
+		Color: theme.AccentGPU,
+	}
+	p.gpuChart = &chart.AreaChartView{
+		Chart: chart.AreaChart{
+			Series:      p.gpuSeries[:],
+			Values:      p.zeroSingle[:],
+			Curve:       chart.CurveMonotone,
+			Fill:        chart.FillGradient,
+			Grid:        chart.GridHorizontal,
+			Legend:      chart.LegendNone,
+			StrokeWidth: 1.75,
+			XAxis:       chart.Axis{Hidden: true},
+			YAxis: chart.Axis{
+				Hidden: true,
+				Fixed:  true,
+				Min:    0,
+				Max:    100,
+				Ticks:  3,
+				Format: formatChartPercent,
+			},
+			ValueFormat: formatChartPercent,
+			HideTooltip: true,
+			Label:       cat.ChartGPUHistory,
+			Version:     p.gpuVersion,
 		},
 	}
 
@@ -457,6 +532,8 @@ func (p *Panel) SetCatalog(cat *i18n.Catalog) {
 	p.cat = cat
 	p.cpuSeries[0].Label = cat.MetricCPU
 	p.cpuChart.Chart.Label = cat.ChartCPUHistory
+	p.gpuSeries[0].Label = cat.MetricGPU
+	p.gpuChart.Chart.Label = cat.ChartGPUHistory
 	p.memSeries[0].Label = cat.MetricMemory
 	p.memChart.Chart.Label = cat.ChartMemoryHistory
 	p.netSeries[0].Label = cat.SeriesDownload
@@ -483,6 +560,8 @@ func (p *Panel) tabLabel(t Tab) string {
 		return cat.TabAll
 	case TabCPU:
 		return cat.TabCPU
+	case TabGPU:
+		return cat.TabGPU
 	case TabMem:
 		return cat.TabMem
 	case TabNet:
@@ -602,6 +681,79 @@ func (p *Panel) selectPrimaryVolumeFromUI(mount string) {
 	if p.actions.OnSelectPrimaryVolume != nil {
 		p.actions.OnSelectPrimaryVolume(mount)
 	}
+}
+
+// PinnedGPU returns the currently pinned GPU adapter identifier ("" = Auto).
+func (p *Panel) PinnedGPU() string {
+	return p.pinnedGPU
+}
+
+// SetPinnedGPU synchronizes the pinned GPU adapter selection reflected by the
+// GPU tab's inline selector without invoking [Actions.OnSelectGPU].
+func (p *Panel) SetPinnedGPU(id string) {
+	if p.pinnedGPU == id && p.selectedGPU == id {
+		return
+	}
+	p.pinnedGPU = id
+	p.selectedGPU = id
+	p.syncGPUChoices(p.lastSnap.GPU.ActiveAdapters())
+}
+
+func (p *Panel) formatGPUChoice(id string) string {
+	if id == "" {
+		return p.catalog().GPUAuto
+	}
+	for i := range p.gpuAdapterCount {
+		if p.gpuAdapters[i].id == id && p.gpuAdapters[i].name != "" {
+			return p.gpuAdapters[i].name
+		}
+	}
+	return id
+}
+
+func (p *Panel) selectGPUFromUI(id string) {
+	if p.pinnedGPU == id {
+		p.selectedGPU = id
+		return
+	}
+	p.pinnedGPU = id
+	p.selectedGPU = id
+	p.syncGPUChoices(p.lastSnap.GPU.ActiveAdapters())
+	if p.actions.OnSelectGPU != nil {
+		p.actions.OnSelectGPU(id)
+	}
+}
+
+func (p *Panel) syncGPUChoices(adapters []collector.GPUAdapterMetrics) {
+	n := min(len(adapters), len(p.gpuAdapters))
+	if n < p.gpuAdapterCount {
+		clear(p.gpuAdapters[n:p.gpuAdapterCount])
+	}
+	p.gpuAdapterCount = n
+
+	count := 1
+	p.gpuChoicesBuf[0] = ""
+	pinnedFound := p.pinnedGPU == ""
+	for i := range n {
+		a := adapters[i]
+		p.gpuAdapters[i] = gpuAdapterChoice{id: a.ID, name: a.Name}
+		if a.ID == "" || count >= len(p.gpuChoicesBuf)-1 {
+			continue
+		}
+		p.gpuChoicesBuf[count] = a.ID
+		if a.ID == p.pinnedGPU {
+			pinnedFound = true
+		}
+		count++
+	}
+	if !pinnedFound && count < len(p.gpuChoicesBuf) {
+		p.gpuChoicesBuf[count] = p.pinnedGPU
+		count++
+	}
+	if count < p.gpuChoiceCount {
+		clear(p.gpuChoicesBuf[count:p.gpuChoiceCount])
+	}
+	p.gpuChoiceCount = count
 }
 
 func (p *Panel) syncAdapterChoices(adapters []string) {
@@ -852,6 +1004,84 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	p.cpuSync.sync(history.CPU, nil, &p.cpuVersion)
 	p.cpuChart.Chart.Version = p.cpuVersion
 	p.cpuSeries[0].Color = p.cpuChartColor
+
+	// GPU utilization, multi-GPU selector choices, VRAM & 60s chart binding.
+	p.syncGPUChoices(snap.GPU.ActiveAdapters())
+	p.selectedGPU = p.pinnedGPU
+	if activeGPU, ok := snap.GPU.Active(); ok {
+		p.gpuAvailable = true
+		p.gpuPercent = collector.ClampPercent(activeGPU.UtilPercent)
+		p.gpuHeroColor = theme.HeroColorForDisplayed(p.gpuPercent, 0)
+		p.gpuHeroColor1DP = theme.HeroColorForDisplayed(p.gpuPercent, 1)
+		p.gpuChartColor = theme.AccentColorForPercent(p.gpuPercent, theme.AccentGPU)
+		p.gpuPercentText = theme.StringIfChanged(p.gpuPercentText, scratch.Percent(p.gpuPercent, 0))
+		p.gpuPercent1DP = theme.StringIfChanged(p.gpuPercent1DP, scratch.Percent(p.gpuPercent, 1))
+		p.gpuNameText = activeGPU.Name
+		if p.gpuNameText == "" {
+			p.gpuNameText = activeGPU.ID
+		}
+
+		p.gpuHasDedicatedVRAM = activeGPU.VRAMTotalBytes > 0
+		switch {
+		case activeGPU.IsDiscrete:
+			p.gpuTypeText = cat.GPUDiscrete
+		case p.gpuHasDedicatedVRAM:
+			p.gpuTypeText = cat.GPUIntegrated
+		default:
+			p.gpuTypeText = cat.GPUUnifiedMemory
+		}
+
+		if p.gpuHasDedicatedVRAM {
+			vramPct := collector.ClampPercent(float32((float64(activeGPU.VRAMUsedBytes) * 100.0) / float64(activeGPU.VRAMTotalBytes)))
+			p.gpuVRAMPercent = vramPct
+			p.gpuVRAMLevel = theme.LevelForDisplayed(vramPct, 0)
+			p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.ByteRatio(activeGPU.VRAMUsedBytes, activeGPU.VRAMTotalBytes))
+			p.gpuVRAMShortText = p.gpuVRAMText
+		} else {
+			p.gpuVRAMPercent = 0
+			p.gpuVRAMLevel = theme.LoadNormal
+			if activeGPU.VRAMUsedBytes > 0 {
+				p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.Bytes(activeGPU.VRAMUsedBytes))
+				p.gpuVRAMShortText = p.gpuVRAMText
+			} else {
+				p.gpuVRAMText = dashPlaceholder
+				p.gpuVRAMShortText = dashPlaceholder
+			}
+		}
+
+		p.gpuHasShared = activeGPU.SharedUsedBytes > 0
+		if p.gpuHasShared {
+			p.gpuSharedText = theme.StringIfChanged(p.gpuSharedText, scratch.Bytes(activeGPU.SharedUsedBytes))
+		} else {
+			p.gpuSharedText = dashPlaceholder
+		}
+	} else {
+		p.gpuAvailable = false
+		p.gpuHasDedicatedVRAM = false
+		p.gpuHasShared = false
+		p.gpuPercent = 0
+		p.gpuHeroColor = theme.TextMuted
+		p.gpuHeroColor1DP = theme.TextMuted
+		p.gpuChartColor = theme.AccentGPU
+		p.gpuPercentText = dashPlaceholder
+		p.gpuPercent1DP = dashPlaceholder
+		p.gpuNameText = cat.GPUUnavailable
+		p.gpuTypeText = ""
+		p.gpuVRAMPercent = 0
+		p.gpuVRAMLevel = theme.LoadNormal
+		p.gpuVRAMText = dashPlaceholder
+		p.gpuVRAMShortText = dashPlaceholder
+		p.gpuSharedText = dashPlaceholder
+	}
+
+	if history.GPU != nil {
+		p.gpuChart.Chart.Values = history.GPU.Series()
+	} else {
+		p.gpuChart.Chart.Values = p.zeroSingle[:]
+	}
+	p.gpuSync.sync(history.GPU, nil, &p.gpuVersion)
+	p.gpuChart.Chart.Version = p.gpuVersion
+	p.gpuSeries[0].Color = p.gpuChartColor
 
 	// Memory & Swap + 60s Memory chart binding.
 	p.memPercent = collector.ClampPercent(snap.Memory.UsedPercent)
@@ -1118,6 +1348,8 @@ func (p *Panel) Page(c ui.C) {
 		switch p.activeTab {
 		case TabCPU:
 			p.renderCPUTab(c)
+		case TabGPU:
+			p.renderGPUTab(c)
 		case TabMem:
 			p.renderMemTab(c)
 		case TabNet:
