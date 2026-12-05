@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/headless"
 
 	"murmur/internal/collector"
+	"murmur/internal/i18n"
 	"murmur/internal/ui/theme"
 )
 
@@ -169,8 +170,8 @@ func TestNewAndVisibility(t *testing.T) {
 	if p.uptimeText != "Up 0m" {
 		t.Fatalf("initial uptimeText = %q, want %q", p.uptimeText, "Up 0m")
 	}
-	if p.netIPText != offlineLabel {
-		t.Fatalf("initial netIPText = %q, want %q", p.netIPText, offlineLabel)
+	if p.netIPText != i18n.EN.Offline {
+		t.Fatalf("initial netIPText = %q, want %q", p.netIPText, i18n.EN.Offline)
 	}
 
 	p.SetOpen(true)
@@ -337,7 +338,7 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 	if p.swapPercentText != "Swap 100%" {
 		t.Errorf("+Inf swapPercentText = %q, want %q", p.swapPercentText, "Swap 100%")
 	}
-	if p.netIPText != offlineLabel || p.netStatusText != offlineLabel {
+	if p.netIPText != i18n.EN.Offline || p.netStatusText != i18n.EN.Offline {
 		t.Errorf("offline net = (%q, %q), want Offline", p.netIPText, p.netStatusText)
 	}
 	if p.diskLevel != theme.LoadCritical || p.diskHeroColor != theme.LoadCriticalColor {
@@ -512,7 +513,7 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	if err := session.Expect("named"); err != nil {
 		t.Fatalf("TabCPU loading state controls not named: %v", err)
 	}
-	assertTextsPresent(t, session, "42.3%", "Top Processes", "CPU %", procLoadingMessage)
+	assertTextsPresent(t, session, "42.3%", "Top Processes", "CPU %", i18n.EN.ProcessLoading)
 
 	// Cold Windows baseline (CPUReady=false, TopMem populated): TabCPU shows measuring message.
 	coldWin := ps
@@ -522,7 +523,7 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	if err := session.Driver().Paint(); err != nil {
 		t.Fatalf("Paint TabCPU measuring state: %v", err)
 	}
-	assertTextsPresent(t, session, procMeasuringMessage)
+	assertTextsPresent(t, session, i18n.EN.ProcessMeasuring)
 
 	// Unavailable error state renders clear notice instead of hanging on loading forever.
 	unavail := collector.ProcessSnapshot{Timestamp: time.Now(), Unavailable: true}
@@ -530,7 +531,7 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	if err := session.Driver().Paint(); err != nil {
 		t.Fatalf("Paint TabCPU unavailable state: %v", err)
 	}
-	assertTextsPresent(t, session, procUnavailableMessage)
+	assertTextsPresent(t, session, i18n.EN.ProcessUnavailable)
 
 	// Populate Top 5 processes and repaint TabCPU.
 	p.ApplyProcesses(&ps)
@@ -1016,7 +1017,7 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 
 	tree := session.Tree("")
 	joined := strings.Join(tree, "\n")
-	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", cpuChartLabel, "Memory Usage", "Disk Usage"} {
+	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", i18n.EN.ChartCPUHistory, "Memory Usage", "Disk Usage"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("accessibility tree missing %q:\n%s", want, joined)
 		}
@@ -1063,5 +1064,79 @@ func BenchmarkPanelWarmPaint(b *testing.B) {
 		if err := drv.Paint(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestPanelSetCatalogHotSwitch(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	snap := sampleSnapshot()
+	hist := sampleHistories()
+	ps := sampleProcesses()
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
+
+	// Hot-switch to Simplified Chinese and verify every tab renders cleanly.
+	p.SetCatalog(i18n.ZH)
+	if p.Catalog() != i18n.ZH {
+		t.Fatalf("Catalog() = %v, want ZH", p.Catalog().Code)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH All tab Frame: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH All tab layout check failed: %v", err)
+	}
+	assertTextsPresent(t, session, "样式", "锁定", "设置", "总览", "CPU", "内存", "网络", "磁盘", "运行 3d 04h 12m", "8 核")
+
+	p.SetTab(TabCPU)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH CPU tab Frame: %v", err)
+	}
+	assertTextsPresent(t, session, "进程排行", "CPU %")
+
+	p.SetTab(TabNet)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Net tab Frame: %v", err)
+	}
+	assertTextsPresent(t, session, "连接信息", "局域网 IP", "网络接口", "累计下载", "累计上传", "en0 · 在线")
+
+	p.SetTab(TabDisk)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Disk tab Frame: %v", err)
+	}
+	assertTextsPresent(t, session, "存储详情", "已用", "可用", "读取", "写入")
+
+	// Nil catalog resets cleanly back to EN.
+	p.SetTab(TabAll)
+	p.SetCatalog(nil)
+	if p.Catalog() != i18n.EN {
+		t.Fatalf("SetCatalog(nil) = %v, want EN", p.Catalog().Code)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("EN restored Frame: %v", err)
+	}
+	assertTextsPresent(t, session, "Style", "Lock", "Settings", "All", "Mem", "Net", "Disk")
+}
+
+func TestPanelApplySteadyStateZeroAllocsZH(t *testing.T) {
+	p := New(Actions{})
+	p.SetCatalog(i18n.ZH)
+	p.SetOpen(true)
+	hist := sampleHistories()
+	snap := sampleSnapshot()
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
+
+	allocs := testing.AllocsPerRun(500, func() {
+		p.ApplyHistories(&snap, hist)
+		p.ApplyProcesses(&ps)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state ZH ApplyHistories+ApplyProcesses allocs = %v, want 0", allocs)
 	}
 }

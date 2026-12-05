@@ -14,6 +14,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/platform"
 	"murmur/internal/tray"
@@ -78,6 +79,11 @@ type Options struct {
 	// defaults to [platform.PreferOpaqueSurfaces].
 	PreferOpaqueSurfaces func() bool
 
+	// DetectSystemLanguage overrides host OS UI language detection used when
+	// Config.Language is [model.LangAuto]. Nil defaults to
+	// [platform.DetectSystemLanguage].
+	DetectSystemLanguage func() model.Language
+
 	// Logger receives structured lifecycle warnings and errors. Nil disables
 	// logging.
 	Logger *slog.Logger
@@ -114,8 +120,10 @@ type Coordinator struct {
 	opts   Options
 	logger *slog.Logger
 
-	cfg   config.Config
-	saver *ConfigSaver
+	cfg        config.Config
+	saver      *ConfigSaver
+	systemLang model.Language
+	catalog    *i18n.Catalog
 
 	runtime       Runtime
 	platformMgr   platform.WidgetWindowManager
@@ -206,6 +214,13 @@ func (c *Coordinator) Start(rt Runtime) error {
 	c.cfg = cfg
 	c.reconcileAutoStartStartup()
 
+	detectLang := c.opts.DetectSystemLanguage
+	if detectLang == nil {
+		detectLang = platform.DetectSystemLanguage
+	}
+	c.systemLang = detectLang()
+	c.catalog = i18n.Resolve(c.cfg.Language, c.systemLang)
+
 	// Viva v0.6.10 exits RunApplication on both Windows (application.windows == 0)
 	// and macOS (viva_application_windows.count == 0) whenever zero windows exist,
 	// and requires at least one OpenWindow during startup (else ErrNoWindows).
@@ -251,6 +266,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnOpenSettings:      c.postOpenSettings,
 		OnTabChange:         c.onPanelTabChange,
 	})
+	c.panelView.SetCatalog(c.catalog)
 	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 
 	c.settingsView = settings.New(c.cfg, settings.Callbacks{
@@ -258,6 +274,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnResetWidgetPositions: c.onSettingsResetWidgetPositions,
 		OnToggleAutoStart:      c.onSettingsToggleAutoStart,
 	})
+	c.settingsView.SetCatalog(c.catalog)
 	if c.autoStart != nil {
 		c.settingsView.SetAutoStartSupported(c.autoStart.Supported())
 	}
@@ -271,6 +288,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnError:              c.onWidgetError,
 		PreferOpaqueSurfaces: c.opts.PreferOpaqueSurfaces,
 	})
+	c.widgetMgr.SetCatalog(c.catalog)
 	if watcher, ok := rt.(appearanceWatcher); ok {
 		c.stopAppearanceWatch = watcher.WatchSystemAppearance(func() {
 			if c.quitting.Load() || c.widgetMgr == nil {
@@ -287,6 +305,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnOpenSettings: c.OpenSettings,
 		OnQuit:         c.RequestQuit,
 	})
+	c.trayCtrl.SetCatalog(c.catalog)
 
 	c.hasStatusItem = false
 	statusCfg := c.trayCtrl.StatusItemConfig(c.cfg.TrayStyle, collector.Snapshot{})
@@ -342,6 +361,15 @@ func (c *Coordinator) Start(rt Runtime) error {
 // Config returns a deep copy of the active UI-thread configuration.
 func (c *Coordinator) Config() config.Config {
 	return c.cfg.Clone()
+}
+
+// Catalog returns the currently active UI localization catalog, defaulting to
+// [i18n.EN] before [Coordinator.Start].
+func (c *Coordinator) Catalog() *i18n.Catalog {
+	if c.catalog == nil {
+		return i18n.Default()
+	}
+	return c.catalog
 }
 
 // Store returns Murmur's UI-thread [MetricsStore].
@@ -1050,12 +1078,19 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	}
 
 	styleChanged := next.TrayStyle != prev.TrayStyle
+	langChanged := next.Language != prev.Language
 	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
 	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
 	widgetsChanged := !maps.Equal(next.Widgets, prev.Widgets)
 	enablementChanged := widgetEnablementChanged(prev.Widgets, next.Widgets)
 
 	c.cfg = next
+
+	if langChanged {
+		if nextCat := i18n.Resolve(next.Language, c.systemLang); nextCat != c.catalog {
+			c.applyCatalog(nextCat)
+		}
+	}
 
 	if styleChanged && c.trayCtrl != nil {
 		if err := c.trayCtrl.SetStyle(next.TrayStyle); err != nil {
@@ -1090,6 +1125,28 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	}
 
 	c.persistConfig()
+}
+
+func (c *Coordinator) applyCatalog(cat *i18n.Catalog) {
+	if cat == nil {
+		cat = i18n.Default()
+	}
+	c.catalog = cat
+	if c.trayCtrl != nil {
+		c.trayCtrl.SetCatalog(cat)
+	}
+	if c.panelView != nil {
+		c.panelView.SetCatalog(cat)
+		if c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.widgetMgr != nil {
+		c.widgetMgr.SetCatalog(cat)
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetCatalog(cat)
+	}
 }
 
 func (c *Coordinator) onSettingsResetWidgetPositions() {

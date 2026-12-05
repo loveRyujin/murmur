@@ -6,6 +6,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
@@ -48,6 +49,13 @@ func (c *MemoryCard) ID() model.WidgetID {
 // Title returns [TitleMemory].
 func (c *MemoryCard) Title() string {
 	return TitleMemory
+}
+
+// SetCatalog updates the card's localization catalog. A nil cat falls back to
+// [i18n.EN]. It reports whether the active catalog changed.
+func (c *MemoryCard) SetCatalog(cat *i18n.Catalog) bool {
+	_, changed := c.setCatalog(cat)
+	return changed
 }
 
 // PercentText returns the cached formatted physical memory percentage string.
@@ -137,10 +145,11 @@ func (c *MemoryCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 
 // View declares the Memory widget card layout for the current Viva paint frame.
 func (c *MemoryCard) View(ctx ui.C) {
+	cat := c.catalog()
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
 		// Header row: sentence-case label + crisp white hero percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "Memory").
+			ui.Text(ctx, cat.MetricMemory).
 				FontSize(widgetTitleSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -159,12 +168,12 @@ func (c *MemoryCard) View(ctx ui.C) {
 				Color(theme.TextSecondary).
 				Ellipsis()
 
-			memoryProgressBar(ctx, "Memory usage", c.usedFraction, c.usedLevel)
+			memoryProgressBar(ctx, cat.ProgressMemoryUsage, c.usedFraction, c.usedLevel)
 		})
 
 		// Footer row: Swap utilization percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "Swap").
+			ui.Text(ctx, cat.MetricSwap).
 				FontSize(theme.CaptionFontSize).
 				Color(theme.TextMuted)
 			swapColor := theme.TextSecondary

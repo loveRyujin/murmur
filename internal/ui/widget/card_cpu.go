@@ -18,6 +18,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
@@ -76,6 +77,7 @@ type HistoryViews struct {
 // all four widget cards.
 type cardBase struct {
 	theme            gfx.Theme
+	cat              *i18n.Catalog
 	pageBg           gfx.Color
 	locked           bool
 	transparent      bool
@@ -84,9 +86,33 @@ type cardBase struct {
 
 func (b *cardBase) init() {
 	b.theme = theme.DarkTheme()
+	b.cat = i18n.EN
 	b.transparent = true
 	b.preferOpaqueFill = false
 	b.syncSurface()
+}
+
+// Catalog returns the active localization catalog, defaulting to [i18n.EN].
+func (b *cardBase) Catalog() *i18n.Catalog {
+	return b.catalog()
+}
+
+func (b *cardBase) catalog() *i18n.Catalog {
+	if b.cat == nil {
+		return i18n.EN
+	}
+	return b.cat
+}
+
+func (b *cardBase) setCatalog(cat *i18n.Catalog) (*i18n.Catalog, bool) {
+	if cat == nil {
+		cat = i18n.EN
+	}
+	if b.catalog() == cat {
+		return cat, false
+	}
+	b.cat = cat
+	return cat, true
 }
 
 // Locked reports whether click-through lock mode is currently enabled on the
@@ -297,6 +323,8 @@ type CPUCard struct {
 
 	coreBars     [maxCoreBars]float32
 	coreBarCount int
+	lastCPU      collector.CPUMetrics
+	hasCPU       bool
 
 	chart      chart.AreaChartView
 	series     [1]chart.Series
@@ -316,14 +344,15 @@ func NewCPUCard() *CPUCard {
 		loadLevel:    theme.LoadNormal,
 	}
 	c.init()
+	cat := c.catalog()
 	c.zeroSeries[0] = c.zeroValues[:]
 	c.series[0] = chart.Series{
 		Key:   "cpu",
-		Label: "CPU",
+		Label: cat.MetricCPU,
 		Color: theme.LoadNormalColor,
 	}
 	c.chart.Chart = chart.AreaChart{
-		Label:       "CPU usage history",
+		Label:       cat.ChartCPUHistory,
 		Series:      c.series[:],
 		Values:      c.zeroSeries[:],
 		Curve:       chart.CurveMonotone,
@@ -346,6 +375,22 @@ func (c *CPUCard) ID() model.WidgetID {
 // Title returns [TitleCPU].
 func (c *CPUCard) Title() string {
 	return TitleCPU
+}
+
+// SetCatalog updates the card's localization catalog and refreshes cached core
+// summary text and chart labels. A nil cat falls back to [i18n.EN]. It reports
+// whether the active catalog changed.
+func (c *CPUCard) SetCatalog(cat *i18n.Catalog) bool {
+	next, changed := c.setCatalog(cat)
+	if !changed {
+		return false
+	}
+	c.series[0].Label = next.MetricCPU
+	c.chart.Chart.Label = next.ChartCPUHistory
+	if c.hasCPU {
+		c.applyCores(&c.lastCPU)
+	}
+	return true
 }
 
 // PercentText returns the cached formatted CPU percentage string.
@@ -395,6 +440,8 @@ func (c *CPUCard) Apply(snap *collector.Snapshot, history HistoryViews) bool {
 		c.totalPercent = pct
 	}
 
+	c.lastCPU = snap.CPU
+	c.hasCPU = true
 	if c.applyCores(&snap.CPU) {
 		changed = true
 	}
@@ -423,7 +470,7 @@ func (c *CPUCard) applyCores(cpu *collector.CPUMetrics) bool {
 		nextSummary := "—"
 		if cpu.LogicalCoreCount > 0 {
 			buf := strconv.AppendUint(c.scratch[:0], uint64(cpu.LogicalCoreCount), 10)
-			buf = append(buf, 'C')
+			buf = append(buf, c.catalog().WidgetCoreUnit...)
 			nextSummary = theme.StringIfChanged(c.coresSummary, buf)
 		}
 		if nextSummary != c.coresSummary {
@@ -460,7 +507,8 @@ func (c *CPUCard) applyCores(cpu *collector.CPUMetrics) bool {
 
 	totalCores := max(int(cpu.LogicalCoreCount), len(cores))
 	buf := strconv.AppendInt(c.scratch[:0], int64(totalCores), 10)
-	buf = append(buf, "C · "...)
+	buf = append(buf, c.catalog().WidgetCoreUnit...)
+	buf = append(buf, " · "...)
 	buf = theme.AppendPercent(buf, peak, 0)
 	nextSummary := theme.StringIfChanged(c.coresSummary, buf)
 	if nextSummary != c.coresSummary {
@@ -488,10 +536,11 @@ func (c *CPUCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 
 // View declares the CPU widget card layout for the current Viva paint frame.
 func (c *CPUCard) View(ctx ui.C) {
+	cat := c.catalog()
 	c.rootContainer(ctx).Gap(4).Children(func() {
 		// Header row: sentence-case label + crisp white hero percentage (Orange/Red on high load).
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "CPU").
+			ui.Text(ctx, cat.MetricCPU).
 				FontSize(widgetTitleSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -503,7 +552,7 @@ func (c *CPUCard) View(ctx ui.C) {
 		})
 
 		// Compact 60-second CPU utilization area sparkline.
-		chart.View(ctx, "CPU history", &c.chart).
+		chart.View(ctx, cat.ChartCPUHistory, &c.chart).
 			FillWidth().
 			Height(theme.WidgetChartHeight)
 

@@ -12,6 +12,9 @@ import (
 // ErrInvalidTrayStyle indicates an unrecognized or uninitialized [TrayStyle].
 var ErrInvalidTrayStyle = errors.New("model: invalid tray style")
 
+// ErrInvalidLanguage indicates an unrecognized or uninitialized [Language].
+var ErrInvalidLanguage = errors.New("model: invalid language")
+
 // TrayStyle selects which compact visualization Murmur renders inside its
 // single 32x32 taskbar status icon.
 //
@@ -119,6 +122,120 @@ func AllTrayStyles() []TrayStyle {
 		StyleRing,
 		StyleTextLoad,
 		StyleTextNet,
+	}
+}
+
+// Language selects Murmur's UI display language preference.
+//
+// The zero value is invalid so uninitialized configuration structs and omitted
+// JSON fields can be distinguished from an explicit user selection.
+type Language uint8
+
+const (
+	_ Language = iota
+	LangAuto
+	LangZH
+	LangEN
+)
+
+var (
+	_ encoding.TextMarshaler   = Language(0)
+	_ encoding.TextUnmarshaler = (*Language)(nil)
+)
+
+// Valid reports whether l is one of the supported language preferences.
+func (l Language) Valid() bool {
+	return l >= LangAuto && l <= LangEN
+}
+
+// String returns the canonical configuration token for l ("auto", "zh-CN", or
+// "en"), or "unknown" when l is invalid.
+func (l Language) String() string {
+	switch l {
+	case LangAuto:
+		return "auto"
+	case LangZH:
+		return "zh-CN"
+	case LangEN:
+		return "en"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseLanguage parses a canonical language token ("auto", "zh-CN", or "en"),
+// ignoring surrounding whitespace and ASCII case.
+func ParseLanguage(s string) (Language, error) {
+	if lang, ok := matchLanguageCanonical(s); ok {
+		return lang, nil
+	}
+	if lang, ok := matchLanguageLower(strings.ToLower(strings.TrimSpace(s))); ok {
+		return lang, nil
+	}
+	return 0, fmt.Errorf("%w: %q", ErrInvalidLanguage, s)
+}
+
+func matchLanguageCanonical(s string) (Language, bool) {
+	switch s {
+	case "auto":
+		return LangAuto, true
+	case "zh-CN":
+		return LangZH, true
+	case "en":
+		return LangEN, true
+	default:
+		return 0, false
+	}
+}
+
+func matchLanguageLower(s string) (Language, bool) {
+	switch s {
+	case "auto":
+		return LangAuto, true
+	case "zh-cn":
+		return LangZH, true
+	case "en":
+		return LangEN, true
+	default:
+		return 0, false
+	}
+}
+
+// MarshalText implements [encoding.TextMarshaler].
+func (l Language) MarshalText() ([]byte, error) {
+	switch l {
+	case LangAuto:
+		return []byte("auto"), nil
+	case LangZH:
+		return []byte("zh-CN"), nil
+	case LangEN:
+		return []byte("en"), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrInvalidLanguage, uint8(l))
+	}
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler].
+func (l *Language) UnmarshalText(text []byte) error {
+	if l == nil {
+		return fmt.Errorf("%w: nil receiver", ErrInvalidLanguage)
+	}
+	parsed, err := ParseLanguage(string(text))
+	if err != nil {
+		return err
+	}
+	*l = parsed
+	return nil
+}
+
+// AllLanguages returns all supported language preferences in canonical display
+// order. A fresh slice is returned on each call so callers cannot mutate shared
+// package state.
+func AllLanguages() []Language {
+	return []Language{
+		LangAuto,
+		LangZH,
+		LangEN,
 	}
 }
 

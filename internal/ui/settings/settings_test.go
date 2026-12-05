@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/headless"
 
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
@@ -628,5 +629,84 @@ func TestNilCallbacksSafe(t *testing.T) {
 		if err := session.ClickLabel(label); err != nil {
 			t.Fatalf("ClickLabel(%q) with nil callbacks failed: %v", label, err)
 		}
+	}
+}
+
+func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	s.SetAutoStartSupported(true)
+
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("EN layout check failed: %v", err)
+	}
+	for _, want := range []string{"Language", "Follow System", "简体中文", "English"} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("EN missing %q: %v", want, err)
+		}
+	}
+
+	// Clicking "简体中文" emits OnChange with model.LangZH.
+	if err := session.ClickLabel("简体中文"); err != nil {
+		t.Fatalf("ClickLabel(简体中文) failed: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Language != model.LangZH {
+		t.Fatalf("OnChange after selecting 简体中文 = %+v, want single change with LangZH", changes)
+	}
+
+	// Hot-switching Settings catalog to ZH localizes all sections cleanly.
+	s.SetCatalog(i18n.ZH)
+	if s.Catalog() != i18n.ZH {
+		t.Fatalf("Catalog() = %v, want ZH", s.Catalog().Code)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Frame() failed: %v", err)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict() failed: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH layout check failed: %v", err)
+	}
+	for _, want := range []string{
+		i18n.ZH.SettingsSectionTray,
+		i18n.ZH.StyleBars,
+		i18n.ZH.StyleRing,
+		i18n.ZH.StyleTextLoad,
+		i18n.ZH.StyleTextNet,
+		i18n.ZH.SettingsSectionSampling,
+		i18n.ZH.SettingsSectionWidgets,
+		i18n.ZH.SettingsResetPositions,
+		i18n.ZH.SettingsLockWidgets,
+		i18n.ZH.SettingsSectionGeneral,
+		i18n.ZH.SettingsLanguageLabel,
+		i18n.ZH.LangAutoLabel,
+		i18n.ZH.LangZHLabel,
+		i18n.ZH.LangENLabel,
+		i18n.ZH.SettingsLaunchAtLogin,
+		i18n.ZH.SettingsAutoStartSupported,
+	} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("ZH missing %q: %v", want, err)
+		}
+	}
+
+	// WindowConfig reflects localized window title.
+	zhWinCfg := s.WindowConfig(nil, nil, nil)
+	if zhWinCfg.Title != i18n.ZH.SettingsWindowTitle {
+		t.Errorf("ZH WindowConfig.Title = %q, want %q", zhWinCfg.Title, i18n.ZH.SettingsWindowTitle)
+	}
+
+	// Nil catalog resets safely back to EN.
+	s.SetCatalog(nil)
+	if s.Catalog() != i18n.EN {
+		t.Fatalf("SetCatalog(nil) = %v, want EN", s.Catalog().Code)
 	}
 }

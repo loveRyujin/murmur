@@ -29,6 +29,9 @@ func TestDefault(t *testing.T) {
 	if cfg.TrayStyle != model.StyleBars {
 		t.Fatalf("TrayStyle = %v, want %v", cfg.TrayStyle, model.StyleBars)
 	}
+	if cfg.Language != model.LangAuto {
+		t.Fatalf("Language = %v, want %v", cfg.Language, model.LangAuto)
+	}
 	if cfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked = true, want false")
 	}
@@ -134,10 +137,11 @@ func TestConfig_Normalize(t *testing.T) {
 			}(),
 		},
 		{
-			name: "clamps high interval and resets out-of-range TrayStyle",
+			name: "clamps high interval and resets out-of-range TrayStyle and Language",
 			in: config.Config{
 				SampleIntervalMS: 99999,
 				TrayStyle:        model.TrayStyle(250),
+				Language:         model.Language(250),
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -145,6 +149,7 @@ func TestConfig_Normalize(t *testing.T) {
 			want: config.Config{
 				SampleIntervalMS: config.MaxSampleIntervalMS,
 				TrayStyle:        model.StyleBars,
+				Language:         model.LangAuto,
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -155,6 +160,7 @@ func TestConfig_Normalize(t *testing.T) {
 			in: config.Config{
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
+				Language:         model.LangZH,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:       {Enabled: false, X: -100000, Y: 100000, HasPosition: true},
 					model.WidgetNetwork:   {Enabled: true, X: 32767, Y: -32768, HasPosition: true},
@@ -166,6 +172,7 @@ func TestConfig_Normalize(t *testing.T) {
 			want: config.Config{
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
+				Language:         model.LangZH,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:     {Enabled: false, X: config.MinWidgetCoord, Y: config.MaxWidgetCoord, HasPosition: true},
 					model.WidgetMemory:  {Enabled: true},
@@ -304,9 +311,35 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "null widgets, null sample_interval_ms, and null tray_style restore canonical defaults",
-			raw:  `{"sample_interval_ms": null, "tray_style": null, "widgets": null}`,
+			name: "null widgets, null sample_interval_ms, null tray_style, and null language restore canonical defaults",
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "widgets": null}`,
 			want: config.Default(),
+		},
+		{
+			name: "explicit language tokens parse case-insensitively",
+			raw:  `{"language": "  ZH-CN ", "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Language = model.LangZH
+				c.AutoStart = true
+			}),
+		},
+		{
+			name: "unknown string language downgrades to LangAuto while preserving other fields",
+			raw:  `{"sample_interval_ms": 2000, "language": "fr-FR", "tray_style": "ring", "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.SampleIntervalMS = 2000
+				c.Language = model.LangAuto
+				c.TrayStyle = model.StyleRing
+				c.AutoStart = true
+			}),
+		},
+		{
+			name: "empty string language downgrades to LangAuto",
+			raw:  `{"language": "", "widgets_locked": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Language = model.LangAuto
+				c.WidgetsLocked = true
+			}),
 		},
 		{
 			name: "zero and negative sample_interval_ms fall back to 1000ms default",
@@ -420,6 +453,10 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		{name: "array tray_style rejected", payload: []byte(`{"tray_style": []}`), wantErrIs: config.ErrCorrupt},
 		{name: "object tray_style rejected", payload: []byte(`{"tray_style": {}}`), wantErrIs: config.ErrCorrupt},
 		{name: "boolean tray_style rejected", payload: []byte(`{"tray_style": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric language rejected", payload: []byte(`{"language": 1}`), wantErrIs: config.ErrCorrupt},
+		{name: "array language rejected", payload: []byte(`{"language": []}`), wantErrIs: config.ErrCorrupt},
+		{name: "object language rejected", payload: []byte(`{"language": {}}`), wantErrIs: config.ErrCorrupt},
+		{name: "boolean language rejected", payload: []byte(`{"language": true}`), wantErrIs: config.ErrCorrupt},
 		{name: "non-object widget placement rejected", payload: []byte(`{"widgets": {"cpu": 123}}`), wantErrIs: config.ErrCorrupt},
 		{name: "trailing garbage", payload: []byte(`{"auto_start": true} trailing`), wantErrIs: config.ErrCorrupt},
 		{name: "duplicate JSON keys", payload: []byte(`{"auto_start": true, "auto_start": false}`), wantErrIs: config.ErrCorrupt},
@@ -630,6 +667,7 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	updated := config.Default()
 	updated.SampleIntervalMS = 500
 	updated.TrayStyle = model.StyleTextLoad
+	updated.Language = model.LangZH
 	if err := config.Save(dir, updated); err != nil {
 		t.Fatalf("third Save(%q): %v", dir, err)
 	}
@@ -648,6 +686,7 @@ func TestSave_AtomicConcurrentReadersAndWriters(t *testing.T) {
 
 	dir := t.TempDir()
 	styles := model.AllTrayStyles()
+	langs := model.AllLanguages()
 
 	// Deterministic self-consistent non-default state keyed by stateID >= 1 so
 	// readers can verify they never see Default() or cross-writer torn fields.
@@ -655,6 +694,7 @@ func TestSave_AtomicConcurrentReadersAndWriters(t *testing.T) {
 		cfg := config.Default()
 		cfg.SampleIntervalMS = 250 + ((stateID % 80) * 100)
 		cfg.TrayStyle = styles[stateID%len(styles)]
+		cfg.Language = langs[stateID%len(langs)]
 		cfg.WidgetsLocked = stateID%2 == 1
 		cfg.AutoStart = true
 		cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{
@@ -946,8 +986,8 @@ func FuzzLoad(f *testing.F) {
 		[]byte(`{}`),
 		[]byte(`null`),
 		[]byte(`[]`),
-		[]byte(`{"sample_interval_ms": 0, "tray_style": "sparkline"}`),
-		[]byte(`{"sample_interval_ms": -5, "tray_style": null, "widgets": null}`),
+		[]byte(`{"sample_interval_ms": 0, "tray_style": "sparkline", "language": "ja-JP"}`),
+		[]byte(`{"sample_interval_ms": -5, "tray_style": null, "language": null, "widgets": null}`),
 		[]byte(`{"sample_interval_ms": 100, "tray_style": "ring", "widgets": {"cpu": null, "gpu": {"enabled": true}}}`),
 		[]byte(`{"sample_interval_ms": 999999, "widgets": {"disk": {"enabled": true, "x": 99999, "y": -99999, "has_position": true}}}`),
 		[]byte(`{"tray_style": 2}`),

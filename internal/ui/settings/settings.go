@@ -15,50 +15,31 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/platform"
 	"murmur/internal/ui/theme"
 )
 
 const (
-	// WindowTitle is the native title of Murmur's Preferences window.
+	// WindowTitle is the default English title of Murmur's Preferences window.
 	WindowTitle = "Murmur Preferences"
 
-	// AutoStartPreviewNotice is shown inline under the Startup section on
-	// non-Windows hosts where OS login registration runs in preview mode.
+	// AutoStartPreviewNotice is the default English notice shown inline under
+	// the Startup section on non-Windows hosts where OS login registration runs
+	// in preview mode.
 	AutoStartPreviewNotice = "Preview mode: saved to config; Windows HKCU startup applies on Windows."
 
-	// AutoStartSupportedNotice is shown inline under the Startup section on
-	// Windows when no error is active.
+	// AutoStartSupportedNotice is the default English notice shown inline under
+	// the Startup section on Windows when no error is active.
 	AutoStartSupportedNotice = "User-mode Windows startup (HKCU Run, no admin rights required)."
 )
 
-type trayStyleOption struct {
-	style model.TrayStyle
-	label string
-}
-
-type widgetOption struct {
-	id    model.WidgetID
-	label string
-}
-
 var (
-	trayStyleOptions = [4]trayStyleOption{
-		{style: model.StyleBars, label: "Dual Bars"},
-		{style: model.StyleRing, label: "Concentric Rings"},
-		{style: model.StyleTextLoad, label: "CPU / Memory %"},
-		{style: model.StyleTextNet, label: "Network Speed"},
-	}
-
+	trayStyleChoices      = [4]model.TrayStyle{model.StyleBars, model.StyleRing, model.StyleTextLoad, model.StyleTextNet}
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
-
-	widgetOptions = [4]widgetOption{
-		{id: model.WidgetCPU, label: "CPU"},
-		{id: model.WidgetMemory, label: "Memory"},
-		{id: model.WidgetNetwork, label: "Network"},
-		{id: model.WidgetDisk, label: "Disk"},
-	}
+	widgetChoices         = [4]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
+	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
 
 // Callbacks wires user preference edits from [Settings] back to the
@@ -96,9 +77,10 @@ type Callbacks struct {
 // Construct with [New] and use exclusively on the Viva UI main thread.
 type Settings struct {
 	cfg                config.Config
-	widgetEnabled      [len(widgetOptions)]bool
+	widgetEnabled      [len(widgetChoices)]bool
 	callbacks          Callbacks
 	theme              gfx.Theme
+	cat                *i18n.Catalog
 	inv                *app.Invalidator
 	intervalCaption    string
 	intervalCaptionMS  int
@@ -118,11 +100,39 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		cfg:                cfg,
 		callbacks:          cb,
 		theme:              theme.OpaqueDarkTheme(),
+		cat:                i18n.EN,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
 	s.syncWidgetEnabledFromConfig()
 	s.refreshIntervalCaption()
 	return s
+}
+
+// Catalog returns the active localization catalog, defaulting to [i18n.EN].
+func (s *Settings) Catalog() *i18n.Catalog {
+	return s.catalog()
+}
+
+// SetCatalog updates the active localization catalog and requests an immediate
+// repaint when the Preferences window is open. A nil cat falls back to
+// [i18n.EN].
+func (s *Settings) SetCatalog(cat *i18n.Catalog) {
+	if cat == nil {
+		cat = i18n.EN
+	}
+	if s.catalog() == cat {
+		return
+	}
+	s.cat = cat
+	s.refreshIntervalCaption()
+	s.invalidate()
+}
+
+func (s *Settings) catalog() *i18n.Catalog {
+	if s.cat == nil {
+		return i18n.EN
+	}
+	return s.cat
 }
 
 // Config returns a deep copy of the current working configuration.
@@ -188,7 +198,7 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 	})
 
 	baseCfg := app.Config{
-		Title:       WindowTitle,
+		Title:       s.catalog().SettingsWindowTitle,
 		Width:       theme.SettingsWidth,
 		Height:      theme.SettingsHeight,
 		MinWidth:    theme.SettingsWidth,
@@ -222,14 +232,14 @@ func (s *Settings) invalidate() {
 }
 
 func (s *Settings) syncWidgetEnabledFromConfig() {
-	for i, opt := range widgetOptions {
-		s.widgetEnabled[i] = s.cfg.Widgets[opt.id].Enabled
+	for i, id := range widgetChoices {
+		s.widgetEnabled[i] = s.cfg.Widgets[id].Enabled
 	}
 }
 
 func (s *Settings) refreshIntervalCaption() {
 	s.intervalCaptionMS = s.cfg.SampleIntervalMS
-	s.intervalCaption = formatSampleIntervalCaption(s.cfg.SampleIntervalMS)
+	s.intervalCaption = formatSampleIntervalCaption(s.catalog(), s.cfg.SampleIntervalMS)
 }
 
 func (s *Settings) sampleIntervalCaptionText() string {
@@ -262,13 +272,13 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 
 func (s *Settings) resetWidgetPositions() {
 	changed := false
-	for _, opt := range widgetOptions {
-		placement := s.cfg.Widgets[opt.id]
+	for _, id := range widgetChoices {
+		placement := s.cfg.Widgets[id]
 		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
 			placement.X = 0
 			placement.Y = 0
 			placement.HasPosition = false
-			s.cfg.Widgets[opt.id] = placement
+			s.cfg.Widgets[id] = placement
 			changed = true
 		}
 	}
@@ -315,9 +325,10 @@ func (s *Settings) renderSectionHeader(c ui.C, title string, trailing func()) {
 }
 
 func (s *Settings) renderTrayStyleSection(c ui.C) {
+	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, "Menu Bar & Tray Icon", func() {
-			ui.Text(c, "Changes apply immediately").
+		s.renderSectionHeader(c, cat.SettingsSectionTray, func() {
+			ui.Text(c, cat.SettingsLiveApplyHint).
 				FontSize(theme.CaptionFontSize).
 				Color(theme.TextMuted)
 		})
@@ -326,12 +337,12 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 			prevStyle := s.cfg.TrayStyle
 			ui.RadioGroup(c).FillWidth().Gap(4).Children(func() {
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-					s.renderTrayStyleRadio(c, trayStyleOptions[0])
-					s.renderTrayStyleRadio(c, trayStyleOptions[1])
+					s.renderTrayStyleRadio(c, trayStyleChoices[0])
+					s.renderTrayStyleRadio(c, trayStyleChoices[1])
 				})
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-					s.renderTrayStyleRadio(c, trayStyleOptions[2])
-					s.renderTrayStyleRadio(c, trayStyleOptions[3])
+					s.renderTrayStyleRadio(c, trayStyleChoices[2])
+					s.renderTrayStyleRadio(c, trayStyleChoices[3])
 				})
 			})
 			if s.cfg.TrayStyle != prevStyle {
@@ -341,15 +352,16 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 	})
 }
 
-func (s *Settings) renderTrayStyleRadio(c ui.C, opt trayStyleOption) {
+func (s *Settings) renderTrayStyleRadio(c ui.C, style model.TrayStyle) {
 	ui.Row(c).Basis(0).Grow(1).Children(func() {
-		ui.Radio(c.Key(opt.style.String()), &s.cfg.TrayStyle, opt.style, opt.label)
+		ui.Radio(c.Key(style.String()), &s.cfg.TrayStyle, style, s.catalog().TrayStyleLabel(style))
 	})
 }
 
 func (s *Settings) renderSampleIntervalSection(c ui.C) {
+	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, "Sampling", func() {
+		s.renderSectionHeader(c, cat.SettingsSectionSampling, func() {
 			ui.Text(c, s.sampleIntervalCaptionText()).
 				FontSize(theme.CaptionFontSize).
 				Mono().
@@ -370,9 +382,10 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 }
 
 func (s *Settings) renderWidgetsSection(c ui.C) {
+	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, "Desktop Widgets", func() {
-			if ui.Button(c, "Reset Positions").XSmall().Outline().Clicked() {
+		s.renderSectionHeader(c, cat.SettingsSectionWidgets, func() {
+			if ui.Button(c, cat.SettingsResetPositions).XSmall().Outline().Clicked() {
 				s.resetWidgetPositions()
 			}
 		})
@@ -389,7 +402,7 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 			})
 			renderSettingsHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
-				if ui.Switch(c, &s.cfg.WidgetsLocked, "Lock Desktop Widgets (Click-Through)").Changed() {
+				if ui.Switch(c, &s.cfg.WidgetsLocked, cat.SettingsLockWidgets).Changed() {
 					s.notifyChange()
 				}
 			})
@@ -398,25 +411,40 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 }
 
 func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
-	opt := widgetOptions[idx]
+	id := widgetChoices[idx]
 	ui.Row(c).Basis(0).Grow(1).Children(func() {
-		if ui.Switch(c.Key(opt.id.String()), &s.widgetEnabled[idx], opt.label).Changed() {
-			placement := s.cfg.Widgets[opt.id]
+		if ui.Switch(c.Key(id.String()), &s.widgetEnabled[idx], s.catalog().WidgetLabel(id)).Changed() {
+			placement := s.cfg.Widgets[id]
 			placement.Enabled = s.widgetEnabled[idx]
-			s.cfg.Widgets[opt.id] = placement
+			s.cfg.Widgets[id] = placement
 			s.notifyChange()
 		}
 	})
 }
 
 func (s *Settings) renderGeneralSection(c ui.C) {
+	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, "General", nil)
+		s.renderSectionHeader(c, cat.SettingsSectionGeneral, nil)
 
-		s.renderGroup(c, 9, func() {
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
+		s.renderGroup(c, 2, func() {
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsLanguageLabel).
+					FontSize(theme.BodyFontSize).
+					Color(theme.TextPrimary).
+					Shrink(0)
+
+				prevLang := s.cfg.Language
+				changed := ui.Choice(c.Key("language"), &s.cfg.Language, languageChoices, cat.LanguageLabel).
+					Changed()
+				if changed || s.cfg.Language != prevLang {
+					s.notifyChange()
+				}
+			})
+			renderSettingsHairline(c)
+			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(6).Children(func() {
 				prevAutoStart := s.cfg.AutoStart
-				if ui.Switch(c, &s.cfg.AutoStart, "Launch at Login").Changed() {
+				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Changed() {
 					s.handleAutoStartToggle(prevAutoStart)
 				}
 
@@ -427,12 +455,12 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 						FontSize(theme.CaptionFontSize).
 						Color(theme.LoadCriticalColor)
 				case !s.autoStartSupported:
-					ui.Paragraph(c, AutoStartPreviewNotice, 2).
+					ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
 						Color(theme.TextSecondary)
 				default:
-					ui.Paragraph(c, AutoStartSupportedNotice, 2).
+					ui.Paragraph(c, cat.SettingsAutoStartSupported, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
 						Color(theme.TextMuted)
@@ -481,7 +509,7 @@ func sampleIntervalLabel(ms int) string {
 	}
 }
 
-func formatSampleIntervalCaption(ms int) string {
+func formatSampleIntervalCaption(cat *i18n.Catalog, ms int) string {
 	switch ms {
 	case 500:
 		return "500ms (2 Hz)"
@@ -492,6 +520,9 @@ func formatSampleIntervalCaption(ms int) string {
 	case 5000:
 		return "5s (0.2 Hz)"
 	default:
-		return "Custom (" + strconv.Itoa(ms) + "ms)"
+		if cat == nil {
+			cat = i18n.EN
+		}
+		return cat.SettingsIntervalCustom + " (" + strconv.Itoa(ms) + "ms)"
 	}
 }

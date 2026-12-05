@@ -3,12 +3,15 @@ package tray_test
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 
 	"murmur/internal/collector"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/tray"
 )
@@ -1014,6 +1017,135 @@ func TestController_UpdateUnchangedZeroAllocs(t *testing.T) {
 			if sink.setIconCalls != 0 || sink.setTooltipCalls != 0 {
 				t.Fatalf("unchanged Update(%v) invoked sink: icon=%d tooltip=%d",
 					style, sink.setIconCalls, sink.setTooltipCalls)
+			}
+		})
+	}
+}
+
+func TestController_SetCatalogHotSwitch(t *testing.T) {
+	t.Parallel()
+
+	snap := sampleSnapshot(42, 68, 420*tray.BytesPerKB, 2.4*tray.BytesPerMB)
+	sink := &fakeStatusItemSink{}
+	ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+	_ = ctrl.StatusItemConfig(model.StyleBars, snap)
+	ctrl.Attach(sink)
+
+	if ctrl.Catalog() != i18n.EN {
+		t.Fatalf("default Catalog() = %v, want EN", ctrl.Catalog().Code)
+	}
+
+	// Setting identical catalog is a no-op.
+	ctrl.SetCatalog(i18n.EN)
+	if sink.refreshMenuCalls != 0 || sink.setTooltipCalls != 0 {
+		t.Fatalf("redundant SetCatalog(EN) triggered refresh=%d tooltip=%d", sink.refreshMenuCalls, sink.setTooltipCalls)
+	}
+
+	// Hot-switch to ZH updates tooltip and refreshes menu immediately.
+	ctrl.SetCatalog(i18n.ZH)
+	if ctrl.Catalog() != i18n.ZH {
+		t.Fatalf("Catalog() = %v, want ZH", ctrl.Catalog().Code)
+	}
+	if sink.refreshMenuCalls != 1 {
+		t.Fatalf("SetCatalog(ZH) refreshMenuCalls = %d, want 1", sink.refreshMenuCalls)
+	}
+	wantZHTooltip := "Murmur — CPU 42% · 内存 68% · ↑420K ↓2.4M"
+	if ctrl.Tooltip() != wantZHTooltip || sink.lastTooltip != wantZHTooltip {
+		t.Fatalf("ZH tooltip = (%q, sink=%q), want %q", ctrl.Tooltip(), sink.lastTooltip, wantZHTooltip)
+	}
+
+	menu := ctrl.BuildMenu()
+	titlesByID := make(map[string]string, len(menu))
+	for _, item := range menu {
+		if item.ID != "" {
+			titlesByID[item.ID] = item.Title
+		}
+	}
+	wantTitles := map[string]string{
+		"panel.toggle":    i18n.ZH.MenuShowPanel,
+		"style.bars":      i18n.ZH.StyleBars,
+		"style.ring":      i18n.ZH.StyleRing,
+		"style.text_load": i18n.ZH.StyleTextLoad,
+		"style.text_net":  i18n.ZH.StyleTextNet,
+		"widgets.lock":    i18n.ZH.MenuLockWidgets,
+		"settings.open":   i18n.ZH.MenuPreferences,
+		"app.quit":        i18n.ZH.MenuQuit,
+	}
+	for id, want := range wantTitles {
+		if got := titlesByID[id]; got != want {
+			t.Errorf("menu[%q].Title = %q, want %q", id, got, want)
+		}
+	}
+
+	// Nil catalog falls back safely to EN and refreshes menu + tooltip.
+	ctrl.SetCatalog(nil)
+	if ctrl.Catalog() != i18n.EN {
+		t.Fatalf("SetCatalog(nil) Catalog() = %v, want EN", ctrl.Catalog().Code)
+	}
+	if sink.refreshMenuCalls != 2 {
+		t.Fatalf("SetCatalog(nil) refreshMenuCalls = %d, want 2", sink.refreshMenuCalls)
+	}
+	wantENTooltip := "Murmur — CPU 42% · MEM 68% · ↑420K ↓2.4M"
+	if ctrl.Tooltip() != wantENTooltip || sink.lastTooltip != wantENTooltip {
+		t.Fatalf("EN tooltip after nil reset = (%q, sink=%q), want %q", ctrl.Tooltip(), sink.lastTooltip, wantENTooltip)
+	}
+}
+
+func TestController_UpdateUnchangedZeroAllocsZH(t *testing.T) {
+	snap := sampleSnapshot(42, 68, 420*tray.BytesPerKB, 2.4*tray.BytesPerMB)
+	sink := &fakeStatusItemSink{}
+	ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+	ctrl.SetCatalog(i18n.ZH)
+	_ = ctrl.StatusItemConfig(model.StyleBars, snap)
+	ctrl.Attach(sink)
+
+	allocs := testing.AllocsPerRun(500, func() {
+		updated, err := ctrl.Update(snap)
+		if err != nil || updated {
+			t.Fatalf("unchanged ZH Update = (%v, %v), want (false, nil)", updated, err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("unchanged ZH Update allocs/op = %v, want 0", allocs)
+	}
+}
+
+func TestController_OversizedUTF8TooltipTruncationZeroAllocs(t *testing.T) {
+	snap := sampleSnapshot(42, 68, 420*tray.BytesPerKB, 2.4*tray.BytesPerMB)
+
+	// Build a catalog whose multi-byte Chinese AppName crosses the 128-byte
+	// tooltip buffer boundary at every UTF-8 rune offset (0, 1, 2 bytes).
+	for _, prefix := range []string{"", "a", "ab"} {
+		t.Run("offset_"+prefix, func(t *testing.T) {
+			longCat := *i18n.ZH
+			longCat.AppName = prefix + strings.Repeat("微澜系统状态", 12)
+
+			sink := &fakeStatusItemSink{}
+			ctrl := tray.NewController(nil, model.StyleBars, false, tray.Callbacks{})
+			ctrl.SetCatalog(&longCat)
+			cfg := ctrl.StatusItemConfig(model.StyleBars, snap)
+			ctrl.Attach(sink)
+
+			if !utf8.ValidString(cfg.Tooltip) {
+				t.Fatalf("initial truncated tooltip is invalid UTF-8: %q", cfg.Tooltip)
+			}
+			if len(cfg.Tooltip) == 0 || len(cfg.Tooltip) > 128 {
+				t.Fatalf("len(truncated tooltip) = %d, want in [1, 128]", len(cfg.Tooltip))
+			}
+
+			// Steady-state unchanged updates must recognize the truncated bytes
+			// as identical with 0 allocations and 0 redundant SetTooltip calls.
+			allocs := testing.AllocsPerRun(500, func() {
+				updated, err := ctrl.Update(snap)
+				if err != nil || updated {
+					t.Fatalf("unchanged oversized Update = (%v, %v), want (false, nil)", updated, err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("unchanged oversized Update allocs/op = %v, want 0", allocs)
+			}
+			if sink.setTooltipCalls != 0 {
+				t.Fatalf("unchanged oversized Update called SetTooltip %d times, want 0", sink.setTooltipCalls)
 			}
 		})
 	}
