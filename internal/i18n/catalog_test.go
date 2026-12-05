@@ -1,0 +1,155 @@
+package i18n_test
+
+import (
+	"reflect"
+	"testing"
+	"unicode/utf8"
+
+	"murmur/internal/i18n"
+	"murmur/internal/model"
+)
+
+func TestCatalogs_AllStringFieldsNonEmptyAndValidUTF8(t *testing.T) {
+	t.Parallel()
+
+	catalogs := []struct {
+		name string
+		cat  *i18n.Catalog
+		lang model.Language
+	}{
+		{name: "EN", cat: i18n.EN, lang: model.LangEN},
+		{name: "ZH", cat: i18n.ZH, lang: model.LangZH},
+	}
+
+	for _, tc := range catalogs {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.cat == nil {
+				t.Fatalf("%s catalog is nil", tc.name)
+			}
+			if tc.cat.Lang != tc.lang {
+				t.Fatalf("%s.Lang = %v, want %v", tc.name, tc.cat.Lang, tc.lang)
+			}
+
+			val := reflect.ValueOf(*tc.cat)
+			typ := val.Type()
+			stringCount := 0
+			for i := range val.NumField() {
+				field := typ.Field(i)
+				if !field.IsExported() || field.Type.Kind() != reflect.String {
+					continue
+				}
+				stringCount++
+				s := val.Field(i).String()
+				if s == "" {
+					t.Errorf("%s.%s is empty", tc.name, field.Name)
+				}
+				if !utf8.ValidString(s) {
+					t.Errorf("%s.%s is invalid UTF-8: %q", tc.name, field.Name, s)
+				}
+			}
+			if stringCount == 0 {
+				t.Fatalf("expected exported string fields on Catalog")
+			}
+		})
+	}
+}
+
+func TestResolveAndDefault(t *testing.T) {
+	t.Parallel()
+
+	if got := i18n.Default(); got != i18n.EN {
+		t.Fatalf("Default() = %p, want EN (%p)", got, i18n.EN)
+	}
+
+	tests := []struct {
+		name   string
+		pref   model.Language
+		system model.Language
+		want   *i18n.Catalog
+	}{
+		{name: "auto with ZH system", pref: model.LangAuto, system: model.LangZH, want: i18n.ZH},
+		{name: "auto with EN system", pref: model.LangAuto, system: model.LangEN, want: i18n.EN},
+		{name: "auto with unknown system defaults EN", pref: model.LangAuto, system: 0, want: i18n.EN},
+		{name: "explicit ZH overrides EN system", pref: model.LangZH, system: model.LangEN, want: i18n.ZH},
+		{name: "explicit EN overrides ZH system", pref: model.LangEN, system: model.LangZH, want: i18n.EN},
+		{name: "zero pref follows ZH system", pref: 0, system: model.LangZH, want: i18n.ZH},
+		{name: "invalid pref follows EN fallback", pref: model.Language(99), system: model.LangEN, want: i18n.EN},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := i18n.Resolve(tc.pref, tc.system); got != tc.want {
+				t.Fatalf("Resolve(%v, %v) = %v, want %v", tc.pref, tc.system, got.Code, tc.want.Code)
+			}
+		})
+	}
+}
+
+func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
+	t.Parallel()
+
+	var nilCat *i18n.Catalog
+
+	for _, style := range model.AllTrayStyles() {
+		if got := i18n.EN.TrayStyleLabel(style); got == "" {
+			t.Errorf("EN.TrayStyleLabel(%v) is empty", style)
+		}
+		if got := i18n.ZH.TrayStyleLabel(style); got == "" {
+			t.Errorf("ZH.TrayStyleLabel(%v) is empty", style)
+		}
+		if got := nilCat.TrayStyleLabel(style); got != i18n.EN.TrayStyleLabel(style) {
+			t.Errorf("nil.TrayStyleLabel(%v) = %q, want %q", style, got, i18n.EN.TrayStyleLabel(style))
+		}
+	}
+	if got := i18n.EN.TrayStyleLabel(0); got != "" {
+		t.Errorf("EN.TrayStyleLabel(0) = %q, want empty", got)
+	}
+
+	for _, id := range model.AllWidgetIDs() {
+		if got := i18n.EN.WidgetLabel(id); got == "" {
+			t.Errorf("EN.WidgetLabel(%v) is empty", id)
+		}
+		if got := i18n.ZH.WidgetLabel(id); got == "" {
+			t.Errorf("ZH.WidgetLabel(%v) is empty", id)
+		}
+		if got := nilCat.WidgetLabel(id); got != i18n.EN.WidgetLabel(id) {
+			t.Errorf("nil.WidgetLabel(%v) = %q, want %q", id, got, i18n.EN.WidgetLabel(id))
+		}
+	}
+	if got := i18n.EN.WidgetLabel("unknown"); got != "" {
+		t.Errorf("EN.WidgetLabel(unknown) = %q, want empty", got)
+	}
+
+	for _, lang := range model.AllLanguages() {
+		if got := i18n.EN.LanguageLabel(lang); got == "" {
+			t.Errorf("EN.LanguageLabel(%v) is empty", lang)
+		}
+		if got := i18n.ZH.LanguageLabel(lang); got == "" {
+			t.Errorf("ZH.LanguageLabel(%v) is empty", lang)
+		}
+		if got := nilCat.LanguageLabel(lang); got != i18n.EN.LanguageLabel(lang) {
+			t.Errorf("nil.LanguageLabel(%v) = %q, want %q", lang, got, i18n.EN.LanguageLabel(lang))
+		}
+	}
+	if got := i18n.EN.LanguageLabel(0); got != "" {
+		t.Errorf("EN.LanguageLabel(0) = %q, want empty", got)
+	}
+}
+
+func TestResolve_ZeroAlloc(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		cat := i18n.Resolve(model.LangAuto, model.LangZH)
+		_ = cat.TrayStyleLabel(model.StyleBars)
+		_ = cat.WidgetLabel(model.WidgetCPU)
+		_ = cat.LanguageLabel(model.LangAuto)
+
+		cat = i18n.Resolve(model.LangEN, model.LangZH)
+		_ = cat.TabAll
+		_ = cat.MenuQuit
+	})
+	if allocs != 0 {
+		t.Fatalf("i18n.Resolve + catalog lookups allocs = %v, want 0", allocs)
+	}
+}

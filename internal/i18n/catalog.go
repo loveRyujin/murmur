@@ -1,0 +1,410 @@
+// Package i18n provides zero-allocation static bilingual UI catalogs (English
+// and Simplified Chinese) and language resolution for Murmur's tray, detail
+// panel, desktop widgets, and preferences window.
+//
+// All exported [Catalog] singletons ([EN] and [ZH]) are immutable compile-time
+// structs so UI paint frames and 1 Hz metric formatters read localized strings
+// directly with 0 B/op and 0 allocs/op.
+package i18n
+
+import "murmur/internal/model"
+
+// Catalog holds all localized human-facing strings for Murmur's UI surfaces.
+// Treat every [*Catalog] singleton as strictly read-only.
+type Catalog struct {
+	Lang model.Language
+	Code string
+
+	// Shared application and metric names.
+	AppName       string
+	MetricCPU     string
+	MetricMemory  string
+	MetricNetwork string
+	MetricDisk    string
+	MetricSwap    string
+
+	// Taskbar icon styles (shared by tray context menu and preferences).
+	StyleBars     string
+	StyleRing     string
+	StyleTextLoad string
+	StyleTextNet  string
+
+	// Taskbar status item context menu and hover tooltip.
+	MenuShowPanel      string
+	MenuLockWidgets    string
+	MenuPreferences    string
+	MenuQuit           string
+	TooltipCPULabel    string
+	TooltipMemoryLabel string
+
+	// Details panel header and action pills.
+	UptimePrefix         string
+	PanelStyleButton     string
+	PanelStyleTooltip    string
+	PanelLockButton      string
+	PanelUnlockButton    string
+	PanelLockTooltip     string
+	PanelSettingsButton  string
+	PanelSettingsTooltip string
+
+	// Details panel segmented tabs and clickable overview tile labels.
+	TabAll      string
+	TabCPU      string
+	TabMem      string
+	TabNet      string
+	TabDisk     string
+	OpenCPUTab  string
+	OpenMemTab  string
+	OpenNetTab  string
+	OpenDiskTab string
+
+	// Inline metric suffixes, prefixes, and status words.
+	UnitCoreSuffix  string
+	UnitCoresSuffix string
+	WidgetCoreUnit  string
+	SwapPrefix      string
+	FreeSuffix      string
+	Online          string
+	Offline         string
+	DiskReadPrefix  string
+	DiskWritePrefix string
+
+	// Area charts and progress bar labels.
+	ChartCPUHistory      string
+	ChartMemoryHistory   string
+	ChartNetworkHistory  string
+	ChartDiskHistory     string
+	SeriesDownload       string
+	SeriesUpload         string
+	SeriesRead           string
+	SeriesWrite          string
+	ProgressMemoryUsage  string
+	ProgressDiskUsage    string
+	ProgressDiskCapacity string
+
+	// Details panel sections, detail rows, and top-process states.
+	SectionConnection   string
+	RowLANAddress       string
+	RowInterface        string
+	RowDownloaded       string
+	RowUploaded         string
+	SectionStorage      string
+	RowUsed             string
+	RowFree             string
+	RowRead             string
+	RowWrite            string
+	SectionTopProcesses string
+	ProcessUnitCPU      string
+	ProcessUnitMemory   string
+	ProcessLoading      string
+	ProcessMeasuring    string
+	ProcessUnavailable  string
+	ProcessEmpty        string
+
+	// Preferences window.
+	SettingsWindowTitle        string
+	SettingsSectionTray        string
+	SettingsLiveApplyHint      string
+	SettingsSectionSampling    string
+	SettingsIntervalCustom     string
+	SettingsSectionWidgets     string
+	SettingsResetPositions     string
+	SettingsLockWidgets        string
+	SettingsSectionGeneral     string
+	SettingsLanguageLabel      string
+	LangAutoLabel              string
+	LangZHLabel                string
+	LangENLabel                string
+	SettingsLaunchAtLogin      string
+	SettingsAutoStartPreview   string
+	SettingsAutoStartSupported string
+}
+
+var enCatalog = Catalog{
+	Lang: model.LangEN,
+	Code: "en",
+
+	AppName:       "Murmur",
+	MetricCPU:     "CPU",
+	MetricMemory:  "Memory",
+	MetricNetwork: "Network",
+	MetricDisk:    "Disk",
+	MetricSwap:    "Swap",
+
+	StyleBars:     "Dual Bars",
+	StyleRing:     "Concentric Rings",
+	StyleTextLoad: "CPU / Memory %",
+	StyleTextNet:  "Network Speed",
+
+	MenuShowPanel:      "Show Details Panel",
+	MenuLockWidgets:    "Lock Desktop Widgets",
+	MenuPreferences:    "Preferences...",
+	MenuQuit:           "Quit Murmur",
+	TooltipCPULabel:    "CPU",
+	TooltipMemoryLabel: "MEM",
+
+	UptimePrefix:         "Up ",
+	PanelStyleButton:     "Style",
+	PanelStyleTooltip:    "Cycle tray icon style",
+	PanelLockButton:      "Lock",
+	PanelUnlockButton:    "Unlock",
+	PanelLockTooltip:     "Toggle desktop widget lock",
+	PanelSettingsButton:  "Settings",
+	PanelSettingsTooltip: "Open preferences",
+
+	TabAll:      "All",
+	TabCPU:      "CPU",
+	TabMem:      "Mem",
+	TabNet:      "Net",
+	TabDisk:     "Disk",
+	OpenCPUTab:  "Open CPU tab",
+	OpenMemTab:  "Open Memory tab",
+	OpenNetTab:  "Open Network tab",
+	OpenDiskTab: "Open Disk tab",
+
+	UnitCoreSuffix:  " core",
+	UnitCoresSuffix: " cores",
+	WidgetCoreUnit:  "C",
+	SwapPrefix:      "Swap ",
+	FreeSuffix:      " free",
+	Online:          "Online",
+	Offline:         "Offline",
+	DiskReadPrefix:  "R ",
+	DiskWritePrefix: "W ",
+
+	ChartCPUHistory:      "CPU History",
+	ChartMemoryHistory:   "Memory History",
+	ChartNetworkHistory:  "Network History",
+	ChartDiskHistory:     "Disk History",
+	SeriesDownload:       "Download",
+	SeriesUpload:         "Upload",
+	SeriesRead:           "Read",
+	SeriesWrite:          "Write",
+	ProgressMemoryUsage:  "Memory Usage",
+	ProgressDiskUsage:    "Disk Usage",
+	ProgressDiskCapacity: "Disk capacity",
+
+	SectionConnection:   "Connection",
+	RowLANAddress:       "LAN Address",
+	RowInterface:        "Interface",
+	RowDownloaded:       "Downloaded",
+	RowUploaded:         "Uploaded",
+	SectionStorage:      "Storage",
+	RowUsed:             "Used",
+	RowFree:             "Free",
+	RowRead:             "Read",
+	RowWrite:            "Write",
+	SectionTopProcesses: "Top Processes",
+	ProcessUnitCPU:      "CPU %",
+	ProcessUnitMemory:   "Memory",
+	ProcessLoading:      "Sampling top processes…",
+	ProcessMeasuring:    "Measuring CPU activity…",
+	ProcessUnavailable:  "Process telemetry unavailable",
+	ProcessEmpty:        "No active processes",
+
+	SettingsWindowTitle:        "Murmur Preferences",
+	SettingsSectionTray:        "Menu Bar & Tray Icon",
+	SettingsLiveApplyHint:      "Changes apply immediately",
+	SettingsSectionSampling:    "Sampling",
+	SettingsIntervalCustom:     "Custom",
+	SettingsSectionWidgets:     "Desktop Widgets",
+	SettingsResetPositions:     "Reset Positions",
+	SettingsLockWidgets:        "Lock Desktop Widgets (Click-Through)",
+	SettingsSectionGeneral:     "General",
+	SettingsLanguageLabel:      "Language",
+	LangAutoLabel:              "Follow System",
+	LangZHLabel:                "简体中文",
+	LangENLabel:                "English",
+	SettingsLaunchAtLogin:      "Launch at Login",
+	SettingsAutoStartPreview:   "Preview mode: saved to config; Windows HKCU startup applies on Windows.",
+	SettingsAutoStartSupported: "User-mode Windows startup (HKCU Run, no admin rights required).",
+}
+
+var zhCatalog = Catalog{
+	Lang: model.LangZH,
+	Code: "zh-CN",
+
+	AppName:       "Murmur",
+	MetricCPU:     "CPU",
+	MetricMemory:  "内存",
+	MetricNetwork: "网络",
+	MetricDisk:    "磁盘",
+	MetricSwap:    "Swap",
+
+	StyleBars:     "双柱",
+	StyleRing:     "同心环",
+	StyleTextLoad: "负载数字",
+	StyleTextNet:  "实时网速",
+
+	MenuShowPanel:      "显示详情面板",
+	MenuLockWidgets:    "锁定桌面挂件",
+	MenuPreferences:    "偏好设置...",
+	MenuQuit:           "退出 Murmur",
+	TooltipCPULabel:    "CPU",
+	TooltipMemoryLabel: "内存",
+
+	UptimePrefix:         "运行 ",
+	PanelStyleButton:     "样式",
+	PanelStyleTooltip:    "切换托盘图标样式",
+	PanelLockButton:      "锁定",
+	PanelUnlockButton:    "解锁",
+	PanelLockTooltip:     "切换桌面挂件锁定状态",
+	PanelSettingsButton:  "设置",
+	PanelSettingsTooltip: "打开偏好设置",
+
+	TabAll:      "总览",
+	TabCPU:      "CPU",
+	TabMem:      "内存",
+	TabNet:      "网络",
+	TabDisk:     "磁盘",
+	OpenCPUTab:  "打开 CPU 标签页",
+	OpenMemTab:  "打开内存标签页",
+	OpenNetTab:  "打开网络标签页",
+	OpenDiskTab: "打开磁盘标签页",
+
+	UnitCoreSuffix:  " 核",
+	UnitCoresSuffix: " 核",
+	WidgetCoreUnit:  "核",
+	SwapPrefix:      "Swap ",
+	FreeSuffix:      " 可用",
+	Online:          "在线",
+	Offline:         "离线",
+	DiskReadPrefix:  "读 ",
+	DiskWritePrefix: "写 ",
+
+	ChartCPUHistory:      "CPU 历史",
+	ChartMemoryHistory:   "内存历史",
+	ChartNetworkHistory:  "网络历史",
+	ChartDiskHistory:     "磁盘历史",
+	SeriesDownload:       "下载",
+	SeriesUpload:         "上传",
+	SeriesRead:           "读取",
+	SeriesWrite:          "写入",
+	ProgressMemoryUsage:  "内存占用",
+	ProgressDiskUsage:    "磁盘占用",
+	ProgressDiskCapacity: "磁盘容量",
+
+	SectionConnection:   "连接信息",
+	RowLANAddress:       "局域网 IP",
+	RowInterface:        "网络接口",
+	RowDownloaded:       "累计下载",
+	RowUploaded:         "累计上传",
+	SectionStorage:      "存储详情",
+	RowUsed:             "已用",
+	RowFree:             "可用",
+	RowRead:             "读取",
+	RowWrite:            "写入",
+	SectionTopProcesses: "进程排行",
+	ProcessUnitCPU:      "CPU %",
+	ProcessUnitMemory:   "内存",
+	ProcessLoading:      "正在采样进程…",
+	ProcessMeasuring:    "正在测量 CPU 占用…",
+	ProcessUnavailable:  "进程数据暂不可用",
+	ProcessEmpty:        "暂无活跃进程",
+
+	SettingsWindowTitle:        "Murmur 偏好设置",
+	SettingsSectionTray:        "菜单栏与托盘图标",
+	SettingsLiveApplyHint:      "修改即时生效",
+	SettingsSectionSampling:    "采样频率",
+	SettingsIntervalCustom:     "自定义",
+	SettingsSectionWidgets:     "桌面挂件",
+	SettingsResetPositions:     "重置位置",
+	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
+	SettingsSectionGeneral:     "通用",
+	SettingsLanguageLabel:      "界面语言",
+	LangAutoLabel:              "跟随系统",
+	LangZHLabel:                "简体中文",
+	LangENLabel:                "English",
+	SettingsLaunchAtLogin:      "开机自启动",
+	SettingsAutoStartPreview:   "预览模式：已写入配置；Windows HKCU 开机自启将在 Windows 上生效。",
+	SettingsAutoStartSupported: "用户态 Windows 开机自启（HKCU Run，无需管理员权限）。",
+}
+
+// Compile-time static catalog singletons.
+var (
+	EN = &enCatalog
+	ZH = &zhCatalog
+)
+
+// Default returns Murmur's default fallback catalog ([EN]).
+func Default() *Catalog {
+	return EN
+}
+
+// Resolve selects the active static [*Catalog] for a user language preference
+// and detected host OS language without allocating.
+//
+// Explicit [model.LangZH] and [model.LangEN] preferences override system;
+// [model.LangAuto] (or any unrecognized preference) follows system and falls
+// back to [EN] for non-Chinese host locales.
+func Resolve(pref, system model.Language) *Catalog {
+	switch pref {
+	case model.LangZH:
+		return ZH
+	case model.LangEN:
+		return EN
+	default:
+		if system == model.LangZH {
+			return ZH
+		}
+		return EN
+	}
+}
+
+// TrayStyleLabel returns the localized label for style, or "" when style is not
+// a supported [model.TrayStyle]. A nil receiver falls back to [EN].
+func (c *Catalog) TrayStyleLabel(style model.TrayStyle) string {
+	if c == nil {
+		c = EN
+	}
+	switch style {
+	case model.StyleBars:
+		return c.StyleBars
+	case model.StyleRing:
+		return c.StyleRing
+	case model.StyleTextLoad:
+		return c.StyleTextLoad
+	case model.StyleTextNet:
+		return c.StyleTextNet
+	default:
+		return ""
+	}
+}
+
+// WidgetLabel returns the localized label for id, or "" when id is not a
+// supported [model.WidgetID]. A nil receiver falls back to [EN].
+func (c *Catalog) WidgetLabel(id model.WidgetID) string {
+	if c == nil {
+		c = EN
+	}
+	switch id {
+	case model.WidgetCPU:
+		return c.MetricCPU
+	case model.WidgetMemory:
+		return c.MetricMemory
+	case model.WidgetNetwork:
+		return c.MetricNetwork
+	case model.WidgetDisk:
+		return c.MetricDisk
+	default:
+		return ""
+	}
+}
+
+// LanguageLabel returns the localized selector label for lang, or "" when lang
+// is not a supported [model.Language]. A nil receiver falls back to [EN].
+func (c *Catalog) LanguageLabel(lang model.Language) string {
+	if c == nil {
+		c = EN
+	}
+	switch lang {
+	case model.LangAuto:
+		return c.LangAutoLabel
+	case model.LangZH:
+		return c.LangZHLabel
+	case model.LangEN:
+		return c.LangENLabel
+	default:
+		return ""
+	}
+}
