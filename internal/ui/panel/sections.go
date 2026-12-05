@@ -172,6 +172,57 @@ func (p *Panel) renderAllTab(c ui.C) {
 		p.renderOverviewNetworkTile(c)
 		p.renderOverviewDiskTile(c)
 	})
+	if p.batteryPresent {
+		p.renderOverviewBatteryStrip(c)
+	}
+}
+
+func (p *Panel) renderOverviewBatteryStrip(c ui.C) {
+	cat := p.catalog()
+	ui.Row(c).
+		FillWidth().
+		PadX(tilePadX).
+		PadY(8).
+		Gap(10).
+		Items(ui.Center).
+		Radius(theme.CardRadius).
+		Background(theme.CardBackground).
+		Border(theme.BorderWidth, theme.BorderSubtle).
+		Children(func() {
+			ui.Column(c).Shrink(0).Gap(2).Children(func() {
+				ui.Text(c, cat.MetricBattery).
+					FontSize(tileTitleFontSize).
+					Bold().
+					Color(theme.TextPrimary)
+
+				ui.Text(c, p.batteryStatusText).
+					FontSize(theme.CaptionFontSize).
+					Color(p.batteryStatusColor)
+			})
+
+			ui.Progress(c, p.batteryPercent/100).
+				Status(memProgressStatus(p.batteryLevel)).
+				Grow(1).
+				MinWidth(32).
+				Height(theme.ProgressTrackHeight).
+				Label(cat.ProgressBatteryLevel)
+
+			ui.Column(c).Shrink(0).Items(ui.End).Gap(2).Children(func() {
+				ui.Text(c, p.batteryPercentText).
+					FontSize(theme.TitleFontSize).
+					Bold().
+					Mono().
+					Color(p.batteryHeroColor)
+
+				if p.batteryMetaText != "" {
+					ui.Text(c, p.batteryMetaText).
+						FontSize(theme.CaptionFontSize).
+						Mono().
+						Color(theme.TextMuted).
+						Ellipsis()
+				}
+			})
+		})
 }
 
 func (p *Panel) renderOverviewCPUTile(c ui.C) {

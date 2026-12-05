@@ -24,6 +24,14 @@ const (
 	// LoadCriticalThreshold is the inclusive lower bound (85%) where a metric
 	// transitions from [LoadWarning] to [LoadCritical].
 	LoadCriticalThreshold float32 = 85
+
+	// BatteryCriticalThreshold is the exclusive upper bound (< 20%) where a
+	// non-charging battery enters [LoadCritical] (red).
+	BatteryCriticalThreshold float32 = 20
+
+	// BatteryWarningThreshold is the exclusive upper bound (< 35%) where a
+	// non-charging battery enters [LoadWarning] (orange).
+	BatteryWarningThreshold float32 = 35
 )
 
 // Shared window dimensions in logical pixels. Declared as untyped integer
@@ -289,6 +297,41 @@ func AccentColorForPercent(pct float32, normalAccent gfx.Color) gfx.Color {
 		return LoadCriticalColor
 	default:
 		return normalAccent
+	}
+}
+
+// BatteryLevel classifies a battery charge percentage (quantized identically to
+// whole-percent [AppendPercent] display) into severity tiers:
+//   - Charging always returns [LoadNormal] (healthy green).
+//   - Non-charging < 20% returns [LoadCritical] (red).
+//   - Non-charging < 35% returns [LoadWarning] (orange).
+//   - Otherwise returns [LoadNormal] (green).
+func BatteryLevel(pct float32, charging bool) LoadLevel {
+	if charging {
+		return LoadNormal
+	}
+	scaled, _ := quantizePercent(pct, 0)
+	switch {
+	case scaled < uint64(BatteryCriticalThreshold):
+		return LoadCritical
+	case scaled < uint64(BatteryWarningThreshold):
+		return LoadWarning
+	default:
+		return LoadNormal
+	}
+}
+
+// BatteryColor returns the semantic accent [gfx.Color] for a battery reading:
+// [LoadCriticalColor] (< 20% non-charging), [LoadWarningColor] (< 35%
+// non-charging), or [AccentMemory] (Apple System Green) when charging or healthy.
+func BatteryColor(pct float32, charging bool) gfx.Color {
+	switch BatteryLevel(pct, charging) {
+	case LoadCritical:
+		return LoadCriticalColor
+	case LoadWarning:
+		return LoadWarningColor
+	default:
+		return AccentMemory
 	}
 }
 

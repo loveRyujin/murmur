@@ -1301,3 +1301,246 @@ func TestPanelMultiVolumeDiskListAndClickPin(t *testing.T) {
 		t.Fatalf("8-volume TabDisk layout not clean: %v", err)
 	}
 }
+
+func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
+	t.Parallel()
+
+	t.Run("WithoutBattery renders nothing", func(t *testing.T) {
+		t.Parallel()
+		p := New(Actions{})
+		p.SetOpen(true)
+		snap := sampleSnapshot()
+		snap.Battery = collector.BatteryMetrics{Present: false}
+		p.ApplyHistories(&snap, sampleHistories())
+
+		session := openHeadlessPanel(t, p, nil, nil, nil)
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("WithoutBattery EN layout not clean: %v", err)
+		}
+		if session.HasText(i18n.EN.MetricBattery) {
+			t.Fatalf("WithoutBattery rendered %q text unexpectedly", i18n.EN.MetricBattery)
+		}
+		if _, ok := session.AccessByRole(gfx.RoleProgressBar, i18n.EN.ProgressBatteryLevel); ok {
+			t.Fatalf("WithoutBattery rendered Battery Level progress bar unexpectedly")
+		}
+
+		p.SetCatalog(i18n.ZH)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("WithoutBattery ZH Frame: %v", err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("WithoutBattery ZH layout not clean: %v", err)
+		}
+		if session.HasText(i18n.ZH.MetricBattery) {
+			t.Fatalf("WithoutBattery ZH rendered %q text unexpectedly", i18n.ZH.MetricBattery)
+		}
+	})
+
+	t.Run("WithBattery states EN and ZH", func(t *testing.T) {
+		t.Parallel()
+
+		p := New(Actions{})
+		p.SetOpen(true)
+		hist := sampleHistories()
+		session := openHeadlessPanel(t, p, nil, nil, nil)
+
+		cases := []struct {
+			name        string
+			cat         *i18n.Catalog
+			battery     collector.BatteryMetrics
+			wantTexts   []string
+			forbidTexts []string
+			wantLevel   theme.LoadLevel
+		}{
+			{
+				name: "discharging EN with time and watts",
+				cat:  i18n.EN,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					Discharging:      true,
+					Percent:          64,
+					RemainingSeconds: 4*3600 + 20*60,
+					PowerMilliwatts:  14200,
+					HasPowerRate:     true,
+				},
+				wantTexts:   []string{"Battery", "On Battery", "64%", "4h 20m left · 14.2 W"},
+				forbidTexts: []string{"-1", "0.0 W"},
+				wantLevel:   theme.LoadNormal,
+			},
+			{
+				name: "charging ZH with time and watts",
+				cat:  i18n.ZH,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					ACOnline:         true,
+					Charging:         true,
+					Percent:          72,
+					RemainingSeconds: 45 * 60,
+					PowerMilliwatts:  28500,
+					HasPowerRate:     true,
+				},
+				wantTexts:   []string{"电池", "充电中", "72%", "剩余 45m · 28.5 W"},
+				forbidTexts: []string{"-1", "0.0 W"},
+				wantLevel:   theme.LoadNormal,
+			},
+			{
+				name: "full EN omits unknown time and unavailable watts",
+				cat:  i18n.EN,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					ACOnline:         true,
+					Percent:          100,
+					RemainingSeconds: -1,
+					PowerMilliwatts:  0,
+					HasPowerRate:     false,
+				},
+				wantTexts:   []string{"Battery", "Full", "100%"},
+				forbidTexts: []string{"-1", "0.0 W", "left", "·"},
+				wantLevel:   theme.LoadNormal,
+			},
+			{
+				name: "plugged in ZH omits sub-0.1W power",
+				cat:  i18n.ZH,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					ACOnline:         true,
+					Percent:          80,
+					RemainingSeconds: -1,
+					PowerMilliwatts:  25, // rounds to 0.0 W -> must be omitted
+					HasPowerRate:     true,
+				},
+				wantTexts:   []string{"电池", "已接电源", "80%"},
+				forbidTexts: []string{"-1", "0.0 W", "剩余"},
+				wantLevel:   theme.LoadNormal,
+			},
+			{
+				name: "low battery critical discharging EN with watts only",
+				cat:  i18n.EN,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					Discharging:      true,
+					Percent:          12,
+					RemainingSeconds: -1,
+					PowerMilliwatts:  16400,
+					HasPowerRate:     true,
+				},
+				wantTexts:   []string{"Battery", "On Battery", "12%", "16.4 W"},
+				forbidTexts: []string{"-1", "left", "·"},
+				wantLevel:   theme.LoadCritical,
+			},
+			{
+				name: "low battery warning discharging EN with time only",
+				cat:  i18n.EN,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					Discharging:      true,
+					Percent:          28,
+					RemainingSeconds: 95 * 60,
+					HasPowerRate:     false,
+				},
+				wantTexts:   []string{"Battery", "On Battery", "28%", "1h 35m left"},
+				forbidTexts: []string{"0.0 W", "·"},
+				wantLevel:   theme.LoadWarning,
+			},
+			{
+				name: "low battery charging stays healthy green",
+				cat:  i18n.EN,
+				battery: collector.BatteryMetrics{
+					Present:          true,
+					ACOnline:         true,
+					Charging:         true,
+					Percent:          10,
+					RemainingSeconds: 50 * 60,
+					PowerMilliwatts:  45000,
+					HasPowerRate:     true,
+				},
+				wantTexts: []string{"Battery", "Charging", "10%", "50m left · 45.0 W"},
+				wantLevel: theme.LoadNormal,
+			},
+		}
+
+		for _, tc := range cases {
+			p.SetCatalog(tc.cat)
+			snap := sampleSnapshot()
+			snap.Battery = tc.battery
+			p.ApplyHistories(&snap, hist)
+
+			if p.batteryLevel != tc.wantLevel {
+				t.Errorf("%s: batteryLevel = %v, want %v", tc.name, p.batteryLevel, tc.wantLevel)
+			}
+			if err := session.Frame(); err != nil {
+				t.Fatalf("%s: Frame() error = %v", tc.name, err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("%s: layout not clean: %v", tc.name, err)
+			}
+			if err := session.Expect("named"); err != nil {
+				t.Fatalf("%s: controls not named: %v", tc.name, err)
+			}
+			assertTextsPresent(t, session, tc.wantTexts...)
+			for _, bad := range tc.forbidTexts {
+				if strings.Contains(p.batteryMetaText, bad) {
+					t.Errorf("%s: batteryMetaText %q contains forbidden %q", tc.name, p.batteryMetaText, bad)
+				}
+			}
+			bar, ok := session.AccessByRole(gfx.RoleProgressBar, tc.cat.ProgressBatteryLevel)
+			if !ok || !bar.Range.Set || math.Abs(bar.Range.Now-float64(tc.battery.Percent)) > 0.5 {
+				t.Errorf("%s: battery progress bar = (%+v, ok=%v), want ~%.1f", tc.name, bar, ok, tc.battery.Percent)
+			}
+		}
+	})
+}
+
+func TestPanelBatterySteadyStateZeroAllocs(t *testing.T) {
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		for _, present := range []bool{false, true} {
+			name := cat.Code + "_WithoutBattery"
+			if present {
+				name = cat.Code + "_WithBattery"
+			}
+			t.Run(name, func(t *testing.T) {
+				p := New(Actions{})
+				p.SetCatalog(cat)
+				p.SetOpen(true)
+				hist := sampleHistories()
+				snap := sampleSnapshot()
+				if present {
+					snap.Battery = collector.BatteryMetrics{
+						Present:          true,
+						Discharging:      true,
+						Percent:          64,
+						RemainingSeconds: 4*3600 + 20*60,
+						PowerMilliwatts:  14200,
+						HasPowerRate:     true,
+					}
+				}
+				p.ApplyHistories(&snap, hist)
+
+				applyAllocs := testing.AllocsPerRun(500, func() {
+					p.ApplyHistories(&snap, hist)
+				})
+				if applyAllocs != 0 {
+					t.Fatalf("%s ApplyHistories allocated %.2f allocs/op, want 0", name, applyAllocs)
+				}
+
+				drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer drv.Close()
+
+				if err := drv.Paint(); err != nil {
+					t.Fatal(err)
+				}
+				paintAllocs := testing.AllocsPerRun(50, func() {
+					if err := drv.Paint(); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if paintAllocs != 0 {
+					t.Fatalf("%s warm Paint allocated %.2f allocs/op, want 0", name, paintAllocs)
+				}
+			})
+		}
+	}
+}

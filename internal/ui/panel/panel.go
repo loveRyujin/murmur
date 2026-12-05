@@ -264,6 +264,16 @@ type Panel struct {
 	diskVolumes        [collector.MaxDiskVolumes]volumeRowCache
 	diskVolumeCount    int
 
+	// Cached Battery display state (rendered on TabAll only when present).
+	batteryPresent     bool
+	batteryPercent     float32
+	batteryLevel       theme.LoadLevel
+	batteryHeroColor   ui.Color
+	batteryStatusColor ui.Color
+	batteryPercentText string
+	batteryStatusText  string
+	batteryMetaText    string
+
 	// Demand-gated Top 5 process caches.
 	hasProcesses    bool
 	procUnavailable bool
@@ -987,6 +997,76 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		row.percentText = theme.StringIfChanged(row.percentText, scratch.Percent(row.usedPercent, 0))
 		row.detailText = theme.StringIfChanged(row.detailText, scratch.ByteRatio(v.UsedBytes, v.TotalBytes))
 		row.isPrimary = uint8(i) == snap.Disk.PrimaryIndex
+	}
+
+	// Adaptive Battery overview strip (0 allocs/op in steady state).
+	p.batteryPresent = snap.Battery.Present
+	if snap.Battery.Present {
+		b := snap.Battery
+		p.batteryPercent = collector.ClampPercent(b.Percent)
+		p.batteryLevel = theme.BatteryLevel(p.batteryPercent, b.Charging)
+		p.batteryPercentText = theme.StringIfChanged(p.batteryPercentText, scratch.Percent(p.batteryPercent, 0))
+
+		switch p.batteryLevel {
+		case theme.LoadCritical:
+			p.batteryHeroColor = theme.LoadCriticalColor
+		case theme.LoadWarning:
+			p.batteryHeroColor = theme.LoadWarningColor
+		default:
+			p.batteryHeroColor = theme.TextPrimary
+		}
+
+		switch {
+		case b.Charging:
+			p.batteryStatusText = cat.BatteryCharging
+			p.batteryStatusColor = theme.AccentMemory
+		case b.ACOnline && !b.Discharging && p.batteryPercentText == "100%":
+			p.batteryStatusText = cat.BatteryFull
+			p.batteryStatusColor = theme.AccentMemory
+		case b.ACOnline && !b.Discharging:
+			p.batteryStatusText = cat.BatteryPluggedIn
+			p.batteryStatusColor = theme.TextSecondary
+		default:
+			p.batteryStatusText = cat.BatteryOnBattery
+			switch p.batteryLevel {
+			case theme.LoadCritical:
+				p.batteryStatusColor = theme.LoadCriticalColor
+			case theme.LoadWarning:
+				p.batteryStatusColor = theme.LoadWarningColor
+			default:
+				p.batteryStatusColor = theme.TextSecondary
+			}
+		}
+
+		hasTime := b.RemainingSeconds > 0
+		hasWatts := b.HasPowerRate && b.PowerMilliwatts >= 50
+		buf = detailBuf[:0]
+		if hasTime {
+			if cat.Lang == model.LangZH {
+				buf = append(buf, cat.BatteryRemainingLabel...)
+				buf = append(buf, ' ')
+				buf = theme.AppendBatteryDuration(buf, b.RemainingSeconds)
+			} else {
+				buf = theme.AppendBatteryDuration(buf, b.RemainingSeconds)
+				buf = append(buf, ' ')
+				buf = append(buf, cat.BatteryRemainingLabel...)
+			}
+		}
+		if hasWatts {
+			if hasTime {
+				buf = append(buf, " · "...)
+			}
+			buf = theme.AppendWatts(buf, b.PowerMilliwatts)
+		}
+		p.batteryMetaText = theme.StringIfChanged(p.batteryMetaText, buf)
+	} else {
+		p.batteryPercent = 0
+		p.batteryLevel = theme.LoadNormal
+		p.batteryHeroColor = theme.TextPrimary
+		p.batteryStatusColor = theme.TextSecondary
+		p.batteryPercentText = ""
+		p.batteryStatusText = ""
+		p.batteryMetaText = ""
 	}
 }
 
