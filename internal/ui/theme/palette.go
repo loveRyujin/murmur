@@ -35,7 +35,7 @@ const (
 	WidgetWidth    = 232
 	WidgetHeight   = 130
 	SettingsWidth  = 480
-	SettingsHeight = 588
+	SettingsHeight = 740
 )
 
 // Shared layout geometry, control sizing, and spacing tokens in logical pixels.

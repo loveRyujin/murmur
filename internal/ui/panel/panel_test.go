@@ -13,6 +13,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/i18n"
+	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
 
@@ -968,6 +969,14 @@ func TestPanelWarmPaintZeroAllocs(t *testing.T) {
 	p.SetOpen(true)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	const gib = uint64(1) << 30
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 512 * gib, UsedBytes: 384 * gib, FreeBytes: 128 * gib, UsedPercent: 75}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 * gib, UsedBytes: 400 * gib, FreeBytes: 600 * gib, UsedPercent: 40}
 	ps := sampleProcesses()
 	p.ApplyHistories(&snap, hist)
 	p.ApplyProcesses(&ps)
@@ -1029,6 +1038,14 @@ func BenchmarkPanelApplySteadyState(b *testing.B) {
 	p.SetOpen(true)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	const gib = uint64(1) << 30
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 512 * gib, UsedBytes: 384 * gib, FreeBytes: 128 * gib, UsedPercent: 75}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 * gib, UsedBytes: 400 * gib, FreeBytes: 600 * gib, UsedPercent: 40}
 	ps := sampleProcesses()
 	p.ApplyHistories(&snap, hist)
 	p.ApplyProcesses(&ps)
@@ -1045,6 +1062,14 @@ func BenchmarkPanelWarmPaint(b *testing.B) {
 	p.SetOpen(true)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	const gib = uint64(1) << 30
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 512 * gib, UsedBytes: 384 * gib, FreeBytes: 128 * gib, UsedPercent: 75}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 * gib, UsedBytes: 400 * gib, FreeBytes: 600 * gib, UsedPercent: 40}
 	ps := sampleProcesses()
 	p.ApplyHistories(&snap, hist)
 	p.ApplyProcesses(&ps)
@@ -1128,6 +1153,14 @@ func TestPanelApplySteadyStateZeroAllocsZH(t *testing.T) {
 	p.SetOpen(true)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	const gib = uint64(1) << 30
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.VolumeCount = 2
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 512 * gib, UsedBytes: 384 * gib, FreeBytes: 128 * gib, UsedPercent: 75}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 * gib, UsedBytes: 400 * gib, FreeBytes: 600 * gib, UsedPercent: 40}
 	ps := sampleProcesses()
 	p.ApplyHistories(&snap, hist)
 	p.ApplyProcesses(&ps)
@@ -1138,5 +1171,133 @@ func TestPanelApplySteadyStateZeroAllocsZH(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("steady-state ZH ApplyHistories+ApplyProcesses allocs = %v, want 0", allocs)
+	}
+}
+
+func TestPanelNetUnitSwitchAndPinnedOffline(t *testing.T) {
+	t.Parallel()
+
+	var (
+		selectedUnits []model.NetUnit
+		selectedNICs  []string
+	)
+	p := New(Actions{
+		OnSelectNetUnit: func(u model.NetUnit) { selectedUnits = append(selectedUnits, u) },
+		OnSelectNIC:     func(name string) { selectedNICs = append(selectedNICs, name) },
+	})
+	p.SetOpen(true)
+	p.SetPinnedNIC("en5")
+
+	snap := sampleSnapshot()
+	snap.Network.UploadBytesPerSec = 1_500_000    // 12.0 Mbps
+	snap.Network.DownloadBytesPerSec = 12_500_000 // 100.0 Mbps
+	snap.Network.AvailableAdapters[0] = "en0"
+	snap.Network.AvailableAdapters[1] = "en5"
+	snap.Network.AdapterCount = 2
+	snap.Network.PinnedOffline = true
+	snap.Network.LocalIP = netip.Addr{}
+	snap.Network.InterfaceName = "en5"
+
+	p.ApplyHistories(&snap, sampleHistories())
+	p.SetTab(TabNet)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabNet pinned-offline layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session, "Pinned adapter offline", "Switch to Auto", "B/s", "bps")
+
+	// Click "bps" -> formats rates in bps and triggers OnSelectNetUnit(NetUnitBits).
+	if err := session.ClickLabel("bps"); err != nil {
+		t.Fatalf("ClickLabel(bps): %v", err)
+	}
+	if p.NetUnit() != model.NetUnitBits {
+		t.Fatalf("NetUnit() = %v, want NetUnitBits", p.NetUnit())
+	}
+	if len(selectedUnits) != 1 || selectedUnits[0] != model.NetUnitBits {
+		t.Fatalf("OnSelectNetUnit = %v, want [bits]", selectedUnits)
+	}
+	assertTextsPresent(t, session, "↓ 100.0 Mbps", "↑ 12.0 Mbps")
+
+	// Click "Switch to Auto" -> clears pinned NIC and invokes OnSelectNIC("").
+	if err := session.ClickLabel("Switch to Auto"); err != nil {
+		t.Fatalf("ClickLabel(Switch to Auto): %v", err)
+	}
+	if p.PinnedNIC() != "" {
+		t.Fatalf("PinnedNIC() = %q, want empty", p.PinnedNIC())
+	}
+	if len(selectedNICs) != 1 || selectedNICs[0] != "" {
+		t.Fatalf("OnSelectNIC = %v, want [\"\"]", selectedNICs)
+	}
+
+	// Verify ZH localization on TabNet pinned offline banner stays clean.
+	p.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH TabNet Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH TabNet pinned-offline layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session, i18n.ZH.NetPinnedOffline, i18n.ZH.NetSwitchToAuto)
+}
+
+func TestPanelMultiVolumeDiskListAndClickPin(t *testing.T) {
+	t.Parallel()
+
+	var pinnedVolumes []string
+	p := New(Actions{
+		OnSelectPrimaryVolume: func(mount string) {
+			pinnedVolumes = append(pinnedVolumes, mount)
+		},
+	})
+	p.SetOpen(true)
+
+	const gib = uint64(1) << 30
+	snap := sampleSnapshot()
+	snap.Disk.PrimaryIndex = 0
+	snap.Disk.PrimaryMount = "/"
+	snap.Disk.PinnedFallback = true
+	snap.Disk.VolumeCount = 3
+	snap.Disk.Volumes[0] = collector.DiskVolume{Mount: "/", TotalBytes: 512 * gib, UsedBytes: 384 * gib, FreeBytes: 128 * gib, UsedPercent: 75}
+	snap.Disk.Volumes[1] = collector.DiskVolume{Mount: "/Volumes/Work", Label: "Work", TotalBytes: 1000 * gib, UsedBytes: 400 * gib, FreeBytes: 600 * gib, UsedPercent: 40}
+	snap.Disk.Volumes[2] = collector.DiskVolume{Mount: "/Volumes/Media", Label: "Media", TotalBytes: 2000 * gib, UsedBytes: 1800 * gib, FreeBytes: 200 * gib, UsedPercent: 90}
+
+	p.ApplyHistories(&snap, sampleHistories())
+	p.SetTab(TabDisk)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabDisk multi-volume layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session,
+		"Volumes", "Primary", "/", "/Volumes/Work", "/Volumes/Media",
+		i18n.EN.VolumeFallbackHint,
+	)
+
+	// Clicking "/Volumes/Work" triggers OnSelectPrimaryVolume("/Volumes/Work").
+	if err := session.ClickLabel("/Volumes/Work"); err != nil {
+		t.Fatalf("ClickLabel(/Volumes/Work): %v", err)
+	}
+	if len(pinnedVolumes) != 1 || pinnedVolumes[0] != "/Volumes/Work" {
+		t.Fatalf("OnSelectPrimaryVolume = %v, want [/Volumes/Work]", pinnedVolumes)
+	}
+
+	// Verify 8 volumes (MaxDiskVolumes) render cleanly with scroll.
+	snap.Disk.VolumeCount = collector.MaxDiskVolumes
+	for i := range collector.MaxDiskVolumes {
+		snap.Disk.Volumes[i] = collector.DiskVolume{
+			Mount:       "/Volumes/Disk" + string(rune('A'+i)),
+			TotalBytes:  500 * gib,
+			UsedBytes:   uint64(i+1) * 50 * gib,
+			FreeBytes:   500*gib - uint64(i+1)*50*gib,
+			UsedPercent: float32((i + 1) * 10),
+		}
+	}
+	p.ApplyHistories(&snap, sampleHistories())
+	if err := session.Frame(); err != nil {
+		t.Fatalf("8-volume TabDisk Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("8-volume TabDisk layout not clean: %v", err)
 	}
 }

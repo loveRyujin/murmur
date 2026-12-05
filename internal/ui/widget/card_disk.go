@@ -17,6 +17,7 @@ import (
 type DiskCard struct {
 	cardBase
 
+	mountText     string
 	percentText   string
 	ratioText     string
 	readText      string
@@ -74,6 +75,12 @@ func (c *DiskCard) PercentText() string {
 	return c.percentText
 }
 
+// MountText returns the cached active primary volume mount path, or "" when
+// unset.
+func (c *DiskCard) MountText() string {
+	return c.mountText
+}
+
 // RatioText returns the cached formatted Used / Total byte ratio string.
 func (c *DiskCard) RatioText() string {
 	return c.ratioText
@@ -104,6 +111,11 @@ func (c *DiskCard) Apply(snap *collector.Snapshot, _ HistoryViews) bool {
 
 	changed := false
 	disk := snap.Disk
+
+	if c.mountText != disk.PrimaryMount {
+		c.mountText = disk.PrimaryMount
+		changed = true
+	}
 
 	usedPct := collector.ClampPercent(disk.UsedPercent)
 	usedFraction := usedPct / 100
@@ -179,17 +191,29 @@ func (c *DiskCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 func (c *DiskCard) View(ctx ui.C) {
 	cat := c.catalog()
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
-		// Header row: sentence-case label + crisp white hero percentage.
-		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, cat.MetricDisk).
-				FontSize(widgetTitleSize).
-				Bold().
-				Color(theme.TextPrimary)
+		// Header row: sentence-case label + optional primary volume mount + crisp white hero percentage.
+		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
+			ui.Row(ctx).Grow(1).Items(ui.Baseline).Gap(4).Clip().Children(func() {
+				ui.Text(ctx, cat.MetricDisk).
+					FontSize(widgetTitleSize).
+					Bold().
+					Color(theme.TextPrimary).
+					Shrink(0)
+				if c.mountText != "" {
+					ui.Text(ctx, c.mountText).
+						FontSize(theme.CaptionFontSize).
+						Mono().
+						Color(theme.TextMuted).
+						Shrink(1).
+						Ellipsis()
+				}
+			})
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(heroColorForLevel(c.usedLevel))
+				Color(heroColorForLevel(c.usedLevel)).
+				Shrink(0)
 		})
 
 		// Middle section: Used/Total ratio + Apple System Indigo capacity bar.
