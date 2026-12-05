@@ -18,6 +18,7 @@ import (
 	"murmur/internal/config"
 	"murmur/internal/model"
 	"murmur/internal/platform"
+	"murmur/internal/ui/theme"
 	"murmur/internal/ui/widget"
 )
 
@@ -661,21 +662,29 @@ func TestManager_ImmediateDebounceAndOpaqueFallbackCallbacks(t *testing.T) {
 		t.Fatalf("immediate debounce got (%d, %q, %d, %d), want (1, cpu, 333, 444)", calls, gotID, gotX, gotY)
 	}
 
-	// Transparent and backdrop callbacks toggle card opaque fallback cleanly.
-	if mgr.CPUCard().OpaqueFallback() {
-		t.Fatal("CPUCard.OpaqueFallback() = true initially, want false")
+	// Transparent and backdrop callbacks toggle card opaque fallback and corner radius cleanly.
+	if !cpuWin.cfg.Transparent || cpuWin.cfg.ClearColor.Alpha != 0 || cpuWin.cfg.WindowBackdrop != nil {
+		t.Fatalf("opened CPU WindowConfig = (Transparent=%v, ClearColor=%+v, WindowBackdrop!=nil:%v), want (true, alpha 0, false)",
+			cpuWin.cfg.Transparent, cpuWin.cfg.ClearColor, cpuWin.cfg.WindowBackdrop != nil)
+	}
+	if mgr.CPUCard().OpaqueFallback() || mgr.CPUCard().CornerRadius() != theme.WidgetRadius {
+		t.Fatalf("CPUCard initial state = (OpaqueFallback=%v, CornerRadius=%v), want (false, %v)",
+			mgr.CPUCard().OpaqueFallback(), mgr.CPUCard().CornerRadius(), theme.WidgetRadius)
 	}
 	cpuWin.cfg.OnTransparentChange(false)
-	if !mgr.CPUCard().OpaqueFallback() {
-		t.Error("OnTransparentChange(false) did not activate opaque fallback")
+	if !mgr.CPUCard().OpaqueFallback() || mgr.CPUCard().CornerRadius() != 0 {
+		t.Errorf("OnTransparentChange(false) state = (OpaqueFallback=%v, CornerRadius=%v), want (true, 0)",
+			mgr.CPUCard().OpaqueFallback(), mgr.CPUCard().CornerRadius())
 	}
 	cpuWin.cfg.OnTransparentChange(true)
-	if mgr.CPUCard().OpaqueFallback() {
-		t.Error("OnTransparentChange(true) did not restore translucent mode")
+	if mgr.CPUCard().OpaqueFallback() || mgr.CPUCard().CornerRadius() != theme.WidgetRadius {
+		t.Errorf("OnTransparentChange(true) state = (OpaqueFallback=%v, CornerRadius=%v), want (false, %v)",
+			mgr.CPUCard().OpaqueFallback(), mgr.CPUCard().CornerRadius(), theme.WidgetRadius)
 	}
 	cpuWin.cfg.OnBackdropChange(false)
-	if !mgr.CPUCard().OpaqueFallback() {
-		t.Error("OnBackdropChange(false) did not activate opaque fallback")
+	if !mgr.CPUCard().OpaqueFallback() || mgr.CPUCard().CornerRadius() != 0 {
+		t.Errorf("OnBackdropChange(false) state = (OpaqueFallback=%v, CornerRadius=%v), want (true, 0)",
+			mgr.CPUCard().OpaqueFallback(), mgr.CPUCard().CornerRadius())
 	}
 }
 

@@ -137,6 +137,17 @@ func (b *cardBase) OpaqueFallback() bool {
 	return !b.transparent || !b.backdropActive
 }
 
+// CornerRadius returns the active outer corner radius for the card root:
+// 0 when [cardBase.OpaqueFallback] is active (preventing a rounded inner border
+// inside an opaque square window), and [theme.WidgetRadius] when per-pixel
+// window transparency is available.
+func (b *cardBase) CornerRadius() float32 {
+	if b.OpaqueFallback() {
+		return 0
+	}
+	return theme.WidgetRadius
+}
+
 func (b *cardBase) syncSurface() {
 	if b.OpaqueFallback() {
 		b.pageBg = theme.PanelBackgroundSolid
@@ -144,8 +155,10 @@ func (b *cardBase) syncSurface() {
 		b.theme.Card = theme.CardBackgroundSolid
 		return
 	}
-	// Transparent page fill keeps rounded card corners clean over DWM Acrylic/Mica
-	// while the card root paints translucent theme.WidgetBackground inside its radius.
+	// Transparent page fill paired with a zero-alpha ClearColor keeps the 4 outer
+	// corners outside Radius(WidgetRadius) 100% transparent on macOS Metal and
+	// Windows DirectComposition while the card root paints translucent
+	// theme.WidgetBackground inside its rounded border.
 	b.pageBg = gfx.Color{}
 	b.theme.Background = gfx.Color{}
 	b.theme.Card = theme.CardBackground
@@ -170,7 +183,7 @@ func (b *cardBase) rootContainer(c ui.C) ui.Box {
 		Fill().
 		PadX(widgetPadX).
 		PadY(widgetPadY).
-		Radius(theme.WidgetRadius).
+		Radius(b.CornerRadius()).
 		Border(theme.BorderWidth, b.borderColor()).
 		Background(b.surfaceColor()).
 		Clip()
@@ -178,15 +191,6 @@ func (b *cardBase) rootContainer(c ui.C) ui.Box {
 		box = box.MovesWindow()
 	}
 	return box
-}
-
-func appColorFromGFX(c gfx.Color) app.Color {
-	return app.Color{
-		Red:   float64(c.Red),
-		Green: float64(c.Green),
-		Blue:  float64(c.Blue),
-		Alpha: float64(c.Alpha),
-	}
 }
 
 func (b *cardBase) bindSurfaceCallbacks(cfg *app.Config, inv *app.Invalidator, isActive func() bool) {
@@ -216,17 +220,12 @@ func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlaceme
 		MinWidth:   theme.WidgetWidth,
 		MinHeight:  theme.WidgetHeight,
 		WindowMode: app.WindowFrameless,
-		// Viva v0.6.10 WindowBackdrop contract: use an opaque ClearColor so OS
-		// fallback (high contrast, transparency disabled, battery saver) renders
-		// solid dark slate cleanly.
-		ClearColor:  appColorFromGFX(theme.PanelBackgroundSolid),
+		// Zero-alpha ClearColor + Transparent keeps the 4 outer corners outside
+		// Radius(20) 100% transparent on macOS Metal (_metalLayer.opaque = NO) and
+		// Windows DirectComposition. WindowBackdrop stays nil so Windows DWM does
+		// not paint a rectangular/8px Acrylic surface behind the custom R20 card.
+		ClearColor:  app.Color{},
 		Transparent: true,
-		WindowBackdrop: func() app.BackdropStyle {
-			return app.BackdropStyle{
-				Kind: app.BackdropAcrylic,
-				Dark: true,
-			}
-		},
 	}
 	b.bindSurfaceCallbacks(&cfg, nil, nil)
 	if placement.HasPosition {
