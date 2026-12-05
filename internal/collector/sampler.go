@@ -102,6 +102,11 @@ type SamplerConfig struct {
 	// [Sampler.SetPrimaryVolume].
 	PrimaryVolume string
 
+	// PinnedGPU optionally pins GPU telemetry to a specific adapter ID on
+	// startup ("" = Auto, preferring discrete / largest VRAM). Can be changed
+	// live via [Sampler.SetPinnedGPU].
+	PinnedGPU string
+
 	// Optional custom probes/providers. Nil fields default to pure-Go
 	// gopsutil/v4 implementations, except Host which uses native
 	// [platform.HostUptime] (kernel32!GetTickCount64) on Windows and
@@ -112,6 +117,7 @@ type SamplerConfig struct {
 	Network *NetworkProbe
 	Disk    *DiskProbe
 	Battery *BatteryProbe
+	GPU     *GPUProbe
 	Host    HostProvider
 	Process ProcessProvider
 }
@@ -148,11 +154,13 @@ type Sampler struct {
 	network *NetworkProbe
 	disk    *DiskProbe
 	battery *BatteryProbe
+	gpu     *GPUProbe
 	host    HostProvider
 	process ProcessProvider
 
 	initialPinnedNIC     string
 	initialPrimaryVolume string
+	initialPinnedGPU     string
 
 	scratch     Snapshot
 	procScratch ProcessSnapshot
@@ -178,10 +186,12 @@ func NewSampler(cfg SamplerConfig) *Sampler {
 		network:              cfg.Network,
 		disk:                 cfg.Disk,
 		battery:              cfg.Battery,
+		gpu:                  cfg.GPU,
 		host:                 cfg.Host,
 		process:              cfg.Process,
 		initialPinnedNIC:     cfg.PinnedInterface,
 		initialPrimaryVolume: cfg.PrimaryVolume,
+		initialPinnedGPU:     cfg.PinnedGPU,
 	}
 	s.ensureInitWithInterval(normalizeInitialInterval(cfg.Interval))
 	return s
@@ -226,6 +236,12 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 		}
 		if s.battery == nil {
 			s.battery = NewBatteryProbe(nil)
+		}
+		if s.gpu == nil {
+			s.gpu = NewGPUProbe(nil)
+		}
+		if s.initialPinnedGPU != "" {
+			s.gpu.SetPinnedGPU(s.initialPinnedGPU)
 		}
 		if s.host == nil {
 			s.host = defaultHostProvider{}
@@ -295,6 +311,35 @@ func (s *Sampler) SetPinnedInterface(name string) {
 func (s *Sampler) SetPrimaryVolume(mount string) {
 	s.ensureInit()
 	s.disk.SetPrimaryVolume(mount)
+}
+
+// SetPinnedGPU updates the pinned GPU adapter identifier ("" = Auto) on the
+// underlying [GPUProbe] in a thread-safe, non-blocking manner without
+// restarting the sampler.
+func (s *Sampler) SetPinnedGPU(id string) {
+	s.ensureInit()
+	s.gpu.SetPinnedGPU(id)
+}
+
+// SetGPUActive toggles demand-gated GPU sampling on the underlying [GPUProbe]
+// (used on macOS to skip ioreg subprocesses when no GPU UI surface is visible).
+// Safe for concurrent calls.
+func (s *Sampler) SetGPUActive(enabled bool) {
+	s.ensureInit()
+	s.gpu.SetActive(enabled)
+}
+
+// Close releases persistent OS probe resources owned by s (such as Windows
+// DXGI COM interfaces and PDH queries). Safe to call multiple times after
+// [Sampler.Run] exits.
+func (s *Sampler) Close() error {
+	s.ensureInit()
+	s.sampleMu.Lock()
+	defer s.sampleMu.Unlock()
+	if s.gpu != nil {
+		return s.gpu.Close()
+	}
+	return nil
 }
 
 // ProcessMailbox returns the [ProcessMailbox] populated by demand-gated process
@@ -589,7 +634,7 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	now := time.Now()
 	s.scratch.Timestamp = now
 
-	var hostErr, cpuErr, memErr, netErr, diskErr, batErr error
+	var hostErr, cpuErr, memErr, netErr, diskErr, batErr, gpuErr error
 
 	uptime, err := s.host.Uptime(ctx)
 	if err != nil {
@@ -604,11 +649,12 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	netErr = s.network.Collect(ctx, &s.scratch.Network)
 	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
 	batErr = s.battery.Collect(ctx, &s.scratch.Battery)
+	gpuErr = s.gpu.Collect(ctx, &s.scratch.GPU)
 
-	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil {
+	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil && gpuErr == nil {
 		return nil
 	}
-	return errors.Join(hostErr, cpuErr, memErr, netErr, diskErr, batErr)
+	return errors.Join(hostErr, cpuErr, memErr, netErr, diskErr, batErr, gpuErr)
 }
 
 func (s *Sampler) publishLocked() {

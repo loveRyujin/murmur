@@ -209,4 +209,32 @@ func TestDiskMetrics_ActiveVolumesAndNetworkMetrics_Adapters(t *testing.T) {
 	if got := len(netM.Adapters()); got != collector.MaxNetworkAdapters {
 		t.Fatalf("clamped Adapters() len = %d, want %d", got, collector.MaxNetworkAdapters)
 	}
+
+	var gpu collector.GPUMetrics
+	if _, ok := gpu.Active(); ok {
+		t.Fatal("zero GPUMetrics.Active() = true, want false")
+	}
+	if got := gpu.ActiveAdapters(); len(got) != 0 {
+		t.Fatalf("zero ActiveAdapters() len = %d, want 0", len(got))
+	}
+	gpu.Adapters[0] = collector.GPUAdapterMetrics{ID: "gpu0", Name: "RTX 4070", UtilPercent: 55, IsDiscrete: true, Valid: true}
+	gpu.Adapters[1] = collector.GPUAdapterMetrics{ID: "gpu1", Name: "UHD 770", UtilPercent: 10, Valid: true}
+	gpu.Count = 2
+	gpu.ActiveIndex = 1
+	gpu.Available = true
+	if got := gpu.ActiveAdapters(); len(got) != 2 || got[0].ID != "gpu0" || got[1].ID != "gpu1" {
+		t.Fatalf("ActiveAdapters() = %+v, want 2 adapters", got)
+	}
+	if active, ok := gpu.Active(); !ok || active.ID != "gpu1" {
+		t.Fatalf("Active() = (%+v, %v), want gpu1", active, ok)
+	}
+	// Out-of-bounds ActiveIndex falls back safely to index 0.
+	gpu.ActiveIndex = 99
+	if active, ok := gpu.Active(); !ok || active.ID != "gpu0" {
+		t.Fatalf("out-of-bounds Active() = (%+v, %v), want fallback gpu0", active, ok)
+	}
+	gpu.Count = collector.MaxGPUs + 10
+	if got := len(gpu.ActiveAdapters()); got != collector.MaxGPUs {
+		t.Fatalf("clamped ActiveAdapters() len = %d, want %d", got, collector.MaxGPUs)
+	}
 }

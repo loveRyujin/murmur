@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"murmur/internal/collector"
+	"murmur/internal/platform"
 )
 
 type benchProvider struct {
@@ -18,6 +19,7 @@ type benchProvider struct {
 	netIO    []collector.NetworkIOCounter
 	diskUse  collector.DiskUsageSample
 	diskIO   []collector.DiskIOCounter
+	gpus     []platform.GPUAdapterStatus
 }
 
 func newBenchProvider() *benchProvider {
@@ -51,6 +53,18 @@ func newBenchProvider() *benchProvider {
 		},
 		diskIO: []collector.DiskIOCounter{
 			{Name: "disk0", ReadBytes: 250_000, WriteBytes: 125_000},
+		},
+		gpus: []platform.GPUAdapterStatus{
+			{
+				ID:              "0x0000000000012345",
+				Name:            "NVIDIA GeForce RTX 4070",
+				UtilPercent:     36,
+				VRAMUsedBytes:   4 << 30,
+				VRAMTotalBytes:  12 << 30,
+				SharedUsedBytes: 256 << 20,
+				IsDiscrete:      true,
+				Valid:           true,
+			},
 		},
 	}
 }
@@ -121,6 +135,14 @@ func (b *benchProvider) Read(_ context.Context) (collector.BatteryMetrics, error
 	}, nil
 }
 
+func (b *benchProvider) Sample(_ context.Context) ([]platform.GPUAdapterStatus, error) {
+	return b.gpus, nil
+}
+
+func (b *benchProvider) Close() error {
+	return nil
+}
+
 func BenchmarkProbes_SteadyState(b *testing.B) {
 	bp := newBenchProvider()
 	ctx := b.Context()
@@ -180,6 +202,7 @@ func BenchmarkSampler_CollectOncePublishConsume(b *testing.B) {
 		Network: collector.NewNetworkProbe(benchNetAdapter{bp}),
 		Disk:    collector.NewDiskProbeWithOS(benchDiskAdapter{bp}, "darwin", ""),
 		Battery: collector.NewBatteryProbe(bp),
+		GPU:     collector.NewGPUProbeWithDemandGating(bp, false),
 		Host:    bp,
 	})
 
