@@ -92,6 +92,16 @@ type SamplerConfig struct {
 	// during background Run ticks.
 	Logger *slog.Logger
 
+	// PinnedInterface optionally pins network telemetry to a specific adapter
+	// name on startup ("" = Auto). Can be changed live via
+	// [Sampler.SetPinnedInterface].
+	PinnedInterface string
+
+	// PrimaryVolume optionally pins disk telemetry to a specific volume mount
+	// path on startup ("" = OS default primary drive). Can be changed live via
+	// [Sampler.SetPrimaryVolume].
+	PrimaryVolume string
+
 	// Optional custom probes/providers. Nil fields default to pure-Go
 	// gopsutil/v4 implementations, except Host which uses native
 	// [platform.HostUptime] (kernel32!GetTickCount64) on Windows and
@@ -139,6 +149,9 @@ type Sampler struct {
 	host    HostProvider
 	process ProcessProvider
 
+	initialPinnedNIC     string
+	initialPrimaryVolume string
+
 	scratch     Snapshot
 	procScratch ProcessSnapshot
 
@@ -150,20 +163,22 @@ type Sampler struct {
 // NewSampler constructs a ready-to-run [Sampler] from cfg.
 func NewSampler(cfg SamplerConfig) *Sampler {
 	s := &Sampler{
-		mailbox:         cfg.Mailbox,
-		procMailbox:     cfg.ProcessMailbox,
-		procInterval:    normalizeProcessInterval(cfg.ProcessInterval),
-		procTimeout:     normalizeProcessTimeout(cfg.ProcessTimeout),
-		onSample:        cfg.OnSample,
-		onProcessSample: cfg.OnProcessSample,
-		onError:         cfg.OnError,
-		logger:          cfg.Logger,
-		cpu:             cfg.CPU,
-		memory:          cfg.Memory,
-		network:         cfg.Network,
-		disk:            cfg.Disk,
-		host:            cfg.Host,
-		process:         cfg.Process,
+		mailbox:              cfg.Mailbox,
+		procMailbox:          cfg.ProcessMailbox,
+		procInterval:         normalizeProcessInterval(cfg.ProcessInterval),
+		procTimeout:          normalizeProcessTimeout(cfg.ProcessTimeout),
+		onSample:             cfg.OnSample,
+		onProcessSample:      cfg.OnProcessSample,
+		onError:              cfg.OnError,
+		logger:               cfg.Logger,
+		cpu:                  cfg.CPU,
+		memory:               cfg.Memory,
+		network:              cfg.Network,
+		disk:                 cfg.Disk,
+		host:                 cfg.Host,
+		process:              cfg.Process,
+		initialPinnedNIC:     cfg.PinnedInterface,
+		initialPrimaryVolume: cfg.PrimaryVolume,
 	}
 	s.ensureInitWithInterval(normalizeInitialInterval(cfg.Interval))
 	return s
@@ -197,8 +212,14 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 		if s.network == nil {
 			s.network = NewNetworkProbe(nil)
 		}
+		if s.initialPinnedNIC != "" {
+			s.network.SetPinnedInterface(s.initialPinnedNIC)
+		}
 		if s.disk == nil {
 			s.disk = NewDiskProbe(nil)
+		}
+		if s.initialPrimaryVolume != "" {
+			s.disk.SetPrimaryVolume(s.initialPrimaryVolume)
 		}
 		if s.host == nil {
 			s.host = defaultHostProvider{}
@@ -252,6 +273,22 @@ func (s *Sampler) SetInterval(d time.Duration) {
 	case s.intervalCh <- struct{}{}:
 	default:
 	}
+}
+
+// SetPinnedInterface updates the pinned network adapter name ("" = Auto) on the
+// underlying [NetworkProbe] in a thread-safe, non-blocking manner without
+// restarting the sampler.
+func (s *Sampler) SetPinnedInterface(name string) {
+	s.ensureInit()
+	s.network.SetPinnedInterface(name)
+}
+
+// SetPrimaryVolume updates the pinned primary disk volume mount path ("" = OS
+// default primary drive) on the underlying [DiskProbe] in a thread-safe,
+// non-blocking manner without restarting the sampler.
+func (s *Sampler) SetPrimaryVolume(mount string) {
+	s.ensureInit()
+	s.disk.SetPrimaryVolume(mount)
 }
 
 // ProcessMailbox returns the [ProcessMailbox] populated by demand-gated process

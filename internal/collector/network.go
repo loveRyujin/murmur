@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
@@ -132,8 +133,10 @@ type netIOState struct {
 //
 // NetworkProbe caches interface topology across [DefaultTopologyRefreshTicks]
 // ticks (refreshing immediately on counter miss, error, zero interfaces, or
-// adapter switch) and is intended for serialized use by a single [Sampler]. Do
-// not copy a NetworkProbe after first use.
+// adapter switch) and is intended for serialized [NetworkProbe.Collect] /
+// [NetworkProbe.CollectAt] use by a single [Sampler]. [NetworkProbe.SetPinnedInterface]
+// and [NetworkProbe.PinnedInterface] are safe for concurrent calls from the UI
+// thread. Do not copy a NetworkProbe after first use.
 type NetworkProbe struct {
 	noCopy            noCopy
 	provider          NetworkProvider
@@ -145,6 +148,14 @@ type NetworkProbe struct {
 	topologyCountdown int
 	cachedIfaces      []NetworkInterface
 	cachedAddrPool    []string
+	availableAdapters [MaxNetworkAdapters]string
+	availableCount    uint8
+	prevAdapters      [MaxNetworkAdapters]string
+	prevAdapterCount  uint8
+	pinnedMu          sync.Mutex
+	pinnedName        string
+	pinnedDirty       bool
+	pinnedCachedName  string
 	prevCounters      []netIOState
 	currCounters      []netIOState
 	prevSent          uint64
@@ -172,6 +183,30 @@ func NewNetworkProbeWithTopologyTTL(provider NetworkProvider, refreshTicks int) 
 		prevCounters: make([]netIOState, 0, 8),
 		currCounters: make([]netIOState, 0, 8),
 	}
+}
+
+// PinnedInterface returns the currently pinned network adapter name, or ""
+// when automatic primary adapter selection is active. Safe for concurrent calls.
+func (p *NetworkProbe) PinnedInterface() string {
+	p.pinnedMu.Lock()
+	name := p.pinnedName
+	p.pinnedMu.Unlock()
+	return name
+}
+
+// SetPinnedInterface locks monitoring to a specific network adapter name, or
+// "" to restore automatic primary adapter selection. When pinned to an adapter
+// that is disconnected or absent, [NetworkProbe.Collect] zeroes throughput
+// rates and sets [NetworkMetrics.PinnedOffline] instead of jumping to another
+// adapter. Safe for concurrent calls from any goroutine.
+func (p *NetworkProbe) SetPinnedInterface(name string) {
+	trimmed := strings.TrimSpace(name)
+	p.pinnedMu.Lock()
+	if p.pinnedName != trimmed {
+		p.pinnedName = trimmed
+		p.pinnedDirty = true
+	}
+	p.pinnedMu.Unlock()
 }
 
 // Collect samples network interface status and throughput, capturing the
@@ -202,6 +237,21 @@ func (p *NetworkProbe) collect(ctx context.Context, explicitNow time.Time, hasEx
 	ttl := p.topologyTTL
 	if ttl <= 0 {
 		ttl = DefaultTopologyRefreshTicks
+	}
+
+	p.pinnedMu.Lock()
+	pinned := p.pinnedName
+	pinnedChanged := p.pinnedDirty
+	p.pinnedDirty = false
+	p.pinnedMu.Unlock()
+
+	if pinnedChanged {
+		if pinned != p.pinnedCachedName {
+			p.pinnedCachedName = strings.Clone(pinned)
+		}
+		p.hasSelected = false
+		p.hasPrev = false
+		p.topologyCountdown = 0
 	}
 
 	refreshedTopology := false
@@ -254,18 +304,33 @@ func (p *NetworkProbe) collect(ctx context.Context, explicitNow time.Time, hasEx
 		}
 	}
 
-	sel := p.selectPrimary(counters, ioErr == nil)
-
-	// If cached topology produced no candidate or switched adapters, verify
-	// against fresh interface state right away on this tick.
-	if !refreshedTopology && (sel.idx == -1 ||
-		p.cachedIfaces[sel.idx].Name != p.cachedName ||
-		p.cachedIfaces[sel.idx].Index != p.cachedIndex) {
-		if err := p.refreshTopology(ctx, provider, ttl); err != nil {
-			*dst = NetworkMetrics{}
-			return err
+	var sel primarySelection
+	if pinned != "" {
+		sel = p.selectPinned(pinned, counters)
+		if !refreshedTopology && sel.idx == -1 {
+			if err := p.refreshTopology(ctx, provider, ttl); err != nil {
+				*dst = NetworkMetrics{}
+				if ioErr != nil {
+					return errors.Join(err, ioErr)
+				}
+				return err
+			}
+			sel = p.selectPinned(pinned, counters)
 		}
+	} else {
 		sel = p.selectPrimary(counters, ioErr == nil)
+
+		// If cached topology produced no candidate or switched adapters, verify
+		// against fresh interface state right away on this tick.
+		if !refreshedTopology && (sel.idx == -1 ||
+			p.cachedIfaces[sel.idx].Name != p.cachedName ||
+			p.cachedIfaces[sel.idx].Index != p.cachedIndex) {
+			if err := p.refreshTopology(ctx, provider, ttl); err != nil {
+				*dst = NetworkMetrics{}
+				return err
+			}
+			sel = p.selectPrimary(counters, ioErr == nil)
+		}
 	}
 
 	if ioErr == nil {
@@ -276,7 +341,19 @@ func (p *NetworkProbe) collect(ctx context.Context, explicitNow time.Time, hasEx
 		p.hasSelected = false
 		p.hasPrev = false
 		p.topologyCountdown = 0
-		*dst = NetworkMetrics{}
+		if pinned != "" {
+			*dst = NetworkMetrics{
+				InterfaceName:     p.pinnedCachedName,
+				AvailableAdapters: p.availableAdapters,
+				AdapterCount:      p.availableCount,
+				PinnedOffline:     true,
+			}
+		} else {
+			*dst = NetworkMetrics{
+				AvailableAdapters: p.availableAdapters,
+				AdapterCount:      p.availableCount,
+			}
+		}
 		return ioErr
 	}
 
@@ -291,8 +368,10 @@ func (p *NetworkProbe) collect(ctx context.Context, explicitNow time.Time, hasEx
 	p.hasSelected = true
 
 	out := NetworkMetrics{
-		LocalIP:       sel.ip,
-		InterfaceName: p.cachedName,
+		LocalIP:           sel.ip,
+		InterfaceName:     p.cachedName,
+		AvailableAdapters: p.availableAdapters,
+		AdapterCount:      p.availableCount,
 	}
 
 	if ioErr != nil || !sel.hasCounter {
@@ -346,6 +425,8 @@ func (p *NetworkProbe) refreshTopology(ctx context.Context, provider NetworkProv
 		p.cachedAddrPool = p.cachedAddrPool[:0]
 		clear(p.cachedIfaces)
 		p.cachedIfaces = p.cachedIfaces[:0]
+		clear(p.availableAdapters[:])
+		p.availableCount = 0
 		p.hasSelected = false
 		p.hasPrev = false
 		p.topologyCountdown = 0
@@ -379,8 +460,96 @@ func (p *NetworkProbe) refreshTopology(ctx context.Context, provider NetworkProv
 		})
 	}
 
+	p.rebuildAvailableAdapters()
 	p.topologyCountdown = ttl - 1
 	return nil
+}
+
+func (p *NetworkProbe) rebuildAvailableAdapters() {
+	p.prevAdapters = p.availableAdapters
+	p.prevAdapterCount = p.availableCount
+
+	count := 0
+	for pass := range 2 {
+		wantVirtual := pass == 1
+		for i := range p.cachedIfaces {
+			if count >= MaxNetworkAdapters {
+				break
+			}
+			iface := &p.cachedIfaces[i]
+			if iface.Name == "" || iface.Flags&net.FlagUp == 0 {
+				continue
+			}
+			if iface.Flags&net.FlagLoopback != 0 || isLoopbackInterfaceName(iface.Name) {
+				continue
+			}
+			virtual := isVirtualInterfaceName(iface.Name)
+			if virtual != wantVirtual {
+				continue
+			}
+			_, tier := selectInterfaceIP(iface.Addrs)
+			if virtual {
+				if tier < ipTierIPv6Global {
+					continue
+				}
+			} else if tier == ipTierNone {
+				continue
+			}
+			if slices.Contains(p.availableAdapters[:count], iface.Name) {
+				continue
+			}
+			p.availableAdapters[count] = p.internAdapterName(iface.Name)
+			count++
+		}
+	}
+
+	if count < len(p.availableAdapters) {
+		clear(p.availableAdapters[count:])
+	}
+	p.availableCount = uint8(count)
+}
+
+func (p *NetworkProbe) internAdapterName(name string) string {
+	if name == p.cachedName && p.cachedName != "" {
+		return p.cachedName
+	}
+	if name == p.pinnedCachedName && p.pinnedCachedName != "" {
+		return p.pinnedCachedName
+	}
+	n := min(int(p.prevAdapterCount), len(p.prevAdapters))
+	for i := range n {
+		if p.prevAdapters[i] == name {
+			return p.prevAdapters[i]
+		}
+	}
+	return strings.Clone(name)
+}
+
+func (p *NetworkProbe) selectPinned(pinned string, counters []NetworkIOCounter) primarySelection {
+	for i := range p.cachedIfaces {
+		iface := &p.cachedIfaces[i]
+		if iface.Name != pinned {
+			continue
+		}
+		if iface.Flags&net.FlagUp == 0 {
+			return primarySelection{idx: -1}
+		}
+		if iface.Flags&net.FlagLoopback != 0 || isLoopbackInterfaceName(iface.Name) {
+			return primarySelection{idx: -1}
+		}
+		ip, tier := selectInterfaceIP(iface.Addrs)
+		if tier == ipTierNone {
+			return primarySelection{idx: -1}
+		}
+		counter, hasCounter := findNetworkCounter(counters, iface.Name)
+		return primarySelection{
+			idx:        i,
+			ip:         ip,
+			counter:    counter,
+			hasCounter: hasCounter,
+		}
+	}
+	return primarySelection{idx: -1}
 }
 
 type primarySelection struct {

@@ -77,13 +77,23 @@ func (c *countingNetProvider) IOCounters(ctx context.Context) ([]collector.Netwo
 }
 
 type countingDiskProvider struct {
-	mu        sync.Mutex
-	usage     collector.DiskUsageSample
-	read      uint64
-	write     uint64
-	stepRead  uint64
-	stepWrite uint64
-	ioErr     error
+	mu         sync.Mutex
+	partitions []collector.DiskPartition
+	usage      collector.DiskUsageSample
+	read       uint64
+	write      uint64
+	stepRead   uint64
+	stepWrite  uint64
+	ioErr      error
+}
+
+func (d *countingDiskProvider) Partitions(ctx context.Context) ([]collector.DiskPartition, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.partitions, nil
 }
 
 func (d *countingDiskProvider) Usage(ctx context.Context, _ string) (collector.DiskUsageSample, error) {
@@ -1039,5 +1049,68 @@ func TestSampler_CollectOnceHostSmoke(t *testing.T) {
 	}
 	if consumed.Memory.TotalBytes != snap.Memory.TotalBytes {
 		t.Fatalf("consumed Memory.TotalBytes = %d, want %d", consumed.Memory.TotalBytes, snap.Memory.TotalBytes)
+	}
+}
+
+func TestSampler_SetPinnedInterfaceAndPrimaryVolume(t *testing.T) {
+	t.Parallel()
+
+	netProv := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.10/24"}, Index: 1},
+			{Name: "en5", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.5/24"}, Index: 2},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 1000, BytesRecv: 2000},
+			{Name: "en5", BytesSent: 500, BytesRecv: 800},
+		},
+	}
+	diskProv := &stubDiskProvider{
+		partitions: []collector.DiskPartition{
+			{Device: "/dev/disk3s5", Mountpoint: "/System/Volumes/Data", Fstype: "apfs"},
+			{Device: "/dev/disk4s1", Mountpoint: "/Volumes/Work", Fstype: "apfs"},
+		},
+		usageByPath: map[string]collector.DiskUsageSample{
+			"/System/Volumes/Data": {TotalBytes: 1000, UsedBytes: 400, FreeBytes: 600, UsedPercent: 40},
+			"/Volumes/Work":        {TotalBytes: 2000, UsedBytes: 1600, FreeBytes: 400, UsedPercent: 80},
+		},
+	}
+
+	rig := newMockRig()
+	sampler := collector.NewSampler(collector.SamplerConfig{
+		Mailbox:         collector.NewSnapshotMailbox(),
+		CPU:             collector.NewCPUProbe(rig.cpu),
+		Memory:          collector.NewMemoryProbe(rig.mem),
+		Network:         collector.NewNetworkProbe(netProv),
+		Disk:            collector.NewDiskProbeWithOS(diskProv, "darwin", ""),
+		Host:            rig.host,
+		PinnedInterface: "en5",
+		PrimaryVolume:   "/Volumes/Work",
+	})
+
+	snap, err := sampler.CollectOnce(t.Context())
+	if err != nil {
+		t.Fatalf("initial CollectOnce() error = %v", err)
+	}
+	if snap.Network.InterfaceName != "en5" || snap.Network.PinnedOffline {
+		t.Fatalf("initial pinned NIC = (%q, offline=%v), want (en5, false)", snap.Network.InterfaceName, snap.Network.PinnedOffline)
+	}
+	if snap.Disk.PrimaryMount != "/Volumes/Work" || snap.Disk.TotalBytes != 2000 {
+		t.Fatalf("initial primary volume = (%q, total=%d), want (/Volumes/Work, 2000)", snap.Disk.PrimaryMount, snap.Disk.TotalBytes)
+	}
+
+	// Update live without restarting sampler.
+	sampler.SetPinnedInterface("")
+	sampler.SetPrimaryVolume("")
+
+	snap2, err := sampler.CollectOnce(t.Context())
+	if err != nil {
+		t.Fatalf("updated CollectOnce() error = %v", err)
+	}
+	if snap2.Network.InterfaceName != "en0" {
+		t.Fatalf("auto NIC = %q, want en0", snap2.Network.InterfaceName)
+	}
+	if snap2.Disk.PrimaryMount != "/" || snap2.Disk.TotalBytes != 1000 {
+		t.Fatalf("auto primary volume = (%q, total=%d), want (/, 1000)", snap2.Disk.PrimaryMount, snap2.Disk.TotalBytes)
 	}
 }

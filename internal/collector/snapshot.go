@@ -15,6 +15,16 @@ import (
 // [CPUMetrics.LogicalCoreCount] while [CPUMetrics.Cores] exposes the first 128.
 const MaxLogicalCores = 128
 
+// MaxDiskVolumes caps the inline local disk volume array stored in
+// [DiskMetrics] so [Snapshot] remains a fixed-size value type with zero
+// per-tick slice allocations.
+const MaxDiskVolumes = 8
+
+// MaxNetworkAdapters caps the inline selectable network adapter list stored in
+// [NetworkMetrics] so [Snapshot] remains a fixed-size value type with zero
+// per-tick slice allocations.
+const MaxNetworkAdapters = 8
+
 // Snapshot is a point-in-time system status reading produced by the background
 // sampler and consumed on the Viva UI main thread.
 //
@@ -84,11 +94,12 @@ type MemoryMetrics struct {
 	SwapPercent    float32
 }
 
-// NetworkMetrics holds throughput rates, cumulative counters, and active LAN
-// identity for the primary non-loopback network interface.
+// NetworkMetrics holds throughput rates, cumulative counters, active LAN
+// identity, selectable non-loopback adapters, and pinned-adapter offline state.
 //
-// InterfaceName is an immutable Go string once published; probes MUST NOT back
-// it with unsafe.String over a reusable mutable byte buffer.
+// InterfaceName and AvailableAdapters entries are immutable Go strings once
+// published; probes MUST NOT back them with unsafe.String over reusable mutable
+// byte buffers.
 type NetworkMetrics struct {
 	UploadBytesPerSec   float64
 	DownloadBytesPerSec float64
@@ -96,10 +107,36 @@ type NetworkMetrics struct {
 	TotalRecvBytes      uint64
 	LocalIP             netip.Addr
 	InterfaceName       string
+	AvailableAdapters   [MaxNetworkAdapters]string
+	AdapterCount        uint8
+	PinnedOffline       bool
 }
 
-// DiskMetrics holds primary volume capacity and aggregate physical disk I/O
-// throughput rates.
+// Adapters returns a zero-allocation slice view over the selectable network
+// adapter names in n, clamped safely to [0, MaxNetworkAdapters].
+func (n *NetworkMetrics) Adapters() []string {
+	count := min(int(n.AdapterCount), len(n.AvailableAdapters))
+	return n.AvailableAdapters[:count]
+}
+
+// DiskVolume holds capacity telemetry for a single mounted local filesystem.
+//
+// Mount and Label are immutable Go strings once published.
+type DiskVolume struct {
+	Mount       string
+	Label       string
+	TotalBytes  uint64
+	UsedBytes   uint64
+	FreeBytes   uint64
+	UsedPercent float32
+}
+
+// DiskMetrics holds primary volume capacity, detected local volumes (up to
+// [MaxDiskVolumes]), and aggregate physical disk I/O throughput rates.
+//
+// TotalBytes, UsedBytes, FreeBytes, and UsedPercent mirror the active primary
+// volume (Volumes[PrimaryIndex] when VolumeCount > 0) so overview tiles and the
+// desktop Disk widget stay synchronized seamlessly.
 type DiskMetrics struct {
 	ReadBytesPerSec  float64
 	WriteBytesPerSec float64
@@ -107,6 +144,18 @@ type DiskMetrics struct {
 	UsedBytes        uint64
 	FreeBytes        uint64
 	UsedPercent      float32
+	Volumes          [MaxDiskVolumes]DiskVolume
+	VolumeCount      uint8
+	PrimaryIndex     uint8
+	PrimaryMount     string
+	PinnedFallback   bool
+}
+
+// ActiveVolumes returns a zero-allocation slice view over the detected local
+// disk volumes in d, clamped safely to [0, MaxDiskVolumes].
+func (d *DiskMetrics) ActiveVolumes() []DiskVolume {
+	n := min(int(d.VolumeCount), len(d.Volumes))
+	return d.Volumes[:n]
 }
 
 // ClampPercent normalizes a percentage reading into [0, 100], mapping NaN,
