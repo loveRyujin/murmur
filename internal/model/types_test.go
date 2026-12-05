@@ -224,3 +224,170 @@ func TestWidgetID_ValidAndAllWidgetIDs(t *testing.T) {
 		t.Fatalf("AllWidgetIDs() aliased internal backing slice: got %v", got)
 	}
 }
+
+func TestLanguage_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		lang      model.Language
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", lang: 0, wantValid: false, wantStr: "unknown"},
+		{name: "auto", lang: model.LangAuto, wantValid: true, wantStr: "auto"},
+		{name: "zh-CN", lang: model.LangZH, wantValid: true, wantStr: "zh-CN"},
+		{name: "en", lang: model.LangEN, wantValid: true, wantStr: "en"},
+		{name: "out of range", lang: model.Language(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.lang.Valid(); got != tc.wantValid {
+				t.Fatalf("Language(%d).Valid() = %v, want %v", tc.lang, got, tc.wantValid)
+			}
+			if got := tc.lang.String(); got != tc.wantStr {
+				t.Fatalf("Language(%d).String() = %q, want %q", tc.lang, got, tc.wantStr)
+			}
+		})
+	}
+}
+
+func TestParseLanguage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.Language
+		wantErr bool
+	}{
+		{name: "canonical auto", input: "auto", want: model.LangAuto},
+		{name: "canonical zh-CN", input: "zh-CN", want: model.LangZH},
+		{name: "canonical en", input: "en", want: model.LangEN},
+		{name: "trimmed uppercase auto", input: "  AUTO\n", want: model.LangAuto},
+		{name: "lowercase zh-cn", input: "zh-cn", want: model.LangZH},
+		{name: "uppercase ZH-CN", input: " ZH-CN ", want: model.LangZH},
+		{name: "uppercase EN", input: "EN", want: model.LangEN},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "unknown", wantErr: true},
+		{name: "unsupported locale", input: "ja-JP", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseLanguage(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidLanguage) {
+					t.Fatalf("ParseLanguage(%q) error = %v, want ErrInvalidLanguage", tc.input, err)
+				}
+				if got != 0 {
+					t.Fatalf("ParseLanguage(%q) = %v on error, want 0", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseLanguage(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseLanguage(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseLanguage_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseLanguage("auto")
+		_, _ = model.ParseLanguage("zh-CN")
+		_, _ = model.ParseLanguage("en")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseLanguage canonical allocs = %v, want 0", allocs)
+	}
+}
+
+func TestLanguage_TextAndJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	type sampleConfig struct {
+		Language model.Language `json:"language"`
+	}
+
+	for _, lang := range model.AllLanguages() {
+		text, err := lang.MarshalText()
+		if err != nil {
+			t.Fatalf("%v.MarshalText() unexpected error: %v", lang, err)
+		}
+
+		var decoded model.Language
+		if err := decoded.UnmarshalText(text); err != nil {
+			t.Fatalf("UnmarshalText(%q) unexpected error: %v", text, err)
+		}
+		if decoded != lang {
+			t.Fatalf("round-trip language = %v, want %v", decoded, lang)
+		}
+
+		rawJSON, err := json.Marshal(sampleConfig{Language: lang})
+		if err != nil {
+			t.Fatalf("json.Marshal(%v) unexpected error: %v", lang, err)
+		}
+		var parsed sampleConfig
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal(%s) unexpected error: %v", rawJSON, err)
+		}
+		if parsed.Language != lang {
+			t.Fatalf("JSON round-trip language = %v, want %v", parsed.Language, lang)
+		}
+	}
+
+	t.Run("marshal rejects invalid language", func(t *testing.T) {
+		t.Parallel()
+		var zero model.Language
+		if _, err := zero.MarshalText(); !errors.Is(err, model.ErrInvalidLanguage) {
+			t.Fatalf("zero.MarshalText() error = %v, want ErrInvalidLanguage", err)
+		}
+	})
+
+	t.Run("unmarshal preserves receiver on error and guards nil", func(t *testing.T) {
+		t.Parallel()
+		existing := model.LangZH
+		if err := existing.UnmarshalText([]byte("bogus")); !errors.Is(err, model.ErrInvalidLanguage) {
+			t.Fatalf("UnmarshalText(bogus) error = %v, want ErrInvalidLanguage", err)
+		}
+		if existing != model.LangZH {
+			t.Fatalf("receiver mutated on error: got %v, want %v", existing, model.LangZH)
+		}
+
+		var nilPtr *model.Language
+		if err := nilPtr.UnmarshalText([]byte("en")); !errors.Is(err, model.ErrInvalidLanguage) {
+			t.Fatalf("nilPtr.UnmarshalText error = %v, want ErrInvalidLanguage", err)
+		}
+	})
+}
+
+func TestAllLanguages(t *testing.T) {
+	t.Parallel()
+
+	all := model.AllLanguages()
+	want := []model.Language{
+		model.LangAuto,
+		model.LangZH,
+		model.LangEN,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllLanguages() = %v, want %v", all, want)
+	}
+	for _, l := range all {
+		if !l.Valid() {
+			t.Fatalf("AllLanguages() element %v is not valid", l)
+		}
+	}
+
+	all[0] = 0
+	if got := model.AllLanguages(); got[0] != model.LangAuto {
+		t.Fatalf("AllLanguages() aliased internal backing slice: got %v", got)
+	}
+}

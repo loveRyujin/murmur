@@ -105,6 +105,33 @@ var loadUnmarshalers = json.JoinUnmarshalers(
 			return errors.ErrUnsupported
 		}
 	}),
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *model.Language) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*dst = model.LangAuto
+			return nil
+		case '"':
+			var raw string
+			if err := json.UnmarshalDecode(dec, &raw); err != nil {
+				return err
+			}
+			parsed, err := model.ParseLanguage(raw)
+			if err != nil {
+				// Unknown language token (e.g. downgraded from a newer Murmur
+				// release): fall back to LangAuto without discarding other user
+				// settings.
+				*dst = model.LangAuto
+				return nil
+			}
+			*dst = parsed
+			return nil
+		default:
+			return errors.ErrUnsupported
+		}
+	}),
 	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPlacement) error {
 		if dec.PeekKind() == 'n' {
 			// Preserve existing default placement when a widget entry is null
@@ -132,6 +159,7 @@ type WidgetPlacement struct {
 type Config struct {
 	SampleIntervalMS int                                `json:"sample_interval_ms"`
 	TrayStyle        model.TrayStyle                    `json:"tray_style"`
+	Language         model.Language                     `json:"language"`
 	WidgetsLocked    bool                               `json:"widgets_locked"`
 	AutoStart        bool                               `json:"auto_start"`
 	Widgets          map[model.WidgetID]WidgetPlacement `json:"widgets"`
@@ -139,8 +167,8 @@ type Config struct {
 
 // Default returns a fresh, normalized [Config] populated with Murmur's
 // out-of-the-box settings: 1000 ms sampling, [model.StyleBars] tray icon,
-// unlocked widgets, auto-start disabled, and CPU + Memory desktop widgets
-// enabled (Network + Disk disabled).
+// [model.LangAuto] display language, unlocked widgets, auto-start disabled,
+// and CPU + Memory desktop widgets enabled (Network + Disk disabled).
 func Default() Config {
 	allIDs := model.AllWidgetIDs()
 	widgets := make(map[model.WidgetID]WidgetPlacement, len(allIDs))
@@ -150,6 +178,7 @@ func Default() Config {
 	return Config{
 		SampleIntervalMS: DefaultSampleIntervalMS,
 		TrayStyle:        model.StyleBars,
+		Language:         model.LangAuto,
 		WidgetsLocked:    false,
 		AutoStart:        false,
 		Widgets:          widgets,
@@ -179,10 +208,10 @@ func (c Config) SampleInterval() time.Duration {
 // Normalize defaults non-positive SampleIntervalMS values to
 // [DefaultSampleIntervalMS] and clamps positive values into
 // [[MinSampleIntervalMS], [MaxSampleIntervalMS]], resets an invalid
-// [model.TrayStyle] to [model.StyleBars], prunes unrecognized widget
-// identifiers, ensures all four canonical [model.WidgetID] entries exist in
-// Widgets, and clamps widget coordinates to
-// [[MinWidgetCoord], [MaxWidgetCoord]].
+// [model.TrayStyle] to [model.StyleBars] and an invalid [model.Language] to
+// [model.LangAuto], prunes unrecognized widget identifiers, ensures all four
+// canonical [model.WidgetID] entries exist in Widgets, and clamps widget
+// coordinates to [[MinWidgetCoord], [MaxWidgetCoord]].
 func (c *Config) Normalize() {
 	if c == nil {
 		return
@@ -191,6 +220,9 @@ func (c *Config) Normalize() {
 	c.SampleIntervalMS = normalizeIntervalMS(c.SampleIntervalMS)
 	if !c.TrayStyle.Valid() {
 		c.TrayStyle = model.StyleBars
+	}
+	if !c.Language.Valid() {
+		c.Language = model.LangAuto
 	}
 
 	allIDs := model.AllWidgetIDs()
@@ -229,6 +261,7 @@ func (c Config) Clone() Config {
 func (c Config) Equal(other Config) bool {
 	return c.SampleIntervalMS == other.SampleIntervalMS &&
 		c.TrayStyle == other.TrayStyle &&
+		c.Language == other.Language &&
 		c.WidgetsLocked == other.WidgetsLocked &&
 		c.AutoStart == other.AutoStart &&
 		maps.Equal(c.Widgets, other.Widgets)
@@ -263,8 +296,9 @@ func DefaultDir() (string, error) {
 // objects, Load unmarshals onto [Default] and calls [Config.Normalize]:
 //   - Omitted or null fields (including per-widget null entries) retain their
 //     [Default] values.
-//   - Unrecognized string tray_style values fall back to [model.StyleBars] so
-//     downgrading from a newer Murmur version preserves other settings.
+//   - Unrecognized string tray_style or language values fall back to
+//     [model.StyleBars] and [model.LangAuto] respectively so downgrading from
+//     a newer Murmur version preserves other settings.
 //   - Malformed JSON, non-object root values (such as top-level null or []),
 //     or wrong JSON field types fail with an error wrapping [ErrCorrupt].
 //
