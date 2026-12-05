@@ -98,13 +98,19 @@ type Options struct {
 	// (such as AttachShellOwner returning ErrShellOwnerUnavailable while
 	// Explorer is restarting).
 	OnError func(id model.WidgetID, err error)
+
+	// PreferOpaqueSurfaces reports whether OS accessibility or personalization
+	// preferences (such as Windows High Contrast or disabled transparency) ask
+	// widgets to paint opaque solid fills over translucent surfaces. Nil
+	// defaults to [platform.PreferOpaqueSurfaces].
+	PreferOpaqueSurfaces func() bool
 }
 
 type widgetCard interface {
 	Title() string
 	SetLocked(locked bool) bool
 	SetTransparent(active bool) bool
-	SetBackdropActive(active bool) bool
+	SetPreferOpaqueFill(prefer bool) bool
 	Apply(snap *collector.Snapshot, history HistoryViews) bool
 	PageConfig() ui.PageConfig
 	WindowConfig(placement config.WidgetPlacement) app.Config
@@ -153,6 +159,7 @@ type widgetSlot struct {
 type Manager struct {
 	opener            WindowOpener
 	platform          platform.WidgetWindowManager
+	preferOpaqueFn    func() bool
 	debounce          time.Duration
 	onPositionChanged func(id model.WidgetID, x, y int)
 	onError           func(id model.WidgetID, err error)
@@ -186,9 +193,15 @@ func NewManager(opts Options) *Manager {
 	net := NewNetworkCard()
 	disk := NewDiskCard()
 
+	preferOpaqueFn := opts.PreferOpaqueSurfaces
+	if preferOpaqueFn == nil {
+		preferOpaqueFn = platform.PreferOpaqueSurfaces
+	}
+
 	m := &Manager{
 		opener:            opts.Opener,
 		platform:          opts.Platform,
+		preferOpaqueFn:    preferOpaqueFn,
 		debounce:          debounce,
 		onPositionChanged: opts.OnPositionChanged,
 		onError:           opts.OnError,
@@ -296,6 +309,7 @@ func (m *Manager) SyncConfig(cfg config.Config) error {
 	if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
 		errs = append(errs, err)
 	}
+	m.RefreshAppearance()
 
 	for i := range m.slots {
 		slot := &m.slots[i]
@@ -396,6 +410,25 @@ func (m *Manager) SetLocked(locked bool) error {
 	return errors.Join(errs...)
 }
 
+// RefreshAppearance re-queries OS opaque-surface preferences (such as Windows
+// High Contrast or disabled transparency), updates all four widget cards, and
+// invalidates any open widgets whose surface fill state changed. It reports
+// whether any open widget requested a repaint.
+func (m *Manager) RefreshAppearance() bool {
+	preferOpaque := m.preferOpaqueSurfaces()
+	anyDirty := false
+	for i := range m.slots {
+		slot := &m.slots[i]
+		if slot.card.SetPreferOpaqueFill(preferOpaque) && slot.open {
+			if slot.invalidator != nil {
+				slot.invalidator.Invalidate()
+			}
+			anyDirty = true
+		}
+	}
+	return anyDirty
+}
+
 // ReattachShellOwners re-applies [platform.WidgetWindowManager.AttachShellOwner]
 // and [platform.WidgetWindowManager.SendToBottom] across all open widgets (for
 // example after Explorer restarts and broadcasts TaskbarCreated). For open
@@ -487,7 +520,7 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 
 	slot.card.SetLocked(m.locked)
 	slot.card.SetTransparent(true)
-	slot.card.SetBackdropActive(true)
+	slot.card.SetPreferOpaqueFill(m.preferOpaqueSurfaces())
 	if m.hasLastSnap {
 		slot.card.Apply(&m.lastSnap, m.lastHistory)
 	}
@@ -775,6 +808,13 @@ func (m *Manager) handleClosed(slot *widgetSlot, seq uint64) {
 	slot.resetPlatformState()
 	slot.hasExplicitPos = false
 	m.openCount--
+}
+
+func (m *Manager) preferOpaqueSurfaces() bool {
+	if m.preferOpaqueFn == nil {
+		return false
+	}
+	return m.preferOpaqueFn()
 }
 
 func (m *Manager) reportError(id model.WidgetID, err error) {

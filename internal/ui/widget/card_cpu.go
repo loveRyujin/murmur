@@ -71,20 +71,21 @@ type HistoryViews struct {
 	Upload   *collector.RingBuffer
 }
 
-// cardBase owns the shared Viva theme, translucent/opaque fallback surface
-// state, and lock-mode drag affordance state common to all four widget cards.
+// cardBase owns the shared Viva theme, window transparency / solid-fill
+// accessibility fallback state, and lock-mode drag affordance state common to
+// all four widget cards.
 type cardBase struct {
-	theme          gfx.Theme
-	pageBg         gfx.Color
-	locked         bool
-	transparent    bool
-	backdropActive bool
+	theme            gfx.Theme
+	pageBg           gfx.Color
+	locked           bool
+	transparent      bool
+	preferOpaqueFill bool
 }
 
 func (b *cardBase) init() {
 	b.theme = theme.DarkTheme()
 	b.transparent = true
-	b.backdropActive = true
+	b.preferOpaqueFill = false
 	b.syncSurface()
 }
 
@@ -105,63 +106,68 @@ func (b *cardBase) SetLocked(locked bool) bool {
 }
 
 // SetTransparent records Viva's OnTransparentChange callback status and updates
-// the opaque solid fallback surface when window transparency is unavailable.
-// It returns true when the effective opaque fallback state changed.
+// window compositing transparency (outer corner radius and page clear fill).
+// It returns true when window transparency changed.
 func (b *cardBase) SetTransparent(active bool) bool {
 	if b.transparent == active {
 		return false
 	}
-	wasOpaque := b.OpaqueFallback()
 	b.transparent = active
 	b.syncSurface()
-	return b.OpaqueFallback() != wasOpaque
+	return true
 }
 
-// SetBackdropActive records Viva's OnBackdropChange callback status and updates
-// the opaque solid fallback surface when OS Mica/Acrylic materials are inactive.
-// It returns true when the effective opaque fallback state changed.
-func (b *cardBase) SetBackdropActive(active bool) bool {
-	if b.backdropActive == active {
+// SetPreferOpaqueFill records OS accessibility or personalization preferences
+// (such as Windows High Contrast or disabled transparency) requesting a solid
+// opaque card fill while keeping frameless rounded corners when window
+// compositing transparency is active. It returns true when the effective
+// [cardBase.OpaqueFallback] surface state changed.
+func (b *cardBase) SetPreferOpaqueFill(prefer bool) bool {
+	if b.preferOpaqueFill == prefer {
 		return false
 	}
 	wasOpaque := b.OpaqueFallback()
-	b.backdropActive = active
+	b.preferOpaqueFill = prefer
 	b.syncSurface()
 	return b.OpaqueFallback() != wasOpaque
 }
 
 // OpaqueFallback reports whether the card is currently painting an opaque solid
-// dark surface because either window transparency or OS backdrop compositing is
-// unavailable.
+// dark fill because either window transparency is unavailable or OS
+// accessibility/personalization settings prefer opaque surfaces.
 func (b *cardBase) OpaqueFallback() bool {
-	return !b.transparent || !b.backdropActive
+	return !b.transparent || b.preferOpaqueFill
 }
 
 // CornerRadius returns the active outer corner radius for the card root:
-// 0 when [cardBase.OpaqueFallback] is active (preventing a rounded inner border
-// inside an opaque square window), and [theme.WidgetRadius] when per-pixel
-// window transparency is available.
+// 0 only when window compositing transparency is unavailable (preventing a
+// rounded inner border inside an opaque square window), and
+// [theme.WidgetRadius] whenever window transparency is active — including when
+// OS accessibility/personalization requests an opaque card fill.
 func (b *cardBase) CornerRadius() float32 {
-	if b.OpaqueFallback() {
+	if !b.transparent {
 		return 0
 	}
 	return theme.WidgetRadius
 }
 
 func (b *cardBase) syncSurface() {
-	if b.OpaqueFallback() {
+	if !b.transparent {
 		b.pageBg = theme.PanelBackgroundSolid
 		b.theme.Background = theme.PanelBackgroundSolid
-		b.theme.Card = theme.CardBackgroundSolid
-		return
+	} else {
+		// Transparent page fill paired with a zero-alpha ClearColor keeps the 4
+		// outer corners outside Radius(WidgetRadius) 100% transparent on macOS
+		// Metal and Windows DirectComposition, even when the card root paints
+		// an opaque PanelBackgroundSolid fill for accessibility.
+		b.pageBg = gfx.Color{}
+		b.theme.Background = gfx.Color{}
 	}
-	// Transparent page fill paired with a zero-alpha ClearColor keeps the 4 outer
-	// corners outside Radius(WidgetRadius) 100% transparent on macOS Metal and
-	// Windows DirectComposition while the card root paints translucent
-	// theme.WidgetBackground inside its rounded border.
-	b.pageBg = gfx.Color{}
-	b.theme.Background = gfx.Color{}
-	b.theme.Card = theme.CardBackground
+	if b.OpaqueFallback() {
+		b.theme.Card = theme.CardBackgroundSolid
+	} else {
+		b.theme.Card = theme.CardBackground
+	}
 }
 
 func (b *cardBase) surfaceColor() gfx.Color {
@@ -199,14 +205,6 @@ func (b *cardBase) bindSurfaceCallbacks(cfg *app.Config, inv *app.Invalidator, i
 			return
 		}
 		if b.SetTransparent(active) && inv != nil {
-			inv.Invalidate()
-		}
-	}
-	cfg.OnBackdropChange = func(active bool) {
-		if isActive != nil && !isActive() {
-			return
-		}
-		if b.SetBackdropActive(active) && inv != nil {
 			inv.Invalidate()
 		}
 	}
