@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"murmur/internal/collector"
+	"murmur/internal/model"
 )
 
 // ScratchSize is the fixed byte capacity sufficient to format any single
@@ -23,12 +24,17 @@ const (
 	// adversarial or synthetic inputs (such as math.MaxFloat64) remain bounded
 	// within [ScratchSize] and never overflow fixed-point integer rounding.
 	maxDisplayRate = 9999.0 * float64(uint64(1)<<60)
+
+	// maxDisplayBitRate caps finite float64 bit throughput rates at 9999.0 Ebps
+	// (decimal SI 1000^6) so formatted strings stay bounded within [ScratchSize].
+	maxDisplayBitRate = 9999.0 * 1e18
 )
 
 var (
-	byteUnits  = [...]string{"B", "KB", "MB", "GB", "TB", "PB", "EB"}
-	rateUnits  = [...]string{"B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"}
-	pow10Table = [maxPercentDecimals + 1]uint64{
+	byteUnits    = [...]string{"B", "KB", "MB", "GB", "TB", "PB", "EB"}
+	rateUnits    = [...]string{"B/s", "KB/s", "MB/s", "GB/s", "TB/s", "PB/s", "EB/s"}
+	bitRateUnits = [...]string{"bps", "Kbps", "Mbps", "Gbps", "Tbps", "Pbps", "Ebps"}
+	pow10Table   = [maxPercentDecimals + 1]uint64{
 		1,
 		10,
 		100,
@@ -69,6 +75,12 @@ func (s *Scratch) ByteRatio(used, total uint64) []byte {
 // aliasing s (valid until the next call on s).
 func (s *Scratch) Rate(bytesPerSec float64) []byte {
 	return AppendRate(s[:0], bytesPerSec)
+}
+
+// RateWithUnit formats bytesPerSec in unit into s[:0] via [AppendRateWithUnit]
+// and returns a slice aliasing s (valid until the next call on s).
+func (s *Scratch) RateWithUnit(bytesPerSec float64, unit model.NetUnit) []byte {
+	return AppendRateWithUnit(s[:0], bytesPerSec, unit)
 }
 
 // Uptime formats d into s[:0] via [AppendUptime] and returns a slice aliasing s
@@ -188,6 +200,36 @@ func FormatRate(bytesPerSec float64) string {
 	return string(AppendRate(buf[:0], bytesPerSec))
 }
 
+// AppendRateWithUnit appends bytesPerSec formatted in unit to dst without heap
+// allocations:
+//   - [model.NetUnitBits]: multiplies bytesPerSec by 8 and formats with decimal
+//     1000 scaling ("0 bps", "800 Kbps", "19.2 Mbps", "1.0 Gbps").
+//   - [model.NetUnitBytes] (or any invalid unit): delegates to [AppendRate]
+//     ("0 B/s", "840 KB/s", "12.4 MB/s", "1.1 GB/s").
+func AppendRateWithUnit(dst []byte, bytesPerSec float64, unit model.NetUnit) []byte {
+	if unit != model.NetUnitBits {
+		return AppendRate(dst, bytesPerSec)
+	}
+	rate := collector.ClampRate(bytesPerSec)
+	var bitsPerSec float64
+	if rate >= maxDisplayBitRate/8 {
+		bitsPerSec = maxDisplayBitRate
+	} else {
+		bitsPerSec = rate * 8
+	}
+	scaled, unitIdx := scaleDecimal(bitsPerSec)
+	dst = appendScaledValue(dst, scaled, unitIdx)
+	dst = append(dst, ' ')
+	return append(dst, bitRateUnits[unitIdx]...)
+}
+
+// FormatRateWithUnit returns [AppendRateWithUnit] as a new string for
+// non-hot-path callers.
+func FormatRateWithUnit(bytesPerSec float64, unit model.NetUnit) string {
+	var buf Scratch
+	return string(AppendRateWithUnit(buf[:0], bytesPerSec, unit))
+}
+
 // AppendUptime appends host uptime d in compact day/hour/minute notation (for
 // example "0m", "45m", "4h 12m", or "3d 04h 12m").
 //
@@ -250,6 +292,29 @@ func scaleBinary(val float64) (scaled float64, unitIdx int) {
 			break
 		}
 		val /= 1024
+		u++
+	}
+	return val, u
+}
+
+// scaleDecimal reduces non-negative val by powers of 1000 into bitRateUnits,
+// promoting across unit boundaries whenever fixed-precision rounding reaches
+// 1000 of the active unit.
+func scaleDecimal(val float64) (scaled float64, unitIdx int) {
+	u := 0
+	for u < len(bitRateUnits)-1 && val >= 1000 {
+		val /= 1000
+		u++
+	}
+	for u < len(bitRateUnits)-1 {
+		if u <= 1 {
+			if math.Round(val) < 1000 {
+				break
+			}
+		} else if math.Round(val*10) < 10000 {
+			break
+		}
+		val /= 1000
 		u++
 	}
 	return val, u

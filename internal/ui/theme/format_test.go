@@ -6,6 +6,7 @@ import (
 	"time"
 	"unsafe"
 
+	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
 
@@ -238,6 +239,47 @@ func TestAppendAndFormatRate(t *testing.T) {
 	}
 }
 
+func TestAppendAndFormatRateWithUnit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		rate float64
+		unit model.NetUnit
+		want string
+	}{
+		{name: "bytes mode delegates to AppendRate", rate: 12.4 * float64(mib), unit: model.NetUnitBytes, want: "12.4 MB/s"},
+		{name: "invalid zero unit defaults to B/s", rate: 840 * float64(kib), unit: 0, want: "840 KB/s"},
+		{name: "bits zero", rate: 0, unit: model.NetUnitBits, want: "0 bps"},
+		{name: "bits nan sanitized", rate: math.NaN(), unit: model.NetUnitBits, want: "0 bps"},
+		{name: "bits negative sanitized", rate: -100, unit: model.NetUnitBits, want: "0 bps"},
+		{name: "bits sub-kbps", rate: 100, unit: model.NetUnitBits, want: "800 bps"},
+		{name: "bits rollover to Kbps", rate: 125, unit: model.NetUnitBits, want: "1 Kbps"},
+		{name: "bits Kbps integer", rate: 100_000, unit: model.NetUnitBits, want: "800 Kbps"},
+		{name: "bits Kbps rollover to Mbps", rate: 124_950, unit: model.NetUnitBits, want: "1.0 Mbps"},
+		{name: "bits Mbps one decimal", rate: 1_500_000, unit: model.NetUnitBits, want: "12.0 Mbps"},
+		{name: "bits Gbps one decimal", rate: 150_000_000, unit: model.NetUnitBits, want: "1.2 Gbps"},
+		{name: "bits max float64 capped safely", rate: math.MaxFloat64, unit: model.NetUnitBits, want: "9999.0 Ebps"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var buf theme.Scratch
+			gotBytes := buf.RateWithUnit(tc.rate, tc.unit)
+			if len(gotBytes) > theme.ScratchSize {
+				t.Fatalf("AppendRateWithUnit length %d exceeded ScratchSize %d", len(gotBytes), theme.ScratchSize)
+			}
+			if got := string(gotBytes); got != tc.want {
+				t.Fatalf("AppendRateWithUnit(%v, %v) = %q, want %q", tc.rate, tc.unit, got, tc.want)
+			}
+			if got := theme.FormatRateWithUnit(tc.rate, tc.unit); got != tc.want {
+				t.Fatalf("FormatRateWithUnit(%v, %v) = %q, want %q", tc.rate, tc.unit, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAppendAndFormatUptime(t *testing.T) {
 	t.Parallel()
 
@@ -322,9 +364,13 @@ func TestFormatters_ZeroAllocs(t *testing.T) {
 			_ = theme.AppendRate(s[:0], 840*float64(kib))
 			_ = theme.AppendRate(s[:0], 12.4*float64(mib))
 			_ = theme.AppendRate(s[:0], math.NaN())
+			_ = theme.AppendRateWithUnit(s[:0], 0, model.NetUnitBits)
+			_ = theme.AppendRateWithUnit(s[:0], 100_000, model.NetUnitBits)
+			_ = theme.AppendRateWithUnit(s[:0], 12.4*float64(mib), model.NetUnitBits)
+			_ = theme.AppendRateWithUnit(s[:0], math.MaxFloat64, model.NetUnitBits)
 		})
 		if allocs != 0 {
-			t.Fatalf("AppendRate allocs = %v, want 0", allocs)
+			t.Fatalf("AppendRate/AppendRateWithUnit allocs = %v, want 0", allocs)
 		}
 	})
 
