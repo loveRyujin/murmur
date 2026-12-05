@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/shirou/gopsutil/v4 v4.26.11
-	github.com/vivaui/viva v0.6.10
+	github.com/vivaui/viva v0.6.11
 	golang.org/x/sys v0.50.0
 )
 
