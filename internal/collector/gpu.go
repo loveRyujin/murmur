@@ -32,6 +32,7 @@ type GPUProbe struct {
 	cfgMu     sync.RWMutex
 	pinnedGPU string
 
+	readerMu  sync.Mutex
 	closeOnce sync.Once
 	closeErr  error
 	closed    atomic.Bool
@@ -90,10 +91,12 @@ func (p *GPUProbe) Active() bool {
 }
 
 // Close releases the underlying [platform.GPUReader] OS handles cleanly. Safe
-// to call multiple times.
+// to call multiple times and safe concurrently with [GPUProbe.Collect].
 func (p *GPUProbe) Close() error {
 	p.closeOnce.Do(func() {
 		p.closed.Store(true)
+		p.readerMu.Lock()
+		defer p.readerMu.Unlock()
 		if p.reader != nil {
 			p.closeErr = p.reader.Close()
 		}
@@ -112,6 +115,13 @@ func (p *GPUProbe) Collect(ctx context.Context, dst *GPUMetrics) error {
 	if dst == nil {
 		return nil
 	}
+	if p.closed.Load() {
+		*dst = GPUMetrics{}
+		return nil
+	}
+
+	p.readerMu.Lock()
+	defer p.readerMu.Unlock()
 	if p.closed.Load() {
 		*dst = GPUMetrics{}
 		return nil

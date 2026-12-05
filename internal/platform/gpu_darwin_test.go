@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseDarwinIORegGPU_AppleSilicon(t *testing.T) {
@@ -126,5 +127,53 @@ func TestDarwinGPUReader_ErrorAndEmpty(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("Sample(empty) len = %d, want 0", len(got))
+	}
+}
+
+func TestParseDarwinIORegGPU_IndentedTreePrefixedHeaders(t *testing.T) {
+	t.Parallel()
+
+	fixture := `
+| |   +-o IOUserClient  <class IOUserClient, id 0x100000100, registered>
+| |   | {
+| |   |   "IOClass" = "IOUserClient"
+| |   | }
+| |   +-o AGXAcceleratorG17X  <class AGXAcceleratorG17X, id 0x100000691, registered, matched, active>
+| |       {
+| |         "model" = "Apple M5 Pro"
+| |         "PerformanceStatistics" = {"Device Utilization %"=27,"In use system memory"=536870912,"Alloc system memory"=2147483648}
+| |       }
+`
+	got := parseDarwinIORegGPU([]byte(fixture))
+	if len(got) != 1 {
+		t.Fatalf("len(got) = %d, want 1", len(got))
+	}
+	if got[0].ID != "0x100000691" || got[0].Name != "Apple M5 Pro" || got[0].UtilPercent != 27 {
+		t.Fatalf("got[0] = %+v, want Apple M5 Pro @ 27%%", got[0])
+	}
+	if got[0].VRAMUsedBytes != 536870912 || got[0].SharedUsedBytes != 2147483648 {
+		t.Fatalf("got[0] memory = (%d, %d), want (536870912, 2147483648)", got[0].VRAMUsedBytes, got[0].SharedUsedBytes)
+	}
+}
+
+func TestExecBoundedCommand_TruncatesWithoutPipeDeadlock(t *testing.T) {
+	t.Parallel()
+
+	// Stream an unbounded command through a small 1 KiB cap; closing stdout +
+	// canceling cmdCtx must reap the child promptly without stalling on a full pipe.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	const capBytes = 1024
+	start := time.Now()
+	data, err := execBoundedCommand(ctx, capBytes, "/usr/bin/yes", "gpu-probe-line")
+	if err != nil {
+		t.Fatalf("execBoundedCommand(yes) unexpected error: %v", err)
+	}
+	if len(data) != capBytes {
+		t.Fatalf("len(data) = %d, want %d", len(data), capBytes)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("execBoundedCommand took %v, expected prompt exit without pipe stall", elapsed)
 	}
 }

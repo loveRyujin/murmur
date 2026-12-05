@@ -403,6 +403,8 @@ func (r *windowsGPUReader) ensureAdaptersLocked() error {
 		return nil
 	}
 	r.releaseDXGILocked()
+	r.releasePDHLocked()
+	r.pdhInitFailed = false
 
 	if err := procCreateDXGIFactory1.Find(); err != nil {
 		return fmt.Errorf("resolve dxgi!CreateDXGIFactory1: %w", err)
@@ -426,9 +428,15 @@ func (r *windowsGPUReader) ensureAdaptersLocked() error {
 	for idx := range uint32(dxgiMaxEnumeratedAdapters) {
 		adapter1, hrEnum := factory.enumAdapters1(idx)
 		if hrEnum == dxgiErrorNotFound {
+			if adapter1 != nil {
+				adapter1.release()
+			}
 			break
 		}
 		if int32(hrEnum) < 0 || adapter1 == nil {
+			if adapter1 != nil {
+				adapter1.release()
+			}
 			break
 		}
 

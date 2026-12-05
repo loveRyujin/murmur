@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"murmur/internal/collector"
 	"murmur/internal/platform"
@@ -269,4 +270,66 @@ func TestGPUProbe_ZeroAllocSteadyState(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("GPUProbe.Collect steady-state allocs = %v, want 0", allocs)
 	}
+}
+
+// raceCheckGPUReader intentionally mutates an unprotected field inside both
+// Sample and Close so `go test -race` catches any unserialized interleaving.
+type raceCheckGPUReader struct {
+	state    int
+	closed   bool
+	adapters []platform.GPUAdapterStatus
+}
+
+func (r *raceCheckGPUReader) Sample(ctx context.Context) ([]platform.GPUAdapterStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.closed {
+		return nil, errors.New("sample called after close")
+	}
+	r.state++
+	time.Sleep(50 * time.Microsecond)
+	return r.adapters, nil
+}
+
+func (r *raceCheckGPUReader) Close() error {
+	r.state++
+	r.closed = true
+	return nil
+}
+
+func TestGPUProbe_ConcurrentCollectAndCloseRaceFree(t *testing.T) {
+	t.Parallel()
+
+	reader := &raceCheckGPUReader{
+		adapters: []platform.GPUAdapterStatus{
+			{ID: "gpu-0", Name: "RTX 4070", UtilPercent: 30, VRAMUsedBytes: 2 << 30, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+		},
+	}
+	probe := collector.NewGPUProbeWithDemandGating(reader, false)
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		wg.Go(func() {
+			<-start
+			var dst collector.GPUMetrics
+			for range 40 {
+				if err := probe.Collect(t.Context(), &dst); err != nil {
+					t.Errorf("Collect() unexpected error during concurrent Close: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		<-start
+		time.Sleep(200 * time.Microsecond)
+		if err := probe.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+
+	close(start)
+	wg.Wait()
 }

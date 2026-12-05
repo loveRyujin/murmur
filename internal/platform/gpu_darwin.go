@@ -62,7 +62,21 @@ func (r *darwinGPUReader) Close() error {
 }
 
 func execDarwinIORegGPU(ctx context.Context) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-d", "1", "-w0")
+	return execBoundedCommand(ctx, darwinIORegMaxOutput, "/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-d", "1", "-w0")
+}
+
+func execBoundedCommand(ctx context.Context, maxBytes int, name string, args ...string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cmd := exec.CommandContext(cmdCtx, name, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -70,12 +84,25 @@ func execDarwinIORegGPU(ctx context.Context) ([]byte, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, darwinIORegMaxOutput))
+
+	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(maxBytes)+1))
+	truncated := false
+	if len(data) > maxBytes {
+		truncated = true
+		data = data[:maxBytes]
+		// Close read end and cancel child context so the child cannot stall
+		// writing to a full pipe before cmd.Wait reaps it.
+		_ = stdout.Close()
+		cancel()
+	}
 	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if readErr != nil {
 		return nil, readErr
 	}
-	if waitErr != nil {
+	if waitErr != nil && !truncated {
 		return nil, waitErr
 	}
 	return data, nil
@@ -117,15 +144,15 @@ func parseDarwinIORegGPU(data []byte) []GPUAdapterStatus {
 			rest = nil
 		}
 		line = bytes.TrimRight(line, "\r")
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
+		stripped := bytes.TrimSpace(stripIORegTreePrefix(line))
+		if len(stripped) == 0 {
 			continue
 		}
 
-		// Top-level IOAccelerator header starts with "+-o " (no leading indent).
-		if bytes.HasPrefix(line, []byte("+-o ")) {
+		// IOAccelerator header starts with "+-o " (optionally preceded by spaces or '|' tree prefixes).
+		if bytes.HasPrefix(stripped, []byte("+-o ")) {
 			flush()
-			cur = parseDarwinAcceleratorHeader(line)
+			cur = parseDarwinAcceleratorHeader(stripped)
 			inBlock = true
 			continue
 		}
@@ -134,7 +161,7 @@ func parseDarwinIORegGPU(data []byte) []GPUAdapterStatus {
 		}
 
 		// Parse relevant quoted key = value lines inside the IOAccelerator block.
-		key, val, ok := splitDarwinIORegKV(trimmed)
+		key, val, ok := splitDarwinIORegKV(stripped)
 		if !ok {
 			continue
 		}
@@ -247,6 +274,19 @@ func (b *darwinGPUBlock) build() (GPUAdapterStatus, bool) {
 		IsDiscrete:      isDiscrete,
 		Valid:           true,
 	}, true
+}
+
+func stripIORegTreePrefix(line []byte) []byte {
+	i := 0
+	for i < len(line) {
+		switch line[i] {
+		case ' ', '\t', '|':
+			i++
+		default:
+			return line[i:]
+		}
+	}
+	return nil
 }
 
 func parseDarwinAcceleratorHeader(line []byte) darwinGPUBlock {
