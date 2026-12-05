@@ -182,6 +182,7 @@ jobs:
             dist/murmur-windows-arm64.zip
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
   build-macos:
     name: Verify & Package macOS Preview
@@ -232,6 +233,7 @@ jobs:
           path: dist/murmur-macos-arm64-preview.zip
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
   publish:
     name: Publish GitHub Release
@@ -289,7 +291,7 @@ jobs:
             fi
           done
           LC_ALL=C sha256sum -b "${files[@]}" > SHA256SUMS.txt
-          sha256sum -b -c SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -321,7 +323,12 @@ jobs:
           )"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists; clobbering assets and finalizing release."
+            is_draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::Release ${RELEASE_TAG} is already published; refusing to overwrite published assets."
+              exit 1
+            fi
+            echo "Draft release ${RELEASE_TAG} found; clobbering assets and finalizing release."
             gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
             edit_args=(
               release edit "$RELEASE_TAG"
@@ -337,6 +344,7 @@ jobs:
           else
             create_args=(
               release create "$RELEASE_TAG"
+              --draft
               --verify-tag
               --title "Murmur ${RELEASE_TAG}"
               --notes "$notes"
@@ -346,4 +354,5 @@ jobs:
               create_args+=(--prerelease)
             fi
             gh "${create_args[@]}" "${assets[@]}"
+            gh release edit "$RELEASE_TAG" --draft=false
           fi
