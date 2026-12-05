@@ -18,6 +18,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/platform"
 	"murmur/internal/tray"
@@ -529,9 +530,10 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 
 	rt := &fakeRuntime{}
 	coord := NewCoordinator(Options{
-		LoadConfig:     func() (config.Config, error) { return allDisabled, nil },
-		SaveConfig:     func(config.Config) error { return nil },
-		DisableSampler: true,
+		LoadConfig:           func() (config.Config, error) { return allDisabled, nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
 	})
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -621,10 +623,11 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	rt := &fakeRuntime{}
 
 	coord := NewCoordinator(Options{
-		ConfigDir:        dir,
-		Platform:         desktop,
-		AutoStart:        autoStart,
-		PositionDebounce: -1, // immediate position commit for deterministic testing
+		ConfigDir:            dir,
+		Platform:             desktop,
+		AutoStart:            autoStart,
+		PositionDebounce:     -1, // immediate position commit for deterministic testing
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
 		SamplerConfig: collector.SamplerConfig{
 			Host: staticHostProvider{},
 		},
@@ -816,9 +819,10 @@ func TestCoordinatorSecondInstanceWakeup(t *testing.T) {
 
 	rt := &fakeRuntime{}
 	coord := NewCoordinator(Options{
-		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
-		SaveConfig:     func(config.Config) error { return nil },
-		DisableSampler: true,
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
 	})
 
 	// Second launch arriving BEFORE Start completes must be deferred and processed.
@@ -1003,9 +1007,10 @@ func TestCoordinatorPanelHeaderActionsAndNoStatusAreaQuitOnClose(t *testing.T) {
 	// Preferences so the user has a visible interactive window.
 	rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
 	coord := NewCoordinator(Options{
-		LoadConfig:     func() (config.Config, error) { return allDisabled, nil },
-		SaveConfig:     func(config.Config) error { return nil },
-		DisableSampler: true,
+		LoadConfig:           func() (config.Config, error) { return allDisabled, nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
 	})
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start() with ErrNoStatusArea error = %v", err)
@@ -1043,9 +1048,10 @@ func TestCoordinatorNoStatusAreaKeepsRunningWhenWidgetsOpen(t *testing.T) {
 
 	rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
 	coord := NewCoordinator(Options{
-		LoadConfig:     func() (config.Config, error) { return config.Default(), nil },
-		SaveConfig:     func(config.Config) error { return nil },
-		DisableSampler: true,
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
 	})
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -1315,4 +1321,141 @@ func TestCoordinatorAppearanceWatchRefreshesOpenWidgets(t *testing.T) {
 	// Post-shutdown appearance events are safely ignored.
 	preferOpaque = false
 	rt.triggerAppearanceChange()
+}
+
+func TestCoordinatorLocaleResolutionAndLiveHotSwitching(t *testing.T) {
+	t.Parallel()
+
+	t.Run("startup auto-detects ZH across all four surfaces", func(t *testing.T) {
+		t.Parallel()
+
+		rt := &fakeRuntime{}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangZH },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		if coord.Catalog() != i18n.ZH {
+			t.Fatalf("Coordinator.Catalog() = %v, want ZH", coord.Catalog().Code)
+		}
+		if coord.Tray().Catalog() != i18n.ZH {
+			t.Errorf("Tray.Catalog() = %v, want ZH", coord.Tray().Catalog().Code)
+		}
+		if coord.Panel().Catalog() != i18n.ZH {
+			t.Errorf("Panel.Catalog() = %v, want ZH", coord.Panel().Catalog().Code)
+		}
+		if coord.Widgets().Catalog() != i18n.ZH {
+			t.Errorf("Widgets.Catalog() = %v, want ZH", coord.Widgets().Catalog().Code)
+		}
+		if coord.Settings().Catalog() != i18n.ZH {
+			t.Errorf("Settings.Catalog() = %v, want ZH", coord.Settings().Catalog().Code)
+		}
+
+		// Initial tray menu and tooltip already reflect ZH at startup.
+		menu := rt.statusItems[0].cfg.Menu()
+		if len(menu) == 0 || menu[0].Title != i18n.ZH.MenuShowPanel {
+			t.Errorf("initial tray menu[0].Title = %q, want %q", menu[0].Title, i18n.ZH.MenuShowPanel)
+		}
+		if rt.statusItems[0].cfg.Tooltip != coord.Tray().Tooltip() {
+			t.Errorf("initial tray tooltip mismatch: %q vs %q", coord.Tray().Tooltip(), rt.statusItems[0].cfg.Tooltip)
+		}
+		if coord.Widgets().NetworkCard().IPText() != i18n.ZH.Offline {
+			t.Errorf("initial NetworkCard.IPText() = %q, want %q", coord.Widgets().NetworkCard().IPText(), i18n.ZH.Offline)
+		}
+	})
+
+	t.Run("live hot-switch EN <-> ZH <-> Auto propagates synchronously and persists", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		initial := config.Default()
+		initial.Language = model.LangEN
+		if err := config.Save(dir, initial); err != nil {
+			t.Fatalf("seed config.Save: %v", err)
+		}
+
+		rt := &fakeRuntime{}
+		coord := NewCoordinator(Options{
+			ConfigDir:            dir,
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangZH },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		// Explicit LangEN overrides ZH system locale at startup.
+		if coord.Catalog() != i18n.EN {
+			t.Fatalf("startup Catalog() = %v, want EN", coord.Catalog().Code)
+		}
+
+		// Open Panel and publish a snapshot so all surfaces have live data.
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		snap := collector.Snapshot{
+			CPU:    collector.CPUMetrics{TotalPercent: 35},
+			Memory: collector.MemoryMetrics{UsedPercent: 52},
+		}
+		coord.PublishSnapshot(&snap)
+		rt.drainWakes()
+
+		statusItem := rt.statusItems[0]
+		menuRefreshesBefore := statusItem.menuRefreshes
+		tooltipCallsBefore := statusItem.tooltipCalls
+
+		// Hot-switch to ZH via Settings change without restarting.
+		edited := coord.Config()
+		edited.Language = model.LangZH
+		coord.onSettingsChange(edited)
+
+		if coord.Catalog() != i18n.ZH ||
+			coord.Tray().Catalog() != i18n.ZH ||
+			coord.Panel().Catalog() != i18n.ZH ||
+			coord.Widgets().Catalog() != i18n.ZH ||
+			coord.Settings().Catalog() != i18n.ZH {
+			t.Fatal("hot-switch to ZH did not propagate across all 4 surfaces")
+		}
+		if statusItem.menuRefreshes <= menuRefreshesBefore {
+			t.Errorf("tray RefreshMenu not called on language hot-switch (before=%d after=%d)", menuRefreshesBefore, statusItem.menuRefreshes)
+		}
+		if statusItem.tooltipCalls <= tooltipCallsBefore {
+			t.Errorf("tray SetTooltip not called on language hot-switch (before=%d after=%d)", tooltipCallsBefore, statusItem.tooltipCalls)
+		}
+		if got := coord.Widgets().NetworkCard().IPText(); got != i18n.ZH.Offline {
+			t.Errorf("NetworkCard.IPText() after ZH switch = %q, want %q", got, i18n.ZH.Offline)
+		}
+
+		// Verify persisted config.json contains "zh-CN".
+		if err := coord.FlushConfig(t.Context()); err != nil {
+			t.Fatalf("FlushConfig() error = %v", err)
+		}
+		persisted, err := config.Load(dir)
+		if err != nil {
+			t.Fatalf("config.Load() error = %v", err)
+		}
+		if persisted.Language != model.LangZH {
+			t.Fatalf("persisted.Language = %v, want LangZH", persisted.Language)
+		}
+
+		// Hot-switch back to EN, then to Auto (resolves to ZH via injected detector).
+		edited = coord.Config()
+		edited.Language = model.LangEN
+		coord.onSettingsChange(edited)
+		if coord.Catalog() != i18n.EN || coord.Tray().Catalog() != i18n.EN || coord.Panel().Catalog() != i18n.EN {
+			t.Fatal("hot-switch back to EN did not propagate")
+		}
+
+		edited = coord.Config()
+		edited.Language = model.LangAuto
+		coord.onSettingsChange(edited)
+		if coord.Catalog() != i18n.ZH || coord.Settings().Catalog() != i18n.ZH || coord.Widgets().Catalog() != i18n.ZH {
+			t.Fatal("hot-switch to LangAuto did not resolve to detected ZH system language")
+		}
+	})
 }

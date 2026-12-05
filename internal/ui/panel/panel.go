@@ -16,29 +16,16 @@ import (
 	"github.com/vivaui/viva/ui/chart"
 
 	"murmur/internal/collector"
+	"murmur/internal/i18n"
 	"murmur/internal/ui/theme"
 )
 
 const (
-	offlineLabel           = "Offline"
-	onlineLabel            = "Online"
-	uptimePrefix           = "Up "
-	swapPrefix             = "Swap "
-	uploadPrefix           = "↑ "
-	downloadPrefix         = "↓ "
-	diskReadPrefix         = "R "
-	diskWritePrefix        = "W "
-	cpuChartLabel          = "CPU History"
-	memChartLabel          = "Memory History"
-	netChartLabel          = "Network History"
-	diskChartLabel         = "Disk History"
-	maxDisplayedCores      = 32
-	procLoadingMessage     = "Sampling top processes…"
-	procMeasuringMessage   = "Measuring CPU activity…"
-	procUnavailableMessage = "Process telemetry unavailable"
-	procEmptyMessage       = "No active processes"
-	dashPlaceholder        = "—"
-	detailScratchBuffer    = 64
+	uploadPrefix        = "↑ "
+	downloadPrefix      = "↓ "
+	maxDisplayedCores   = 32
+	dashPlaceholder     = "—"
+	detailScratchBuffer = 80
 )
 
 var (
@@ -160,7 +147,11 @@ type Panel struct {
 	noCopy noCopy
 
 	theme   ui.Theme
+	cat     *i18n.Catalog
 	actions Actions
+
+	lastSnap    collector.Snapshot
+	lastHistory HistoryViews
 
 	open            bool
 	widgetsLocked   bool
@@ -264,6 +255,7 @@ type Panel struct {
 func New(actions Actions) *Panel {
 	p := &Panel{
 		theme:       theme.DarkTheme(),
+		cat:         i18n.EN,
 		actions:     actions,
 		activeTab:   TabAll,
 		cpuVersion:  1,
@@ -272,6 +264,7 @@ func New(actions Actions) *Panel {
 		diskVersion: 1,
 	}
 
+	cat := p.catalog()
 	p.zeroSingle[0] = p.zeroValues[:]
 	p.netValues[0] = p.zeroValues[:]
 	p.netValues[1] = p.zeroValues[:]
@@ -280,7 +273,7 @@ func New(actions Actions) *Panel {
 
 	p.cpuSeries[0] = chart.Series{
 		Key:   "cpu",
-		Label: "CPU",
+		Label: cat.MetricCPU,
 		Color: theme.LoadNormalColor,
 	}
 	p.cpuChart = &chart.AreaChartView{
@@ -303,14 +296,14 @@ func New(actions Actions) *Panel {
 			},
 			ValueFormat: formatChartPercent,
 			HideTooltip: true,
-			Label:       cpuChartLabel,
+			Label:       cat.ChartCPUHistory,
 			Version:     p.cpuVersion,
 		},
 	}
 
 	p.memSeries[0] = chart.Series{
 		Key:   "mem",
-		Label: "Memory",
+		Label: cat.MetricMemory,
 		Color: theme.AccentMemory,
 	}
 	p.memChart = &chart.AreaChartView{
@@ -333,19 +326,19 @@ func New(actions Actions) *Panel {
 			},
 			ValueFormat: formatChartPercent,
 			HideTooltip: true,
-			Label:       memChartLabel,
+			Label:       cat.ChartMemoryHistory,
 			Version:     p.memVersion,
 		},
 	}
 
 	p.netSeries[0] = chart.Series{
 		Key:   "download",
-		Label: "Download",
+		Label: cat.SeriesDownload,
 		Color: theme.AccentDownload,
 	}
 	p.netSeries[1] = chart.Series{
 		Key:   "upload",
-		Label: "Upload",
+		Label: cat.SeriesUpload,
 		Color: theme.AccentUpload,
 	}
 	p.netChart = &chart.AreaChartView{
@@ -365,19 +358,19 @@ func New(actions Actions) *Panel {
 			},
 			ValueFormat: formatChartRate,
 			HideTooltip: true,
-			Label:       netChartLabel,
+			Label:       cat.ChartNetworkHistory,
 			Version:     p.netVersion,
 		},
 	}
 
 	p.diskSeries[0] = chart.Series{
 		Key:   "read",
-		Label: "Read",
+		Label: cat.SeriesRead,
 		Color: theme.AccentDiskRead,
 	}
 	p.diskSeries[1] = chart.Series{
 		Key:   "write",
-		Label: "Write",
+		Label: cat.SeriesWrite,
 		Color: theme.AccentDiskWrite,
 	}
 	p.diskChart = &chart.AreaChartView{
@@ -397,13 +390,68 @@ func New(actions Actions) *Panel {
 			},
 			ValueFormat: formatChartRate,
 			HideTooltip: true,
-			Label:       diskChartLabel,
+			Label:       cat.ChartDiskHistory,
 			Version:     p.diskVersion,
 		},
 	}
 
 	p.applySnapshot(&collector.Snapshot{}, HistoryViews{})
 	return p
+}
+
+// Catalog returns the active localization catalog, defaulting to [i18n.EN].
+func (p *Panel) Catalog() *i18n.Catalog {
+	return p.catalog()
+}
+
+// SetCatalog updates the active localization catalog for the details panel and
+// refreshes all cached localized labels and chart metadata immediately. A nil
+// cat falls back to [i18n.EN].
+func (p *Panel) SetCatalog(cat *i18n.Catalog) {
+	if cat == nil {
+		cat = i18n.EN
+	}
+	if p.catalog() == cat {
+		return
+	}
+	p.cat = cat
+	p.cpuSeries[0].Label = cat.MetricCPU
+	p.cpuChart.Chart.Label = cat.ChartCPUHistory
+	p.memSeries[0].Label = cat.MetricMemory
+	p.memChart.Chart.Label = cat.ChartMemoryHistory
+	p.netSeries[0].Label = cat.SeriesDownload
+	p.netSeries[1].Label = cat.SeriesUpload
+	p.netChart.Chart.Label = cat.ChartNetworkHistory
+	p.diskSeries[0].Label = cat.SeriesRead
+	p.diskSeries[1].Label = cat.SeriesWrite
+	p.diskChart.Chart.Label = cat.ChartDiskHistory
+	p.hasNetStatus = false
+	p.applySnapshot(&p.lastSnap, p.lastHistory)
+}
+
+func (p *Panel) catalog() *i18n.Catalog {
+	if p.cat == nil {
+		return i18n.EN
+	}
+	return p.cat
+}
+
+func (p *Panel) tabLabel(t Tab) string {
+	cat := p.catalog()
+	switch t {
+	case TabAll:
+		return cat.TabAll
+	case TabCPU:
+		return cat.TabCPU
+	case TabMem:
+		return cat.TabMem
+	case TabNet:
+		return cat.TabNet
+	case TabDisk:
+		return cat.TabDisk
+	default:
+		return cat.TabAll
+	}
 }
 
 // Open reports whether the panel popup window is currently open and visible.
@@ -605,11 +653,15 @@ func computeBarPercent(val, scale float32) float32 {
 }
 
 func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
+	p.lastSnap = *snap
+	p.lastHistory = history
+
+	cat := p.catalog()
 	var scratch theme.Scratch
 	var detailBuf [detailScratchBuffer]byte
 
-	// Header uptime ("Up 3d 04h 12m").
-	buf := append(detailBuf[:0], uptimePrefix...)
+	// Header uptime ("Up 3d 04h 12m" / "运行 3d 04h 12m").
+	buf := append(detailBuf[:0], cat.UptimePrefix...)
 	buf = theme.AppendUptime(buf, snap.Uptime)
 	p.uptimeText = theme.StringIfChanged(p.uptimeText, buf)
 
@@ -628,9 +680,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	if logicalCores > 0 {
 		buf = strconv.AppendUint(detailBuf[:0], uint64(logicalCores), 10)
 		if logicalCores == 1 {
-			buf = append(buf, " core"...)
+			buf = append(buf, cat.UnitCoreSuffix...)
 		} else {
-			buf = append(buf, " cores"...)
+			buf = append(buf, cat.UnitCoresSuffix...)
 		}
 		p.cpuCoresText = theme.StringIfChanged(p.cpuCoresText, buf)
 	} else {
@@ -660,13 +712,14 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	buf = appendByteOf(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
 	p.memOfText = theme.StringIfChanged(p.memOfText, buf)
 
-	buf = append(detailBuf[:0], swapPrefix...)
+	buf = append(detailBuf[:0], cat.SwapPrefix...)
 	buf = theme.AppendPercent(buf, snap.Memory.SwapPercent, 0)
 	p.swapPercentText = theme.StringIfChanged(p.swapPercentText, buf)
 
 	buf = theme.AppendBytes(detailBuf[:0], snap.Memory.AvailableBytes)
-	buf = append(buf, " free · "...)
-	buf = append(buf, swapPrefix...)
+	buf = append(buf, cat.FreeSuffix...)
+	buf = append(buf, " · "...)
+	buf = append(buf, cat.SwapPrefix...)
 	buf = theme.AppendPercent(buf, snap.Memory.SwapPercent, 0)
 	p.memFreeSwapText = theme.StringIfChanged(p.memFreeSwapText, buf)
 
@@ -692,7 +745,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	if p.netOnline {
 		p.netIPText = theme.StringIfChanged(p.netIPText, snap.Network.LocalIP.AppendTo(detailBuf[:0]))
 	} else {
-		p.netIPText = offlineLabel
+		p.netIPText = cat.Offline
 	}
 	p.netIfaceText = snap.Network.InterfaceName
 	if p.netIfaceText != "" {
@@ -707,12 +760,12 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.lastNetIface = p.netIfaceText
 		if p.netOnline {
 			if p.netIfaceText != "" {
-				p.netStatusText = p.netIfaceText + " · " + onlineLabel
+				p.netStatusText = p.netIfaceText + " · " + cat.Online
 			} else {
-				p.netStatusText = onlineLabel
+				p.netStatusText = cat.Online
 			}
 		} else {
-			p.netStatusText = offlineLabel
+			p.netStatusText = cat.Offline
 		}
 	}
 
@@ -742,17 +795,17 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	p.diskFreeText = theme.StringIfChanged(p.diskFreeText, scratch.Bytes(snap.Disk.FreeBytes))
 
 	buf = theme.AppendBytes(detailBuf[:0], snap.Disk.FreeBytes)
-	buf = append(buf, " free"...)
+	buf = append(buf, cat.FreeSuffix...)
 	p.diskFreeShortText = theme.StringIfChanged(p.diskFreeShortText, buf)
 
 	p.diskReadRateText = theme.StringIfChanged(p.diskReadRateText, scratch.Rate(snap.Disk.ReadBytesPerSec))
 	p.diskWriteRateText = theme.StringIfChanged(p.diskWriteRateText, scratch.Rate(snap.Disk.WriteBytesPerSec))
 
-	buf = append(detailBuf[:0], diskReadPrefix...)
+	buf = append(detailBuf[:0], cat.DiskReadPrefix...)
 	buf = theme.AppendRate(buf, snap.Disk.ReadBytesPerSec)
 	p.diskReadText = theme.StringIfChanged(p.diskReadText, buf)
 
-	buf = append(detailBuf[:0], diskWritePrefix...)
+	buf = append(detailBuf[:0], cat.DiskWritePrefix...)
 	buf = theme.AppendRate(buf, snap.Disk.WriteBytesPerSec)
 	p.diskWriteText = theme.StringIfChanged(p.diskWriteText, buf)
 

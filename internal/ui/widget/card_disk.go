@@ -6,6 +6,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
@@ -18,10 +19,12 @@ type DiskCard struct {
 
 	percentText  string
 	ratioText    string
-	readText     string
-	writeText    string
-	usedFraction float32
-	usedLevel    theme.LoadLevel
+	readText      string
+	writeText     string
+	lastReadRate  float64
+	lastWriteRate float64
+	usedFraction  float32
+	usedLevel     theme.LoadLevel
 
 	scratch theme.Scratch
 }
@@ -52,6 +55,18 @@ func (c *DiskCard) ID() model.WidgetID {
 // Title returns [TitleDisk].
 func (c *DiskCard) Title() string {
 	return TitleDisk
+}
+
+// SetCatalog updates the card's localization catalog and re-formats cached
+// read/write throughput prefixes. A nil cat falls back to [i18n.EN]. It
+// reports whether the active catalog changed.
+func (c *DiskCard) SetCatalog(cat *i18n.Catalog) bool {
+	next, changed := c.setCatalog(cat)
+	if !changed {
+		return false
+	}
+	c.formatRates(next, c.lastReadRate, c.lastWriteRate)
+	return true
 }
 
 // PercentText returns the cached formatted primary volume percentage string.
@@ -113,16 +128,28 @@ func (c *DiskCard) Apply(snap *collector.Snapshot, _ HistoryViews) bool {
 		changed = true
 	}
 
-	readBuf := append(c.scratch[:0], "R "...)
-	readBuf = theme.AppendRate(readBuf, disk.ReadBytesPerSec)
+	c.lastReadRate = disk.ReadBytesPerSec
+	c.lastWriteRate = disk.WriteBytesPerSec
+	if c.formatRates(c.catalog(), disk.ReadBytesPerSec, disk.WriteBytesPerSec) {
+		changed = true
+	}
+
+	return changed
+}
+
+func (c *DiskCard) formatRates(cat *i18n.Catalog, readRate, writeRate float64) bool {
+	changed := false
+
+	readBuf := append(c.scratch[:0], cat.DiskReadPrefix...)
+	readBuf = theme.AppendRate(readBuf, readRate)
 	nextRead := theme.StringIfChanged(c.readText, readBuf)
 	if nextRead != c.readText {
 		c.readText = nextRead
 		changed = true
 	}
 
-	writeBuf := append(c.scratch[:0], "W "...)
-	writeBuf = theme.AppendRate(writeBuf, disk.WriteBytesPerSec)
+	writeBuf := append(c.scratch[:0], cat.DiskWritePrefix...)
+	writeBuf = theme.AppendRate(writeBuf, writeRate)
 	nextWrite := theme.StringIfChanged(c.writeText, writeBuf)
 	if nextWrite != c.writeText {
 		c.writeText = nextWrite
@@ -150,10 +177,11 @@ func (c *DiskCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 
 // View declares the Disk widget card layout for the current Viva paint frame.
 func (c *DiskCard) View(ctx ui.C) {
+	cat := c.catalog()
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
 		// Header row: sentence-case label + crisp white hero percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
-			ui.Text(ctx, "Disk").
+			ui.Text(ctx, cat.MetricDisk).
 				FontSize(widgetTitleSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -172,7 +200,7 @@ func (c *DiskCard) View(ctx ui.C) {
 				Color(theme.TextSecondary).
 				Ellipsis()
 
-			diskCapacityBar(ctx, c.usedFraction, c.usedLevel)
+			diskCapacityBar(ctx, cat.ProgressDiskCapacity, c.usedFraction, c.usedLevel)
 		})
 
 		// Footer row: live physical read / write throughput rates.
@@ -191,9 +219,9 @@ func (c *DiskCard) View(ctx ui.C) {
 	})
 }
 
-func diskCapacityBar(ctx ui.C, fraction float32, level theme.LoadLevel) ui.Box {
+func diskCapacityBar(ctx ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {
 	bar := ui.Progress(ctx, fraction).
-		Label("Disk capacity").
+		Label(label).
 		FillWidth().
 		Height(theme.ProgressTrackHeight)
 	switch level {

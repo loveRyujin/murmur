@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/platform"
 	"murmur/internal/ui/theme"
@@ -1321,5 +1323,77 @@ func TestManager_SyncConfigPositionResetAndResetPositions(t *testing.T) {
 	}
 	if savedCount != 0 {
 		t.Errorf("ResetPositions() should discard pending drags, got %d saves", savedCount)
+	}
+}
+
+func TestManagerAndCards_SetCatalogHotSwitch(t *testing.T) {
+	t.Parallel()
+
+	opener := &headlessOpener{
+		t:       t,
+		handles: make(map[string]*headlessWindowHandle),
+	}
+	mgr := widget.NewManager(widget.Options{Opener: opener})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	for _, id := range model.AllWidgetIDs() {
+		cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
+	}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	snap, hist := benchmarkSnapshot()
+	snap.Network.LocalIP = netip.Addr{} // exercise offline localized status on NetworkCard
+	mgr.Apply(snap, hist)
+
+	if mgr.Catalog() != i18n.EN {
+		t.Fatalf("default Catalog() = %v, want EN", mgr.Catalog().Code)
+	}
+
+	// Switch to ZH and verify all 4 open cards hot-switch cleanly.
+	mgr.SetCatalog(i18n.ZH)
+	if mgr.Catalog() != i18n.ZH {
+		t.Fatalf("Catalog() = %v, want ZH", mgr.Catalog().Code)
+	}
+	if got := mgr.NetworkCard().IPText(); got != i18n.ZH.Offline {
+		t.Errorf("NetworkCard.IPText() = %q, want %q", got, i18n.ZH.Offline)
+	}
+	if !strings.HasPrefix(mgr.DiskCard().ReadText(), i18n.ZH.DiskReadPrefix) {
+		t.Errorf("DiskCard.ReadText() = %q, want prefix %q", mgr.DiskCard().ReadText(), i18n.ZH.DiskReadPrefix)
+	}
+	if !strings.HasPrefix(mgr.DiskCard().WriteText(), i18n.ZH.DiskWritePrefix) {
+		t.Errorf("DiskCard.WriteText() = %q, want prefix %q", mgr.DiskCard().WriteText(), i18n.ZH.DiskWritePrefix)
+	}
+	if !strings.Contains(mgr.CPUCard().CoresSummary(), i18n.ZH.WidgetCoreUnit) {
+		t.Errorf("CPUCard.CoresSummary() = %q, want unit %q", mgr.CPUCard().CoresSummary(), i18n.ZH.WidgetCoreUnit)
+	}
+
+	wantCardTitles := map[model.WidgetID]string{
+		model.WidgetCPU:     i18n.ZH.MetricCPU,
+		model.WidgetMemory:  i18n.ZH.MetricMemory,
+		model.WidgetNetwork: i18n.ZH.MetricNetwork,
+		model.WidgetDisk:    i18n.ZH.MetricDisk,
+	}
+	for _, id := range model.AllWidgetIDs() {
+		winTitle, _ := widget.WindowTitle(id)
+		h := opener.handles[winTitle]
+		if err := h.session.Frame(); err != nil {
+			t.Fatalf("%s Frame() in ZH: %v", winTitle, err)
+		}
+		assertLayoutCleanAndNamed(t, h.session)
+		if !h.session.HasText(wantCardTitles[id]) {
+			t.Errorf("%s missing ZH title %q; texts=%v", winTitle, wantCardTitles[id], h.session.Texts())
+		}
+	}
+
+	// Nil catalog falls back safely to EN.
+	mgr.SetCatalog(nil)
+	if mgr.Catalog() != i18n.EN {
+		t.Fatalf("SetCatalog(nil) = %v, want EN", mgr.Catalog().Code)
+	}
+	if got := mgr.NetworkCard().IPText(); got != i18n.EN.Offline {
+		t.Errorf("NetworkCard.IPText() after EN reset = %q, want %q", got, i18n.EN.Offline)
 	}
 }

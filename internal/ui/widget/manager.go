@@ -12,6 +12,7 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/platform"
 )
@@ -108,6 +109,7 @@ type Options struct {
 
 type widgetCard interface {
 	Title() string
+	SetCatalog(cat *i18n.Catalog) bool
 	SetLocked(locked bool) bool
 	SetTransparent(active bool) bool
 	SetPreferOpaqueFill(prefer bool) bool
@@ -169,6 +171,8 @@ type Manager struct {
 	net  *NetworkCard
 	disk *DiskCard
 
+	cat *i18n.Catalog
+
 	slots     [widgetCount]widgetSlot
 	openCount int
 	locked    bool
@@ -209,6 +213,7 @@ func NewManager(opts Options) *Manager {
 		mem:               mem,
 		net:               net,
 		disk:              disk,
+		cat:               i18n.EN,
 	}
 	m.slots = [widgetCount]widgetSlot{
 		{id: model.WidgetCPU, card: cpu},
@@ -245,6 +250,30 @@ func (m *Manager) NetworkCard() *NetworkCard { return m.net }
 
 // DiskCard returns the managed [DiskCard] instance.
 func (m *Manager) DiskCard() *DiskCard { return m.disk }
+
+// Catalog returns the active localization catalog, defaulting to [i18n.EN].
+func (m *Manager) Catalog() *i18n.Catalog {
+	if m.cat == nil {
+		return i18n.EN
+	}
+	return m.cat
+}
+
+// SetCatalog updates the localization catalog across all four managed widget
+// cards and invalidates every currently open widget window so titles and
+// status strings hot-switch immediately. A nil cat falls back to [i18n.EN].
+func (m *Manager) SetCatalog(cat *i18n.Catalog) {
+	if cat == nil {
+		cat = i18n.EN
+	}
+	m.cat = cat
+	for i := range m.slots {
+		slot := &m.slots[i]
+		if slot.card.SetCatalog(cat) && slot.open && slot.invalidator != nil {
+			slot.invalidator.Invalidate()
+		}
+	}
+}
 
 // Locked reports whether click-through lock mode is currently active.
 func (m *Manager) Locked() bool {

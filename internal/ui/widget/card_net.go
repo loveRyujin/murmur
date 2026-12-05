@@ -7,14 +7,12 @@ import (
 
 	"murmur/internal/collector"
 	"murmur/internal/config"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 	"murmur/internal/ui/theme"
 )
 
-const (
-	networkOfflineText = "Offline"
-	ipScratchSize      = 64
-)
+const ipScratchSize = 64
 
 // NetworkCard renders Murmur's frameless Network desktop widget: active LAN IP
 // or offline status, live upload/download throughput rates, and a compact
@@ -43,24 +41,25 @@ func NewNetworkCard() *NetworkCard {
 	c := &NetworkCard{
 		uploadText:   "↑ 0 B/s",
 		downloadText: "↓ 0 B/s",
-		ipText:       networkOfflineText,
 		online:       false,
 	}
 	c.init()
+	cat := c.catalog()
+	c.ipText = cat.Offline
 	c.dualValues[0] = c.zeroValues[:]
 	c.dualValues[1] = c.zeroValues[:]
 	c.series[0] = chart.Series{
 		Key:   "download",
-		Label: "Download",
+		Label: cat.SeriesDownload,
 		Color: theme.AccentDownload,
 	}
 	c.series[1] = chart.Series{
 		Key:   "upload",
-		Label: "Upload",
+		Label: cat.SeriesUpload,
 		Color: theme.AccentUpload,
 	}
 	c.chart.Chart = chart.AreaChart{
-		Label:       "Network throughput history",
+		Label:       cat.ChartNetworkHistory,
 		Series:      c.series[:1],
 		Values:      c.dualValues[:1],
 		Curve:       chart.CurveMonotone,
@@ -83,6 +82,23 @@ func (c *NetworkCard) ID() model.WidgetID {
 // Title returns [TitleNetwork].
 func (c *NetworkCard) Title() string {
 	return TitleNetwork
+}
+
+// SetCatalog updates the card's localization catalog and refreshes chart
+// labels and the offline status string. A nil cat falls back to [i18n.EN].
+// It reports whether the active catalog changed.
+func (c *NetworkCard) SetCatalog(cat *i18n.Catalog) bool {
+	next, changed := c.setCatalog(cat)
+	if !changed {
+		return false
+	}
+	c.series[0].Label = next.SeriesDownload
+	c.series[1].Label = next.SeriesUpload
+	c.chart.Chart.Label = next.ChartNetworkHistory
+	if !c.online {
+		c.ipText = next.Offline
+	}
+	return true
 }
 
 // UploadText returns the cached formatted upload throughput string.
@@ -150,7 +166,7 @@ func (c *NetworkCard) Apply(snap *collector.Snapshot, history HistoryViews) bool
 		ipBuf := netMetrics.LocalIP.AppendTo(c.ipScratch[:0])
 		nextIP = theme.StringIfChanged(c.ipText, ipBuf)
 	} else {
-		nextIP = networkOfflineText
+		nextIP = c.catalog().Offline
 	}
 	if nextIP != c.ipText {
 		c.ipText = nextIP
@@ -202,10 +218,11 @@ func (c *NetworkCard) WindowConfig(placement config.WidgetPlacement) app.Config 
 
 // View declares the Network widget card layout for the current Viva paint frame.
 func (c *NetworkCard) View(ctx ui.C) {
+	cat := c.catalog()
 	c.rootContainer(ctx).Gap(6).Children(func() {
 		// Header row: sentence-case label + active LAN IP or Offline badge.
 		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-			ui.Text(ctx, "Network").
+			ui.Text(ctx, cat.MetricNetwork).
 				FontSize(widgetTitleSize).
 				Bold().
 				Color(theme.TextPrimary).
@@ -238,7 +255,7 @@ func (c *NetworkCard) View(ctx ui.C) {
 		})
 
 		// Mini rolling network throughput curve.
-		chart.View(ctx, "Network history", &c.chart).
+		chart.View(ctx, cat.ChartNetworkHistory, &c.chart).
 			FillWidth().
 			Height(theme.WidgetChartHeight)
 	})

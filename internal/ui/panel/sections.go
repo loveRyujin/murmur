@@ -45,9 +45,10 @@ var (
 )
 
 func (p *Panel) renderHeader(c ui.C) {
+	cat := p.catalog()
 	ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
 		ui.Row(c).Grow(1).Items(ui.Baseline).Gap(6).Clip().Children(func() {
-			ui.Text(c, "Murmur").
+			ui.Text(c, cat.AppName).
 				FontSize(theme.TitleFontSize).
 				Bold().
 				Color(theme.TextPrimary).
@@ -62,23 +63,23 @@ func (p *Panel) renderHeader(c ui.C) {
 				Ellipsis()
 		})
 
-		if pillGhostButton(c, "Style", "Cycle tray icon style").Clicked() {
+		if pillGhostButton(c, cat.PanelStyleButton, cat.PanelStyleTooltip).Clicked() {
 			if p.actions.OnCycleTrayStyle != nil {
 				p.actions.OnCycleTrayStyle()
 			}
 		}
 
-		lockLabel := "Lock"
+		lockLabel := cat.PanelLockButton
 		if p.widgetsLocked {
-			lockLabel = "Unlock"
+			lockLabel = cat.PanelUnlockButton
 		}
-		if pillGhostButton(c, lockLabel, "Toggle desktop widget lock").Clicked() {
+		if pillGhostButton(c, lockLabel, cat.PanelLockTooltip).Clicked() {
 			if p.actions.OnToggleWidgetsLock != nil {
 				p.actions.OnToggleWidgetsLock()
 			}
 		}
 
-		if pillGhostButton(c, "Settings", "Open preferences").Clicked() {
+		if pillGhostButton(c, cat.PanelSettingsButton, cat.PanelSettingsTooltip).Clicked() {
 			if p.actions.OnOpenSettings != nil {
 				p.actions.OnOpenSettings()
 			}
@@ -115,7 +116,8 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
 			for _, tab := range allTabs {
-				btn := ui.TabBase(c.KeyInt(int(tab)), &p.activeTab, tab, tab.String()).
+				label := p.tabLabel(tab)
+				btn := ui.TabBase(c.KeyInt(int(tab)), &p.activeTab, tab, label).
 					Basis(0).
 					Grow(1).
 					PadY(4).
@@ -137,7 +139,7 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 					btn = btn.Hover(ui.Look{}.Background(segHoverBg))
 				}
 				btn.Children(func() {
-					txt := ui.Text(c, tab.String()).FontSize(theme.CaptionFontSize)
+					txt := ui.Text(c, label).FontSize(theme.CaptionFontSize)
 					if active {
 						txt.Bold().Color(whiteActive)
 					} else {
@@ -165,9 +167,10 @@ func (p *Panel) renderAllTab(c ui.C) {
 }
 
 func (p *Panel) renderOverviewCPUTile(c ui.C) {
-	if clickableTile(c, "Open CPU tab", func() {
+	cat := p.catalog()
+	if clickableTile(c, cat.OpenCPUTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.ItemGap).Children(func() {
-			ui.Text(c, "CPU").
+			ui.Text(c, cat.MetricCPU).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -188,7 +191,7 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 				Color(p.cpuHeroColor)
 		})
 
-		chart.View(c, cpuChartLabel, p.cpuChart).
+		chart.View(c, cat.ChartCPUHistory, p.cpuChart).
 			FillWidth().
 			Height(overviewChartHeight)
 
@@ -201,9 +204,10 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 }
 
 func (p *Panel) renderOverviewMemoryTile(c ui.C) {
-	if clickableTile(c, "Open Memory tab", func() {
+	cat := p.catalog()
+	if clickableTile(c, cat.OpenMemTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
-			ui.Text(c, "Memory").
+			ui.Text(c, cat.MetricMemory).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -221,7 +225,7 @@ func (p *Panel) renderOverviewMemoryTile(c ui.C) {
 			Status(memProgressStatus(p.memLevel)).
 			FillWidth().
 			Height(theme.ProgressTrackHeight).
-			Label("Memory Usage")
+			Label(cat.ProgressMemoryUsage)
 
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
 			ui.Text(c, p.memOfText).
@@ -242,9 +246,10 @@ func (p *Panel) renderOverviewMemoryTile(c ui.C) {
 }
 
 func (p *Panel) renderOverviewNetworkTile(c ui.C) {
-	if clickableDualTile(c, "Open Network tab", func() {
+	cat := p.catalog()
+	if clickableDualTile(c, cat.OpenNetTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
-			ui.Text(c, "Network").
+			ui.Text(c, cat.MetricNetwork).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary).
@@ -295,9 +300,10 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 }
 
 func (p *Panel) renderOverviewDiskTile(c ui.C) {
-	if clickableDualTile(c, "Open Disk tab", func() {
+	cat := p.catalog()
+	if clickableDualTile(c, cat.OpenDiskTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
-			ui.Text(c, "Disk").
+			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -312,7 +318,7 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 		})
 
 		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
-			diskProgressBar(c, p.diskPercent/100, p.diskLevel)
+			diskProgressBar(c, cat.ProgressDiskUsage, p.diskPercent/100, p.diskLevel)
 			ui.Text(c, p.diskFreeShortText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
@@ -342,9 +348,10 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 }
 
 func (p *Panel) renderCPUTab(c ui.C) {
+	cat := p.catalog()
 	panelCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.ItemGap).Children(func() {
-			ui.Text(c, "CPU").
+			ui.Text(c, cat.MetricCPU).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -365,7 +372,7 @@ func (p *Panel) renderCPUTab(c ui.C) {
 				Color(p.cpuHeroColor1DP)
 		})
 
-		chart.View(c, cpuChartLabel, p.cpuChart).
+		chart.View(c, cat.ChartCPUHistory, p.cpuChart).
 			FillWidth().
 			Height(cpuDetailChartHeight)
 
@@ -374,13 +381,14 @@ func (p *Panel) renderCPUTab(c ui.C) {
 		}
 	})
 
-	p.renderProcessTile(c, "CPU %", p.cpuProcs[:p.cpuProcCount], theme.LoadNormalColor, theme.AccentUpload, true)
+	p.renderProcessTile(c, cat.ProcessUnitCPU, p.cpuProcs[:p.cpuProcCount], theme.LoadNormalColor, theme.AccentUpload, true)
 }
 
 func (p *Panel) renderMemTab(c ui.C) {
+	cat := p.catalog()
 	panelCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
-			ui.Text(c, "Memory").
+			ui.Text(c, cat.MetricMemory).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -394,7 +402,7 @@ func (p *Panel) renderMemTab(c ui.C) {
 				Color(p.memHeroColor1DP)
 		})
 
-		chart.View(c, memChartLabel, p.memChart).
+		chart.View(c, cat.ChartMemoryHistory, p.memChart).
 			FillWidth().
 			Height(memDetailChartHeight)
 
@@ -417,13 +425,14 @@ func (p *Panel) renderMemTab(c ui.C) {
 		})
 	})
 
-	p.renderProcessTile(c, "Memory", p.memProcs[:p.memProcCount], theme.AccentMemory, theme.AccentMemory, false)
+	p.renderProcessTile(c, cat.ProcessUnitMemory, p.memProcs[:p.memProcCount], theme.AccentMemory, theme.AccentMemory, false)
 }
 
 func (p *Panel) renderNetTab(c ui.C) {
+	cat := p.catalog()
 	panelCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
-			ui.Text(c, "Network").
+			ui.Text(c, cat.MetricNetwork).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary).
@@ -444,7 +453,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 
 		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.SectionGap).Children(func() {
 			ui.Column(c).Basis(0).Grow(1).Gap(tightGap).Children(func() {
-				ui.Text(c, "Download").
+				ui.Text(c, cat.SeriesDownload).
 					FontSize(theme.CaptionFontSize).
 					Color(theme.TextMuted)
 				ui.Text(c, p.netDownText).
@@ -456,7 +465,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 			})
 
 			ui.Column(c).Basis(0).Grow(1).Items(ui.End).Gap(tightGap).Children(func() {
-				ui.Text(c, "Upload").
+				ui.Text(c, cat.SeriesUpload).
 					FontSize(theme.CaptionFontSize).
 					Color(theme.TextMuted)
 				ui.Text(c, p.netUpText).
@@ -468,30 +477,31 @@ func (p *Panel) renderNetTab(c ui.C) {
 			})
 		})
 
-		chart.View(c, netChartLabel, p.netChart).
+		chart.View(c, cat.ChartNetworkHistory, p.netChart).
 			FillWidth().
 			Height(dualDetailChartH)
 	})
 
 	growingCard(c, func() {
-		ui.Text(c, "Connection").
+		ui.Text(c, cat.SectionConnection).
 			FontSize(tileTitleFontSize).
 			Bold().
 			Color(theme.TextPrimary)
 
 		ui.Column(c).FillWidth().Children(func() {
-			renderDetailRow(c, "LAN Address", p.netIPText, true)
-			renderDetailRow(c, "Interface", p.netIfaceRowText, true)
-			renderDetailRow(c, "Downloaded", p.netTotalRecvText, true)
-			renderDetailRow(c, "Uploaded", p.netTotalSentText, false)
+			renderDetailRow(c, cat.RowLANAddress, p.netIPText, true)
+			renderDetailRow(c, cat.RowInterface, p.netIfaceRowText, true)
+			renderDetailRow(c, cat.RowDownloaded, p.netTotalRecvText, true)
+			renderDetailRow(c, cat.RowUploaded, p.netTotalSentText, false)
 		})
 	})
 }
 
 func (p *Panel) renderDiskTab(c ui.C) {
+	cat := p.catalog()
 	panelCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
-			ui.Text(c, "Disk").
+			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -505,32 +515,33 @@ func (p *Panel) renderDiskTab(c ui.C) {
 				Color(p.diskHeroColor)
 		})
 
-		diskProgressBar(c, p.diskPercent/100, p.diskLevel)
+		diskProgressBar(c, cat.ProgressDiskUsage, p.diskPercent/100, p.diskLevel)
 
-		chart.View(c, diskChartLabel, p.diskChart).
+		chart.View(c, cat.ChartDiskHistory, p.diskChart).
 			FillWidth().
 			Height(dualDetailChartH)
 	})
 
 	growingCard(c, func() {
-		ui.Text(c, "Storage").
+		ui.Text(c, cat.SectionStorage).
 			FontSize(tileTitleFontSize).
 			Bold().
 			Color(theme.TextPrimary)
 
 		ui.Column(c).FillWidth().Children(func() {
-			renderDetailRow(c, "Used", p.diskUsedText, true)
-			renderDetailRow(c, "Free", p.diskFreeText, true)
-			renderDetailRow(c, "Read", p.diskReadRateText, true)
-			renderDetailRow(c, "Write", p.diskWriteRateText, false)
+			renderDetailRow(c, cat.RowUsed, p.diskUsedText, true)
+			renderDetailRow(c, cat.RowFree, p.diskFreeText, true)
+			renderDetailRow(c, cat.RowRead, p.diskReadRateText, true)
+			renderDetailRow(c, cat.RowWrite, p.diskWriteRateText, false)
 		})
 	})
 }
 
 func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCache, barColor, topValColor ui.Color, forCPU bool) {
+	cat := p.catalog()
 	growingCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
-			ui.Text(c, "Top Processes").
+			ui.Text(c, cat.SectionTopProcesses).
 				FontSize(tileTitleFontSize).
 				Bold().
 				Color(theme.TextPrimary)
@@ -546,13 +557,13 @@ func (p *Panel) renderProcessTile(c ui.C, unitLabel string, rows []processRowCac
 			var msg string
 			switch {
 			case p.procUnavailable:
-				msg = procUnavailableMessage
+				msg = cat.ProcessUnavailable
 			case !p.hasProcesses:
-				msg = procLoadingMessage
+				msg = cat.ProcessLoading
 			case forCPU && !p.procCPUReady:
-				msg = procMeasuringMessage
+				msg = cat.ProcessMeasuring
 			default:
-				msg = procEmptyMessage
+				msg = cat.ProcessEmpty
 			}
 			ui.Column(c).FillWidth().Grow(1).Justify(ui.Center).Items(ui.Center).Children(func() {
 				ui.Text(c, msg).
@@ -633,9 +644,9 @@ func renderDetailRow(c ui.C, key, val string, withDivider bool) {
 	}
 }
 
-func diskProgressBar(c ui.C, fraction float32, level theme.LoadLevel) ui.Box {
+func diskProgressBar(c ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {
 	bar := ui.Progress(c, fraction).
-		Label("Disk Usage").
+		Label(label).
 		FillWidth().
 		Height(theme.ProgressTrackHeight)
 	switch level {

@@ -9,16 +9,12 @@ import (
 	"github.com/vivaui/viva/app"
 
 	"murmur/internal/collector"
+	"murmur/internal/i18n"
 	"murmur/internal/model"
 )
 
 const (
-	tooltipBufCap = 96
-
-	menuTitleShowPanel   = "Show Details Panel"
-	menuTitleLockWidgets = "Lock Desktop Widgets"
-	menuTitlePreferences = "Preferences..."
-	menuTitleQuit        = "Quit Murmur"
+	tooltipBufCap = 128
 
 	menuIDShowPanel   = "panel.toggle"
 	menuIDLockWidgets = "widgets.lock"
@@ -28,26 +24,20 @@ const (
 
 type styleMenuEntry struct {
 	style model.TrayStyle
-	title string
 	id    string
 }
 
 var styleMenuEntries = [...]styleMenuEntry{
-	{style: model.StyleBars, title: "Dual Bars", id: "style.bars"},
-	{style: model.StyleRing, title: "Concentric Rings", id: "style.ring"},
-	{style: model.StyleTextLoad, title: "CPU / Memory %", id: "style.text_load"},
-	{style: model.StyleTextNet, title: "Network Speed", id: "style.text_net"},
+	{style: model.StyleBars, id: "style.bars"},
+	{style: model.StyleRing, id: "style.ring"},
+	{style: model.StyleTextLoad, id: "style.text_load"},
+	{style: model.StyleTextNet, id: "style.text_net"},
 }
 
-// StyleLabel returns the human-readable menu label for style, or an empty
+// StyleLabel returns the default English menu label for style, or an empty
 // string if style is not a supported [model.TrayStyle].
 func StyleLabel(style model.TrayStyle) string {
-	for _, entry := range styleMenuEntries {
-		if entry.style == style {
-			return entry.title
-		}
-	}
-	return ""
+	return i18n.EN.TrayStyleLabel(style)
 }
 
 // StatusItemSink is the minimal consumer-side contract natively satisfied by
@@ -95,6 +85,7 @@ type Controller struct {
 	noCopy           noCopy
 	painter          *Painter
 	sink             StatusItemSink
+	cat              *i18n.Catalog
 	style            model.TrayStyle
 	widgetsLocked    bool
 	callbacks        Callbacks
@@ -127,6 +118,7 @@ func NewController(
 	}
 	return &Controller{
 		painter:       painter,
+		cat:           i18n.EN,
 		style:         style,
 		widgetsLocked: widgetsLocked,
 		callbacks:     callbacks,
@@ -331,6 +323,40 @@ func (c *Controller) SetWidgetsLocked(locked bool) {
 	c.pendingMenu = true
 }
 
+// Catalog returns the active localization catalog, defaulting to [i18n.EN].
+func (c *Controller) Catalog() *i18n.Catalog {
+	return c.catalog()
+}
+
+// SetCatalog switches the active localization catalog for the tray context
+// menu and hover tooltip. A nil cat falls back to [i18n.EN]. When the catalog
+// changes, SetCatalog refreshes the formatted hover tooltip and triggers
+// [StatusItemSink.RefreshMenu] (or marks them pending until [Controller.Attach]).
+func (c *Controller) SetCatalog(cat *i18n.Catalog) {
+	if cat == nil {
+		cat = i18n.EN
+	}
+	if c.catalog() == cat {
+		return
+	}
+	c.cat = cat
+	if c.closed {
+		return
+	}
+	if c.hasSnap {
+		c.syncTooltip(c.lastSnap)
+	} else {
+		c.lastTooltipLen = 0
+		c.lastTooltip = ""
+	}
+	if c.sink != nil {
+		c.sink.RefreshMenu()
+		c.pendingMenu = false
+		return
+	}
+	c.pendingMenu = true
+}
+
 // BuildMenu constructs the dynamic native context menu snapshot for the
 // current controller state. Viva invokes this callback on the UI event-loop
 // thread each time the tray menu opens.
@@ -342,12 +368,13 @@ func (c *Controller) SetWidgetsLocked(locked bool) {
 // Windows/Linux deliver a live tray anchor via OnClick.
 func (c *Controller) BuildMenu() []app.MenuItem {
 	activeStyle := c.effectiveStyle()
+	cat := c.catalog()
 
 	items := make([]app.MenuItem, 0, len(styleMenuEntries)+7)
 	items = append(items,
 		app.MenuItem{
 			ID:       menuIDShowPanel,
-			Title:    menuTitleShowPanel,
+			Title:    cat.MenuShowPanel,
 			OnSelect: c.selectShowPanel,
 		},
 		app.MenuItem{Separator: true},
@@ -357,7 +384,7 @@ func (c *Controller) BuildMenu() []app.MenuItem {
 		style := entry.style
 		items = append(items, app.MenuItem{
 			ID:      entry.id,
-			Title:   entry.title,
+			Title:   cat.TrayStyleLabel(style),
 			Checked: activeStyle == style,
 			OnSelect: func() {
 				c.selectStyleFromMenu(style)
@@ -369,19 +396,19 @@ func (c *Controller) BuildMenu() []app.MenuItem {
 		app.MenuItem{Separator: true},
 		app.MenuItem{
 			ID:       menuIDLockWidgets,
-			Title:    menuTitleLockWidgets,
+			Title:    cat.MenuLockWidgets,
 			Checked:  c.widgetsLocked,
 			OnSelect: c.selectToggleLock,
 		},
 		app.MenuItem{
 			ID:       menuIDPreferences,
-			Title:    menuTitlePreferences,
+			Title:    cat.MenuPreferences,
 			OnSelect: c.selectOpenSettings,
 		},
 		app.MenuItem{Separator: true},
 		app.MenuItem{
 			ID:       menuIDQuit,
-			Title:    menuTitleQuit,
+			Title:    cat.MenuQuit,
 			OnSelect: c.selectQuit,
 		},
 	)
@@ -522,11 +549,24 @@ func (c *Controller) effectiveStyle() model.TrayStyle {
 	return c.style
 }
 
+func (c *Controller) catalog() *i18n.Catalog {
+	if c.cat == nil {
+		return i18n.EN
+	}
+	return c.cat
+}
+
 func (c *Controller) formatTooltipBuf(snap collector.Snapshot) []byte {
+	cat := c.catalog()
 	buf := c.tooltipBuf[:0]
-	buf = append(buf, "Murmur — CPU "...)
+	buf = append(buf, cat.AppName...)
+	buf = append(buf, " — "...)
+	buf = append(buf, cat.TooltipCPULabel...)
+	buf = append(buf, ' ')
 	buf = strconv.AppendInt(buf, int64(quantizePercent(snap.CPU.TotalPercent)), 10)
-	buf = append(buf, "% · MEM "...)
+	buf = append(buf, "% · "...)
+	buf = append(buf, cat.TooltipMemoryLabel...)
+	buf = append(buf, ' ')
 	buf = strconv.AppendInt(buf, int64(quantizePercent(snap.Memory.UsedPercent)), 10)
 	buf = append(buf, "% · "...)
 	buf = appendCompactRateTrimmed(buf, '↑', snap.Network.UploadBytesPerSec)
