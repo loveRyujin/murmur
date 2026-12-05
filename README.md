@@ -1,6 +1,6 @@
 # Murmur
 
-[![CI](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml/badge.svg)](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml)
+[![CI](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml)
 
 > *The quiet pulse of your machine — resting unobtrusively at the edge of your screen.*
 
@@ -81,11 +81,11 @@ make clean
 
 ### CI 与自动化发布
 
-- **持续集成（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）**：在每次 `main` 推送与 PR 上并行运行：
-  - `verify-macos`：`gofmt`、`go mod tidy -diff`、`go vet`、`go fix -diff`、`go tool viva vet`、`go test -race -shuffle=on`、纯 Go `CGO_ENABLED=0` 测试、无 `-race` 零分配与堆稳定门禁、`golangci-lint` 与主机编译。
-  - `verify-windows`：原生 Windows Runner 执行真实 Win32 `CGO_ENABLED=0` 测试、零分配与堆稳定门禁、静态检查与 lint、Windows 依赖纯净校验（禁止引入 `gopsutil/v4/process` 与 `regexp`），并上传 `murmur-windows-amd64.exe` 预览构建产物供实机验证。
-  - `security`：使用 `govulncheck` 扫描主机与 `windows/amd64` 目标代码路径的已知漏洞。
-- **多端发布（[`.github/workflows/release.yml`](.github/workflows/release.yml)）**：推送 `v*.*.*` 标签（或手动触发 `workflow_dispatch`）时校验标签与 [`viva.toml`](viva.toml) `[app] version` 一致，待 Windows 与 macOS 门禁测试全部通过后自动构建并发布 GitHub Release（含 `SHA256SUMS.txt`；标签含 `-` 时自动标记为 Pre-release）：
+- **持续集成（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）**：在每次 `main` 推送、PR 及手动触发（`workflow_dispatch`）时并行运行：
+  - `verify-macos`：`gofmt`、`go mod tidy -diff`、`go vet`、`go fix -diff`、`go tool viva vet`、`go test -race -shuffle=on`（排除分配门禁）、纯 Go `CGO_ENABLED=0` 测试、无 `-race` 零分配与堆稳定门禁、`golangci-lint`、Darwin `govulncheck` 与主机编译。
+  - `verify-windows`：原生 Windows Runner 执行真实 Win32 `CGO_ENABLED=0` 测试（含零分配与堆稳定门禁）、静态检查与 lint、Windows `amd64`/`arm64` 双架构 `go vet` 与依赖纯净校验（禁止引入 `gopsutil/v4/process` 与 `regexp`），并上传 `murmur-windows-amd64.exe` 预览构建产物供实机验证。
+  - `security`：使用 `govulncheck` 扫描 Windows `amd64`/`arm64` 目标代码路径的已知漏洞。
+- **多端发布（[`.github/workflows/release.yml`](.github/workflows/release.yml)）**：推送 `v*.*.*` 标签或手动触发 `workflow_dispatch`（指定已有标签）时校验标签提交位于 `origin/main` 历史且与 [`viva.toml`](viva.toml) `[app] version` 一致，固定提交 SHA 通过 Windows 与 macOS 门禁测试后自动构建并可重入发布 GitHub Release（含二进制模式 `SHA256SUMS.txt`；标签含 `-` 时自动标记为 Pre-release）：
   - **Windows 官方版（`amd64` / `arm64`）**：`CGO_ENABLED=0` 纯用户态单文件 `.exe` 及附带 `LICENSE`/`README.md` 的 `.zip`。
   - **macOS 预览版（Apple Silicon `arm64`，未签名）**：`murmur-macos-arm64-preview.zip`。
 - **依赖自动更新（[`.github/dependabot.yml`](.github/dependabot.yml)）**：每周自动检查 Go 模块（合并 minor/patch 更新）与 GitHub Actions 版本。
