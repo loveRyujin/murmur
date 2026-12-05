@@ -6,7 +6,7 @@ This document defines mandatory engineering standards and execution protocols fo
 
 ## 1. Core Workflow: Design First, Code Second, Verify Always
 
-**Never jump straight into writing or modifying application code.** Every task must progress sequentially through three gated phases:
+**Never jump straight into writing or modifying application code.** Every task must progress sequentially through three gated phases (for eligible pure documentation changes, see [Docs-Only Fast Track](#docs-only-fast-track)):
 
 ### Phase 1: Requirements Analysis & Technical Design
 1. **Understand Context**: Read [`README.md`](README.md) and local reference docs under `docs/architecture.md` (note: `docs/` is gitignored for local reference; read from the primary checkout if running inside a Git worktree) to align with Murmur's module boundaries, threading model, and strict resource budgets.
@@ -47,6 +47,15 @@ Code is **not** considered implemented until static checks, modernizer checks, l
    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
    ```
 5. **Hard Stop Rule**: Never mark a task complete if builds fail, `go fix -diff` flags outdated idioms, linters or tests fail, or new logic lacks test coverage.
+
+### Docs-Only Fast Track
+Pure documentation updates may use this streamlined path instead of running the full Go build/test pipeline and 3-model review panel:
+- **Strict Eligibility**: Applies ONLY when every changed or added file is pure documentation (`**/*.md`, `LICENSE`) or README-only preview images (`assets/tray-*.png`), with zero changes to `*.go`, `go.mod`, `go.sum`, `Makefile`, `viva.toml`, `assets/icon.png`, or `.github/**`.
+- **What Stays Mandatory**: Isolated Herdr worktree (`docs/<slug>`), Conventional Commits (`docs: ...`), and remote GitHub PR merge (`gh pr create` → `gh pr merge --merge --delete-branch` → `git pull --ff-only` → worktree/space cleanup).
+- **What Is Streamlined**:
+  - Skip `make check`, `make lint`, `make bench`, and cross-compilation; instead verify formatting and links (`git diff --check`, relative path verification, and `ste_check.py` when STE80 style is requested).
+  - Skip the 3-model parallel split-pane cross-review; the coordinator performs direct diff, factual, and link verification (or dispatches at most 1 reviewer if the user explicitly asks).
+- **CI Note**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ignores `**/*.md` and `LICENSE`. If branch protection required checks are ever enabled on `main`, replace workflow-level `paths-ignore` with a path-filter job so PR checks do not remain pending.
 
 ---
 
@@ -167,7 +176,7 @@ Every commit message MUST follow the [Conventional Commits](https://www.conventi
 
 ## 5. Mandatory Multi-Model Cross-Review
 
-Single-model self-review is insufficient. Before finalizing or merging any code change, the root coordinator MUST orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles.
+Single-model self-review is insufficient. Before finalizing or merging any code change, the root coordinator MUST orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles. Pure documentation PRs meeting strict eligibility may skip this panel under [Docs-Only Fast Track](#docs-only-fast-track).
 
 ### Required Review Panel (Visible In-Workspace Split Panes)
 
@@ -204,18 +213,19 @@ Dispatch the following three heterogeneous reviewers in parallel inside **split 
 
 ### Review Triage & Resolution Protocol
 1. **Read-Only Isolation**: Reviewers MUST run in non-mutating modes (`codex review --base main`, `grok-build agent -p --trust --mode ask ...`, `agy --mode plan --model claude-opus-5-5-high -p=...`) so parallel reviews never conflict on disk.
-2. **Synthesize & Deduplicate**: Aggregate findings from all three models into a unified severity list:
+2. **Upstream Timeout Resilience**: If a reviewer's upstream API produces no output for >3 minutes, cancel and retry once (capped at 2 minutes); if it remains unresponsive, proceed with the remaining 2 completed heterogeneous reviewers and note the upstream timeout in the PR description.
+3. **Synthesize & Deduplicate**: Aggregate findings from all three models into a unified severity list:
    - **`P0 (Blocking)`**: Crashes, data races, UI-thread violations, memory leaks/hot-path heap allocations, broken Windows cross-compilation, security/UAC regressions.
    - **`P1 (Important)`**: Edge-case bugs, missing tests, outdated/deprecated Go patterns, boundary inaccuracies, architectural drift.
    - **`P2 (Advisory)`**: Naming, readability, minor idiomatic Go improvements.
-3. **Fix & Re-Verify**: Dispatch follow-up fixes to the worktree's worker session to address all `P0` and `P1` findings, re-run the full Phase 3 test suite (`make check`, `make lint`, `make bench`), and re-run targeted review if substantial code changed.
-4. **Report**: Include a concise summary of the cross-model review findings and how they were resolved when presenting the completed work.
+4. **Fix & Re-Verify**: Dispatch follow-up fixes to the worktree's worker session to address all `P0` and `P1` findings, re-run the full Phase 3 test suite (`make check`, `make lint`, `make bench`), and re-run targeted review if substantial code changed.
+5. **Report**: Include a concise summary of the cross-model review findings and how they were resolved when presenting the completed work.
 
 ---
 
 ## 6. Definition of Done Checklist
 
-Before declaring any development task complete, verify every item below:
+Before declaring any development task complete, verify every item below (eligible pure documentation PRs may apply the streamlined verification and review rules in [Docs-Only Fast Track](#docs-only-fast-track)):
 
 - [ ] **Worktree**: Task was developed in an isolated Herdr worktree (`<type>/<slug>`), not directly on `main`.
 - [ ] **Design**: Requirements and technical design were documented and aligned prior to coding.
