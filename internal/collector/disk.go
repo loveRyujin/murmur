@@ -363,8 +363,18 @@ func (p *DiskProbe) collect(ctx context.Context, explicitNow time.Time, hasExpli
 }
 
 func (p *DiskProbe) refreshVolumes(ctx context.Context, provider DiskProvider, ttl int) error {
-	parts, _ := provider.Partitions(ctx)
-	p.buildVolumeCandidates(parts)
+	parts, rawPartErr := provider.Partitions(ctx)
+	var partErr error
+	if rawPartErr != nil {
+		partErr = fmt.Errorf("disk partitions: %w", rawPartErr)
+		if len(p.candidates) == 0 {
+			// Cold-start failure: fall back to querying the OS primary root
+			// volume while still propagating partErr and retrying next tick.
+			p.buildVolumeCandidates(nil)
+		}
+	} else {
+		p.buildVolumeCandidates(parts)
+	}
 
 	p.prevVolumes = p.cachedVolumes
 	p.prevVolCount = p.cachedVolCount
@@ -414,8 +424,8 @@ func (p *DiskProbe) refreshVolumes(ctx context.Context, provider DiskProvider, t
 		p.cachedVolCount = 0
 		p.hasVolumes = false
 		p.volumeCountdown = 0
-		if rootErr != nil {
-			return rootErr
+		if partErr != nil || rootErr != nil {
+			return errors.Join(partErr, rootErr)
 		}
 		return fmt.Errorf("disk usage (%s): no mounted volumes", p.primaryPath)
 	}
@@ -425,6 +435,10 @@ func (p *DiskProbe) refreshVolumes(ctx context.Context, provider DiskProvider, t
 	}
 	p.cachedVolCount = uint8(count)
 	p.hasVolumes = true
+	if partErr != nil {
+		p.volumeCountdown = 0
+		return partErr
+	}
 	p.volumeCountdown = ttl - 1
 	return nil
 }

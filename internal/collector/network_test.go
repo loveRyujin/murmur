@@ -882,3 +882,57 @@ func TestNetworkProbe_PinnedSteadyStateZeroAllocs(t *testing.T) {
 		t.Fatalf("steady-state pinned-offline NetworkProbe.CollectAt allocs = %v, want 0", allocsOffline)
 	}
 }
+
+func TestNetworkProbe_PinnedInterfaceCaseInsensitiveMatch(t *testing.T) {
+	t.Parallel()
+
+	provider := &stubNetworkProvider{
+		ifaces: []collector.NetworkInterface{
+			{Name: "en0", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"192.168.1.10/24"}, Index: 1},
+			{Name: "Wi-Fi", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []string{"10.0.0.25/24"}, Index: 2},
+		},
+		counters: []collector.NetworkIOCounter{
+			{Name: "en0", BytesSent: 100_000, BytesRecv: 200_000},
+			{Name: "Wi-Fi", BytesSent: 1_000, BytesRecv: 4_000},
+		},
+	}
+
+	probe := collector.NewNetworkProbe(provider)
+	ctx := t.Context()
+	base := time.Now()
+	var dst collector.NetworkMetrics
+
+	// Pin with differing ASCII case ("wi-fi" vs canonical "Wi-Fi").
+	probe.SetPinnedInterface("wi-fi")
+	if err := probe.CollectAt(ctx, base, &dst); err != nil {
+		t.Fatalf("tick 1 error = %v", err)
+	}
+	if dst.PinnedOffline {
+		t.Fatalf("case-folded pin falsely reported PinnedOffline=true: %+v", dst)
+	}
+	if dst.InterfaceName != "Wi-Fi" || dst.LocalIP != netip.MustParseAddr("10.0.0.25") {
+		t.Fatalf("tick 1 matched (%q, %v), want (Wi-Fi, 10.0.0.25)", dst.InterfaceName, dst.LocalIP)
+	}
+
+	// Next tick computes accurate delta rates on canonical "Wi-Fi".
+	provider.counters[1] = collector.NetworkIOCounter{Name: "Wi-Fi", BytesSent: 3_500, BytesRecv: 14_000}
+	if err := probe.CollectAt(ctx, base.Add(time.Second), &dst); err != nil {
+		t.Fatalf("tick 2 error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "Wi-Fi" {
+		t.Fatalf("tick 2 = (%q, offline=%v), want (Wi-Fi, false)", dst.InterfaceName, dst.PinnedOffline)
+	}
+	if dst.UploadBytesPerSec != 2_500 || dst.DownloadBytesPerSec != 10_000 {
+		t.Fatalf("tick 2 rates = (%v, %v), want (2500, 10000)", dst.UploadBytesPerSec, dst.DownloadBytesPerSec)
+	}
+
+	// Switch to uppercase "EN0" -> resolves cleanly to canonical "en0".
+	probe.SetPinnedInterface("EN0")
+	if err := probe.CollectAt(ctx, base.Add(2*time.Second), &dst); err != nil {
+		t.Fatalf("tick 3 error = %v", err)
+	}
+	if dst.PinnedOffline || dst.InterfaceName != "en0" || dst.LocalIP != netip.MustParseAddr("192.168.1.10") {
+		t.Fatalf("tick 3 = (%q, %v, offline=%v), want (en0, 192.168.1.10, false)",
+			dst.InterfaceName, dst.LocalIP, dst.PinnedOffline)
+	}
+}

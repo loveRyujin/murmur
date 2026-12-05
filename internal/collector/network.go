@@ -527,29 +527,37 @@ func (p *NetworkProbe) internAdapterName(name string) string {
 
 func (p *NetworkProbe) selectPinned(pinned string, counters []NetworkIOCounter) primarySelection {
 	for i := range p.cachedIfaces {
-		iface := &p.cachedIfaces[i]
-		if iface.Name != pinned {
-			continue
+		if p.cachedIfaces[i].Name == pinned {
+			return p.evaluatePinnedCandidate(i, counters)
 		}
-		if iface.Flags&net.FlagUp == 0 {
-			return primarySelection{idx: -1}
-		}
-		if iface.Flags&net.FlagLoopback != 0 || isLoopbackInterfaceName(iface.Name) {
-			return primarySelection{idx: -1}
-		}
-		ip, tier := selectInterfaceIP(iface.Addrs)
-		if tier == ipTierNone {
-			return primarySelection{idx: -1}
-		}
-		counter, hasCounter := findNetworkCounter(counters, iface.Name)
-		return primarySelection{
-			idx:        i,
-			ip:         ip,
-			counter:    counter,
-			hasCounter: hasCounter,
+	}
+	for i := range p.cachedIfaces {
+		if strings.EqualFold(p.cachedIfaces[i].Name, pinned) {
+			return p.evaluatePinnedCandidate(i, counters)
 		}
 	}
 	return primarySelection{idx: -1}
+}
+
+func (p *NetworkProbe) evaluatePinnedCandidate(idx int, counters []NetworkIOCounter) primarySelection {
+	iface := &p.cachedIfaces[idx]
+	if iface.Flags&net.FlagUp == 0 {
+		return primarySelection{idx: -1}
+	}
+	if iface.Flags&net.FlagLoopback != 0 || isLoopbackInterfaceName(iface.Name) {
+		return primarySelection{idx: -1}
+	}
+	ip, tier := selectInterfaceIP(iface.Addrs)
+	if tier == ipTierNone {
+		return primarySelection{idx: -1}
+	}
+	counter, hasCounter := findNetworkCounter(counters, iface.Name)
+	return primarySelection{
+		idx:        idx,
+		ip:         ip,
+		counter:    counter,
+		hasCounter: hasCounter,
+	}
 }
 
 type primarySelection struct {
