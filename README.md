@@ -7,8 +7,8 @@
 ## MVP 核心特性
 
 - **任务栏动态单图标（4 种 32×32 纯像素微缩模式）**：支持「双柱微缩图 (`StyleBars`)」、「SDF 抗锯齿同心圆环 (`StyleRing`)」、「4×7 像素点阵双行负载 (`StyleTextLoad`)」与「5 字符栅格双行实时网速 (`StyleTextNet`)」一键切换；像素签名与悬停 Tooltip 独立脏检测，稳态无变化时跳过重绘与系统托盘 IPC；支持左键呼出锚定详情浮窗及右键原生菜单。
-- **锚定托盘详情浮窗（`app.WindowPanel`）**：340×480 深色毛玻璃弹窗，自动锚定状态栏图标且不抢占全屏焦点；包含主机运行时长顶栏、CPU 60 秒面积曲线与多核迷你负载条、内存/Swap 进度条、活跃网卡实时速率与内网 IP、主分区容量与磁盘读写吞吐；浮窗关闭时 0 唤醒、0 GPU 提交。
-- **无边框毛玻璃桌面组件（`app.WindowFrameless`）**：提供 CPU、内存、网络、磁盘 4 张可独立开关的常驻卡片（默认开启 CPU + 内存），支持 Windows 11 Mica / Acrylic 材质、隐藏任务栏与 `Alt+Tab`（`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`）、未锁定时拖拽防抖保存坐标、一键锁定鼠标穿透（`WS_EX_LAYERED | WS_EX_TRANSPARENT`）及兼容 Win11 24H2 的顶层置底与 Shell Owner 关联。
+- **锚定托盘详情浮窗（`app.WindowPanel`）**：深色毛玻璃弹窗（Windows 11 Acrylic 材质），自动锚定状态栏图标且不抢占全屏焦点；包含主机运行时长顶栏、CPU 60 秒面积曲线与多核迷你负载条、内存/Swap 进度条、活跃网卡实时速率与内网 IP、主分区容量与磁盘读写吞吐；浮窗关闭时 0 唤醒、0 GPU 提交。
+- **无边框透明磨砂桌面组件（`app.WindowFrameless`）**：提供 CPU、内存、网络、磁盘 4 张可独立开关的常驻卡片（默认开启 CPU + 内存），基于 DirectComposition / Metal 每像素透明合成渲染 R20 圆角半透明磨砂卡片（Windows 高对比度或关闭透明效果时自动切换纯色填充并保留圆角），支持隐藏任务栏与 `Alt+Tab`（`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`）、未锁定时拖拽防抖保存坐标、一键锁定鼠标穿透（`WS_EX_LAYERED | WS_EX_TRANSPARENT`）及兼容 Win11 24H2 的顶层置底与 Shell Owner 关联。
 - **偏好设置、单实例与用户态自启**：原生设置窗口支持采样周期（250 ms–10 s）、托盘样式、挂件开关/位置重置、鼠标穿透及开机自启（Windows 写入纯用户态 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）；配合 `singleinstance` 单实例锁与基于 `os.Root` 的原子 JSON 配置持久化。
 
 ## 架构总览

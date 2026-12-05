@@ -27,9 +27,9 @@ const (
 
 	// WSExNoRedirectionBitmap corresponds to Win32 WS_EX_NOREDIRECTIONBITMAP
 	// (0x00200000). Viva sets this flag on DirectComposition windows (such as
-	// WindowFrameless widgets configured with WindowBackdrop Mica/Acrylic or
-	// Transparent clears) so DWM composites the DXGI swapchain directly without
-	// allocating an opaque GDI redirection bitmap.
+	// WindowFrameless transparent desktop widgets and WindowPanel Acrylic
+	// popups) so DWM composites the DXGI swapchain directly with per-pixel
+	// alpha without allocating an opaque GDI redirection bitmap.
 	WSExNoRedirectionBitmap uintptr = 0x00200000
 
 	// WSExNoActivate corresponds to Win32 WS_EX_NOACTIVATE (0x08000000).
@@ -56,13 +56,14 @@ func ApplyToolWindowExStyle(exStyle uintptr) uintptr {
 //     processes (such as Explorer's desktop icons or background apps) only when
 //     both [WSExLayered] and [WSExTransparent] are present in GWL_EXSTYLE.
 //   - DirectComposition vs. redirected fallback swapchains: Viva creates
-//     frameless Mica/Acrylic and transparent windows with
-//     [WSExNoRedirectionBitmap] (presenting via CreateSwapChainForComposition +
-//     IDCompositionTarget) and never sets [WSExLayered] itself. Adding
-//     [WSExLayered] | [WSExTransparent] preserves [WSExNoRedirectionBitmap] and
-//     DWMWA_SYSTEMBACKDROP_TYPE backdrops on Windows 11 22H2/24H2. When
-//     [WSExNoRedirectionBitmap] is absent (including after Viva's
-//     restoreWindowRedirection fallback), SetClickThrough also applies
+//     transparent WindowFrameless desktop widgets (and Acrylic WindowPanel
+//     popups) with [WSExNoRedirectionBitmap] (presenting via
+//     CreateSwapChainForComposition + IDCompositionTarget) and never sets
+//     [WSExLayered] itself. Adding [WSExLayered] | [WSExTransparent] preserves
+//     [WSExNoRedirectionBitmap] and DirectComposition per-pixel alpha (as well
+//     as DWMWA_SYSTEMBACKDROP_TYPE on Acrylic panel windows) on Windows 11
+//     22H2/24H2. When [WSExNoRedirectionBitmap] is absent (including after
+//     Viva's restoreWindowRedirection fallback), SetClickThrough also applies
 //     SetLayeredWindowAttributes(LWA_ALPHA=255) so the redirected surface
 //     renders at full opacity; if composition falls back while already locked,
 //     callers should re-apply SetClickThrough(h, true).
