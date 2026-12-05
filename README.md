@@ -1,5 +1,7 @@
 # Murmur
 
+[![CI](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml/badge.svg)](https://github.com/loveRyujin/murmur/actions/workflows/ci.yml)
+
 > *The quiet pulse of your machine — resting unobtrusively at the edge of your screen.*
 
 **Murmur**（低语 / 脉音）是一款对标 macOS `exelban/stats` 的轻量级系统状态监控工具，基于 **Go 1.27** 与 **[Viva (`vivaui/viva` v0.6.10)](https://github.com/vivaui/viva)** 原生 GPU 渲染引擎（Windows Direct3D 11 / DirectComposition，macOS Metal）构建。MVP 已完成全链路实现，支持 **macOS 本机开发预览** 与 **Windows `CGO_ENABLED=0` 纯用户态单文件交叉编译**（零 UAC 弹窗、零内核驱动、零 WebView 运行时）。
@@ -76,6 +78,17 @@ make bench
 # 清理构建产物
 make clean
 ```
+
+### CI 与自动化发布
+
+- **持续集成（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）**：在每次 `main` 推送与 PR 上并行运行：
+  - `verify-macos`：`gofmt`、`go mod tidy -diff`、`go vet`、`go fix -diff`、`go tool viva vet`、`go test -race -shuffle=on`、纯 Go `CGO_ENABLED=0` 测试、无 `-race` 零分配与堆稳定门禁、`golangci-lint` 与主机编译。
+  - `verify-windows`：原生 Windows Runner 执行真实 Win32 `CGO_ENABLED=0` 测试、零分配与堆稳定门禁、静态检查与 lint、Windows 依赖纯净校验（禁止引入 `gopsutil/v4/process` 与 `regexp`），并上传 `murmur-windows-amd64.exe` 预览构建产物供实机验证。
+  - `security`：使用 `govulncheck` 扫描主机与 `windows/amd64` 目标代码路径的已知漏洞。
+- **多端发布（[`.github/workflows/release.yml`](.github/workflows/release.yml)）**：推送 `v*.*.*` 标签（或手动触发 `workflow_dispatch`）时校验标签与 [`viva.toml`](viva.toml) `[app] version` 一致，待 Windows 与 macOS 门禁测试全部通过后自动构建并发布 GitHub Release（含 `SHA256SUMS.txt`；标签含 `-` 时自动标记为 Pre-release）：
+  - **Windows 官方版（`amd64` / `arm64`）**：`CGO_ENABLED=0` 纯用户态单文件 `.exe` 及附带 `LICENSE`/`README.md` 的 `.zip`。
+  - **macOS 预览版（Apple Silicon `arm64`，未签名）**：`murmur-macos-arm64-preview.zip`。
+- **依赖自动更新（[`.github/dependabot.yml`](.github/dependabot.yml)）**：每周自动检查 Go 模块（合并 minor/patch 更新）与 GitHub Actions 版本。
 
 ## 资源预算与实测数据（MVP 验收基线）
 
