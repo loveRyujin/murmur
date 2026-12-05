@@ -23,6 +23,7 @@ import (
 	"murmur/internal/tray"
 	"murmur/internal/ui/panel"
 	"murmur/internal/ui/settings"
+	"murmur/internal/ui/theme"
 	"murmur/internal/ui/widget"
 )
 
@@ -144,16 +145,18 @@ func (s *fakeStatusItem) Remove() {
 //   - Post(fn) queues closures with posts = posts[1:] (matching Viva's
 //     Application.Post) so benchmarks never mask Post slice allocations.
 type fakeRuntime struct {
-	mu          sync.Mutex
-	windows     []*fakeWindow
-	statusItems []*fakeStatusItem
-	openWinErr  error
-	statusErr   error
-	posts       []func()
-	postCount   atomic.Int64
-	wakeCount   atomic.Int64
-	wakeInv     atomic.Pointer[vivaapp.Invalidator]
-	quitCalled  atomic.Int32
+	mu                     sync.Mutex
+	windows                []*fakeWindow
+	statusItems            []*fakeStatusItem
+	openWinErr             error
+	statusErr              error
+	posts                  []func()
+	postCount              atomic.Int64
+	wakeCount              atomic.Int64
+	wakeInv                atomic.Pointer[vivaapp.Invalidator]
+	quitCalled             atomic.Int32
+	appearanceFn           func()
+	appearanceWatchStopped atomic.Int32
 }
 
 func (r *fakeRuntime) OpenWindow(cfg vivaapp.Config, _ *gfx.Canvas) (Window, error) {
@@ -209,6 +212,27 @@ func (r *fakeRuntime) Post(fn func()) {
 
 func (r *fakeRuntime) Quit() {
 	r.quitCalled.Add(1)
+}
+
+func (r *fakeRuntime) WatchSystemAppearance(changed func()) (stop func()) {
+	r.mu.Lock()
+	r.appearanceFn = changed
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		r.appearanceFn = nil
+		r.mu.Unlock()
+		r.appearanceWatchStopped.Add(1)
+	})
+}
+
+func (r *fakeRuntime) triggerAppearanceChange() {
+	r.mu.Lock()
+	fn := r.appearanceFn
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (r *fakeRuntime) drainWakes() int {
@@ -1247,4 +1271,48 @@ func TestCoordinatorDemandGatedProcessSampling(t *testing.T) {
 	if got := proc.calls.Load(); got != afterCloseCalls {
 		t.Fatalf("process calls increased after closing panel: %d -> %d", afterCloseCalls, got)
 	}
+}
+
+func TestCoordinatorAppearanceWatchRefreshesOpenWidgets(t *testing.T) {
+	t.Parallel()
+
+	preferOpaque := false
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		PreferOpaqueSurfaces: func() bool { return preferOpaque },
+	})
+
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if coord.Widgets().CPUCard().OpaqueFallback() || coord.Widgets().MemoryCard().OpaqueFallback() {
+		t.Fatal("open widgets started in OpaqueFallback unexpectedly")
+	}
+
+	// Live OS appearance / High Contrast change updates open widgets in place
+	// while preserving R20 corner radius on transparent composited windows.
+	preferOpaque = true
+	rt.triggerAppearanceChange()
+	if !coord.Widgets().CPUCard().OpaqueFallback() || coord.Widgets().CPUCard().CornerRadius() != theme.WidgetRadius {
+		t.Errorf("CPUCard after appearance change = (OpaqueFallback=%v, CornerRadius=%v), want (true, %v)",
+			coord.Widgets().CPUCard().OpaqueFallback(), coord.Widgets().CPUCard().CornerRadius(), theme.WidgetRadius)
+	}
+	if !coord.Widgets().MemoryCard().OpaqueFallback() || coord.Widgets().MemoryCard().CornerRadius() != theme.WidgetRadius {
+		t.Errorf("MemoryCard after appearance change = (OpaqueFallback=%v, CornerRadius=%v), want (true, %v)",
+			coord.Widgets().MemoryCard().OpaqueFallback(), coord.Widgets().MemoryCard().CornerRadius(), theme.WidgetRadius)
+	}
+
+	if err := coord.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	if got := rt.appearanceWatchStopped.Load(); got != 1 {
+		t.Errorf("appearanceWatchStopped = %d, want 1", got)
+	}
+
+	// Post-shutdown appearance events are safely ignored.
+	preferOpaque = false
+	rt.triggerAppearanceChange()
 }

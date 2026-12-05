@@ -73,6 +73,11 @@ type Options struct {
 	// (forwarded to [widget.Options.PositionDebounce]).
 	PositionDebounce time.Duration
 
+	// PreferOpaqueSurfaces overrides OS opaque-surface detection for desktop
+	// widgets (forwarded to [widget.Options.PreferOpaqueSurfaces]). Nil
+	// defaults to [platform.PreferOpaqueSurfaces].
+	PreferOpaqueSurfaces func() bool
+
 	// Logger receives structured lifecycle warnings and errors. Nil disables
 	// logging.
 	Logger *slog.Logger
@@ -131,7 +136,8 @@ type Coordinator struct {
 	panelInv  *vivaapp.Invalidator
 	panelSeq  uint64
 
-	widgetMgr *widget.Manager
+	widgetMgr           *widget.Manager
+	stopAppearanceWatch func()
 
 	settingsView *settings.Settings
 	settingsWin  Window
@@ -258,12 +264,21 @@ func (c *Coordinator) Start(rt Runtime) error {
 	c.settingsView.SetAutoStart(c.cfg.AutoStart)
 
 	c.widgetMgr = widget.NewManager(widget.Options{
-		Opener:            runtimeWidgetOpener{rt: rt},
-		Platform:          c.platformMgr,
-		PositionDebounce:  c.opts.PositionDebounce,
-		OnPositionChanged: c.onWidgetPositionChanged,
-		OnError:           c.onWidgetError,
+		Opener:               runtimeWidgetOpener{rt: rt},
+		Platform:             c.platformMgr,
+		PositionDebounce:     c.opts.PositionDebounce,
+		OnPositionChanged:    c.onWidgetPositionChanged,
+		OnError:              c.onWidgetError,
+		PreferOpaqueSurfaces: c.opts.PreferOpaqueSurfaces,
 	})
+	if watcher, ok := rt.(appearanceWatcher); ok {
+		c.stopAppearanceWatch = watcher.WatchSystemAppearance(func() {
+			if c.quitting.Load() || c.widgetMgr == nil {
+				return
+			}
+			c.widgetMgr.RefreshAppearance()
+		})
+	}
 
 	c.trayCtrl = tray.NewController(nil, c.cfg.TrayStyle, c.cfg.WidgetsLocked, tray.Callbacks{
 		OnTogglePanel:  c.TogglePanel,
@@ -554,12 +569,16 @@ func (c *Coordinator) Shutdown() error {
 		c.pendingSecondLaunch = false
 		c.launchMu.Unlock()
 
-		// 1. Stop background sampler before closing UI state so no further
-		//    snapshots publish or wake the loop.
+		// 1. Stop background sampler and system appearance watcher before closing
+		//    UI state so no further callbacks publish or wake the loop.
 		if c.samplerCancel != nil {
 			c.samplerCancel()
 		}
 		c.samplerWG.Wait()
+		if c.stopAppearanceWatch != nil {
+			c.stopAppearanceWatch()
+			c.stopAppearanceWatch = nil
+		}
 
 		// 2. Close desktop widgets first so any unsaved drag coordinates flush
 		//    through onWidgetPositionChanged into ConfigSaver before it closes.
