@@ -50,12 +50,12 @@ Code is **not** considered implemented until static checks, modernizer checks, l
 
 ### Docs-Only Fast Track
 Pure documentation updates may use this streamlined path instead of running the full Go build/test pipeline and 3-model review panel:
-- **Strict Eligibility**: Applies ONLY when every changed or added file is pure documentation (`**/*.md`, `LICENSE`) or README-only preview images (`assets/tray-*.png`), with zero changes to `*.go`, `go.mod`, `go.sum`, `Makefile`, `viva.toml`, `assets/icon.png`, or `.github/**`.
+- **Strict Eligibility**: Applies ONLY when every modified, added, renamed, or deleted file is pure documentation (`**.md`, `LICENSE` — note `LICENSE` must remain present because `release.yml` packages it) or README-only preview images (`assets/tray-*.png`), with zero changes to `*.go`, `go.mod`, `go.sum`, `Makefile`, `viva.toml`, `assets/icon.png`, or `.github/**` (including `.github/**/*.md`).
 - **What Stays Mandatory**: Isolated Herdr worktree (`docs/<slug>`), Conventional Commits (`docs: ...`), and remote GitHub PR merge (`gh pr create` → `gh pr merge --merge --delete-branch` → `git pull --ff-only` → worktree/space cleanup).
 - **What Is Streamlined**:
-  - Skip `make check`, `make lint`, `make bench`, and cross-compilation; instead verify formatting and links (`git diff --check`, relative path verification, and `ste_check.py` when STE80 style is requested).
+  - Skip `make check`, `make lint`, `make bench`, and cross-compilation; instead verify formatting and links (`git diff --check`, relative path verification, and `ste_check.py` (from the `ste80-humanizer` skill, when installed) when STE80 style is requested).
   - Skip the 3-model parallel split-pane cross-review; the coordinator performs direct diff, factual, and link verification (or dispatches at most 1 reviewer if the user explicitly asks).
-- **CI Note**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ignores `**/*.md` and `LICENSE`. If branch protection required checks are ever enabled on `main`, replace workflow-level `paths-ignore` with a path-filter job so PR checks do not remain pending.
+- **CI Note**: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) ignores `**.md` and `LICENSE` (so `assets/tray-*.png`-only PRs still run remote CI while skipping local Go gates, and `.github/**` edits — including `.github/**/*.md` — do not qualify for the local fast track). If branch protection required checks are ever enabled on `main`, replace workflow-level `paths-ignore` with a path-filter job so PR checks do not remain pending.
 
 ---
 
@@ -213,7 +213,7 @@ Dispatch the following three heterogeneous reviewers in parallel inside **split 
 
 ### Review Triage & Resolution Protocol
 1. **Read-Only Isolation**: Reviewers MUST run in non-mutating modes (`codex review --base main`, `grok-build agent -p --trust --mode ask ...`, `agy --mode plan --model claude-opus-5-5-high -p=...`) so parallel reviews never conflict on disk.
-2. **Upstream Timeout Resilience**: If a reviewer's upstream API produces no output for >3 minutes, cancel and retry once (capped at 2 minutes); if it remains unresponsive, proceed with the remaining 2 completed heterogeneous reviewers and note the upstream timeout in the PR description.
+2. **Upstream Timeout Resilience**: If a reviewer's upstream API produces no output for >3 minutes, cancel and retry once (capped at 2 minutes of no output); if it remains unresponsive, proceed with the remaining 2 completed heterogeneous reviewers and note the upstream timeout in the PR description.
 3. **Synthesize & Deduplicate**: Aggregate findings from all three models into a unified severity list:
    - **`P0 (Blocking)`**: Crashes, data races, UI-thread violations, memory leaks/hot-path heap allocations, broken Windows cross-compilation, security/UAC regressions.
    - **`P1 (Important)`**: Edge-case bugs, missing tests, outdated/deprecated Go patterns, boundary inaccuracies, architectural drift.
@@ -230,7 +230,7 @@ Before declaring any development task complete, verify every item below (eligibl
 - [ ] **Worktree**: Task was developed in an isolated Herdr worktree (`<type>/<slug>`), not directly on `main`.
 - [ ] **Design**: Requirements and technical design were documented and aligned prior to coding.
 - [ ] **Modern Go & Architecture**: Implementation follows modern Go conventions (`go fix -diff ./...` is clean) and honors main-thread UI rules, `0 allocs` hot paths, and `CGO_ENABLED=0` user-mode constraints.
-- [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass.
+- [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass (or Docs-Only Fast Track checks).
 - [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, bisect-safe commits (`go mod tidy -diff` clean on every commit) with Conventional Commit messages (`<type>(<scope>): <summary>`).
-- [ ] **Multi-Model Review**: Cross-reviews across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus were executed in Herdr worktree split panes, and all `P0`/`P1` issues are resolved.
+- [ ] **Multi-Model Review**: Cross-reviews across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus were executed in Herdr worktree split panes, and all `P0`/`P1` issues are resolved (or Docs-Only Fast Track checks).
 - [ ] **Remote GitHub PR Merge**: Branch was pushed to `origin`, merged remotely via GitHub PR (`gh pr create` + `gh pr merge --merge --delete-branch`), local `main` fast-forwarded via `git pull --ff-only`, and the worktree + Herdr space cleaned up.
