@@ -10,7 +10,9 @@
 
 </div>
 
-Murmur is a lightweight system monitor. The taskbar icon shows CPU, memory, or network speed. The detail panel and desktop widgets show CPU, memory, network, and disk status. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
+Murmur is a lightweight system monitor. The taskbar icon shows CPU, memory, or network speed. The detail panel shows CPU, GPU, memory, network, disk, and battery (when present). Desktop widgets show CPU, GPU, memory, network, and disk.
+
+Murmur lets you switch between Simplified Chinese and English live and choose `B/s` or `bps` rate units. You can also select from multiple GPUs and disk volumes, or lock a network adapter manually. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
 
 ## Download and install
 
@@ -48,6 +50,8 @@ Right-click the taskbar icon or open **Preferences** to switch styles.
 | :---: | :---: | :---: | :---: |
 | <img src="assets/tray-bars.png" width="64" alt="Dual Bars style"> | <img src="assets/tray-ring.png" width="64" alt="Concentric Rings style"> | <img src="assets/tray-load.png" width="64" alt="CPU / Memory % style"> | <img src="assets/tray-net.png" width="64" alt="Network Speed style"> |
 | Vertical CPU and memory bars | Outer CPU ring and inner memory ring | Two-line CPU and memory percentages | Two-line upload and download rates |
+
+In the 5-character **Network Speed** icon, `B/s` uses uppercase `K/M/G` and `bps` uses lowercase `k/m/g`.
 
 Taskbar load colors use rounded percentages:
 
