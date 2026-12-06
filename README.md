@@ -10,7 +10,9 @@
 
 </div>
 
-Murmur 是一款轻量级系统监控工具。任务栏图标显示 CPU、内存或网速。详情浮窗和桌面挂件显示 CPU、内存、网络与磁盘状态。Windows 官方版为单文件程序，无需管理员权限或内核驱动。macOS 预览版支持 Apple Silicon。
+Murmur 是一款轻量级系统监控工具。任务栏图标显示 CPU、内存或网速。详情浮窗显示 CPU、GPU、内存、网络、磁盘和电池（如有）。桌面挂件显示 CPU、GPU、内存、网络和磁盘。
+
+Murmur 支持简体中文与英文实时切换，以及 `B/s` 或 `bps` 网速单位。你可以在多 GPU 与多磁盘分区中选择监控目标，也可以手动锁定网卡。Windows 官方版为单文件程序，无需管理员权限或内核驱动。macOS 预览版支持 Apple Silicon。
 
 ## 下载与安装
 
@@ -42,12 +44,14 @@ xattr -dr com.apple.quarantine Murmur.app
 
 ## 图标样式
 
-右键点击任务栏图标，或在 **Preferences** 中切换样式。
+右键点击任务栏图标，或在 **偏好设置** 中切换样式。
 
-| Dual Bars（双柱） | Concentric Rings（同心环） | CPU / Memory %（负载数字） | Network Speed（实时网速） |
+| 双柱 | 同心环 | 负载数字 | 实时网速 |
 | :---: | :---: | :---: | :---: |
-| <img src="assets/tray-bars.png" width="64" alt="Dual Bars 样式"> | <img src="assets/tray-ring.png" width="64" alt="Concentric Rings 样式"> | <img src="assets/tray-load.png" width="64" alt="CPU / Memory % 样式"> | <img src="assets/tray-net.png" width="64" alt="Network Speed 样式"> |
+| <img src="assets/tray-bars.png" width="64" alt="双柱样式"> | <img src="assets/tray-ring.png" width="64" alt="同心环样式"> | <img src="assets/tray-load.png" width="64" alt="负载数字样式"> | <img src="assets/tray-net.png" width="64" alt="实时网速样式"> |
 | 左右双柱显示 CPU 与内存占用 | 外环显示 CPU，内环显示内存 | 双行像素数字显示 CPU 与内存百分比 | 双行显示实时上传与下载网速 |
+
+在 5 字符的 **实时网速** 图标中，`B/s` 使用大写 `K/M/G`，`bps` 使用小写 `k/m/g`。
 
 任务栏负载配色按四舍五入后的百分比切换：
 
