@@ -42,10 +42,19 @@ type GPUAdapterStatus struct {
 // requiring administrator privileges or vendor-specific SDK DLLs.
 //
 // Callers MUST call [GPUReader.Close] when finished so OS handles (such as
-// Windows DXGI COM interfaces and PDH queries) are released cleanly.
+// Windows DXGI COM interfaces, PDH queries, and optional NVML handles) are
+// released cleanly.
 type GPUReader interface {
 	Sample(ctx context.Context) ([]GPUAdapterStatus, error)
 	Close() error
+}
+
+// GPUActiveSetter is an optional interface implemented by [GPUReader] backends
+// that adjust sampling behavior based on whether a GPU UI surface is currently
+// visible (for example, keeping Optimus discrete GPUs asleep on Windows when
+// idle and no GPU surface is open).
+type GPUActiveSetter interface {
+	SetActive(active bool)
 }
 
 // NewGPUReader constructs the host OS [GPUReader] implementation.
@@ -114,13 +123,15 @@ func formatLUID(luid uint64) string {
 }
 
 // parsePDHGPUEngineLUID parses a Windows PDH `\GPU Engine(*)\Utilization Percentage`
-// instance name (e.g. `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`)
-// and returns the packed 64-bit adapter LUID `(uint64(high) << 32) | uint64(low)`.
+// or `\GPU Adapter Memory(*)\Dedicated Usage` instance name (e.g.
+// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D` or
+// `luid_0x00000000_0x00012345_phys_0`) and returns the packed 64-bit adapter
+// LUID `(uint64(high) << 32) | uint64(low)`.
 //
 // Implemented via pure-Go byte scanning with zero regexp dependency and zero
 // heap allocations.
 func parsePDHGPUEngineLUID(instanceName string) (uint64, bool) {
-	luid, _, ok := parsePDHGPUEngineInstance(instanceName)
+	luid, _, ok := parsePDHGPULUIDAndRest(instanceName)
 	return luid, ok
 }
 
@@ -128,6 +139,41 @@ func parsePDHGPUEngineLUID(instanceName string) (uint64, bool) {
 // engine type suffix (e.g. "3D", "Compute_0", "Copy", "VideoDecode") from a
 // Windows PDH GPU Engine counter instance name without allocating.
 func parsePDHGPUEngineInstance(instanceName string) (uint64, string, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRest(instanceName)
+	if !ok {
+		return 0, "", false
+	}
+	return luid, extractPDHEngineType(afterLow), true
+}
+
+// parsePDHGPUEngineKey parses a Windows PDH GPU Engine instance name into a
+// physical engine node key without allocating. When both `_phys_<P>` and
+// `_eng_<E>` are present, it keys by `(luid, phys, eng)` (with empty `engType`)
+// so separate physical queues sharing an `engtype` (e.g. `eng_1_engtype_Copy`
+// and `eng_2_engtype_Copy`) do not sum together. Otherwise it falls back to
+// `(luid, engType)`.
+func parsePDHGPUEngineKey(instanceName string) (pdhEngineKey, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRest(instanceName)
+	if !ok {
+		return pdhEngineKey{}, false
+	}
+	phys, hasPhys := parsePDHDecimalTag(afterLow, "_phys_")
+	eng, hasEng := parsePDHDecimalTag(afterLow, "_eng_")
+	if hasPhys && hasEng {
+		return pdhEngineKey{
+			luid:    luid,
+			phys:    phys,
+			eng:     eng,
+			hasNode: true,
+		}, true
+	}
+	return pdhEngineKey{
+		luid:    luid,
+		engType: extractPDHEngineType(afterLow),
+	}, true
+}
+
+func parsePDHGPULUIDAndRest(instanceName string) (uint64, string, bool) {
 	const token = "luid_"
 	s := instanceName
 	for len(s) > 0 {
@@ -155,11 +201,44 @@ func parsePDHGPUEngineInstance(instanceName string) (uint64, string, bool) {
 			s = rest
 			continue
 		}
-
-		engType := extractPDHEngineType(afterLow)
-		return (uint64(high) << 32) | uint64(low), engType, true
+		return (uint64(high) << 32) | uint64(low), afterLow, true
 	}
 	return 0, "", false
+}
+
+func parsePDHDecimalTag(s, tag string) (uint32, bool) {
+	for len(s) > 0 {
+		_, rest, ok := strings.Cut(s, tag)
+		if !ok {
+			return 0, false
+		}
+		val, after, ok := parseUint32DecimalSegment(rest)
+		if ok && (len(after) == 0 || after[0] == '_') {
+			return val, true
+		}
+		s = rest
+	}
+	return 0, false
+}
+
+func parseUint32DecimalSegment(s string) (uint32, string, bool) {
+	var val uint64
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		val = val*10 + uint64(c-'0')
+		if val > math.MaxUint32 {
+			return 0, "", false
+		}
+		i++
+	}
+	if i == 0 {
+		return 0, "", false
+	}
+	return uint32(val), s[i:], true
 }
 
 // parseHex32Segment parses a leading `0xHHHHHHHH` (or `0X...`) hex segment of
@@ -211,6 +290,9 @@ func extractPDHEngineType(afterLUID string) string {
 
 type pdhEngineKey struct {
 	luid    uint64
+	phys    uint32
+	eng     uint32
+	hasNode bool
 	engType string
 }
 
@@ -221,8 +303,10 @@ type pdhGPUEngineSample struct {
 
 // aggregatePDHGPUEngineSamples aggregates raw PDH GPU Engine utilization samples
 // into a single utilization percentage per adapter LUID matching Windows Task
-// Manager: sum utilization across PIDs sharing the same (LUID, engtype), then
-// take the maximum across engine types on each LUID, clamped to [0, 100].
+// Manager: sum utilization across PIDs sharing the same physical engine node
+// `(luid, phys, eng)` (falling back to `(luid, engtype)` when node indices are
+// absent), clamp each node to [0, 100], and take the maximum across nodes per
+// adapter LUID.
 func aggregatePDHGPUEngineSamples(
 	samples []pdhGPUEngineSample,
 	engineTotals map[pdhEngineKey]float64,
@@ -235,11 +319,10 @@ func aggregatePDHGPUEngineSamples(
 		if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 {
 			continue
 		}
-		luid, engType, ok := parsePDHGPUEngineInstance(sample.InstanceName)
+		key, ok := parsePDHGPUEngineKey(sample.InstanceName)
 		if !ok {
 			continue
 		}
-		key := pdhEngineKey{luid: luid, engType: engType}
 		engineTotals[key] += sample.Value
 	}
 
@@ -249,6 +332,158 @@ func aggregatePDHGPUEngineSamples(
 			luidMax[key.luid] = pct
 		}
 	}
+}
+
+type pdhGPUMemorySample struct {
+	InstanceName string
+	Bytes        uint64
+}
+
+// aggregatePDHGPUAdapterMemory aggregates raw PDH `\GPU Adapter Memory(*)`
+// samples by adapter LUID, summing across `phys_<N>` instances per LUID and
+// recording presence (including 0-byte readings) in present.
+func aggregatePDHGPUAdapterMemory(
+	samples []pdhGPUMemorySample,
+	dst map[uint64]uint64,
+	present map[uint64]bool,
+) {
+	clear(dst)
+	clear(present)
+
+	for _, s := range samples {
+		luid, ok := parsePDHGPUEngineLUID(s.InstanceName)
+		if !ok {
+			continue
+		}
+		if present != nil {
+			present[luid] = true
+		}
+		if dst != nil {
+			if math.MaxUint64-dst[luid] < s.Bytes {
+				dst[luid] = math.MaxUint64
+			} else {
+				dst[luid] += s.Bytes
+			}
+		}
+	}
+}
+
+type dxgiPCIIdentity struct {
+	VendorID uint32
+	DeviceID uint32
+	SubSysID uint32
+	Name     string
+}
+
+type nvmlDeviceIdentity struct {
+	PCIDeviceID    uint32 // (DeviceID << 16) | VendorID
+	PCISubSystemID uint32
+	Name           string
+}
+
+// matchNVMLDevices pairs DXGI adapters against NVML device handles, returning
+// a slice of length len(dxgi) holding the matched NVML index or -1. Each NVML
+// device index is used at most once and non-NVIDIA DXGI adapters are skipped.
+func matchNVMLDevices(dxgi []dxgiPCIIdentity, nvmlDevs []nvmlDeviceIdentity) []int {
+	matches := make([]int, len(dxgi))
+	for i := range matches {
+		matches[i] = -1
+	}
+	if len(dxgi) == 0 || len(nvmlDevs) == 0 {
+		return matches
+	}
+
+	nvidiaCount := 0
+	lastNVIDIAIdx := -1
+	for i, d := range dxgi {
+		if d.VendorID == pciVendorNVIDIA {
+			nvidiaCount++
+			lastNVIDIAIdx = i
+		}
+	}
+	if nvidiaCount == 0 {
+		return matches
+	}
+	if nvidiaCount == 1 && len(nvmlDevs) == 1 {
+		matches[lastNVIDIAIdx] = 0
+		return matches
+	}
+
+	used := make([]bool, len(nvmlDevs))
+
+	// Pass 1: exact PCIDeviceID and PCISubSystemID match (in order).
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantPCI := (d.DeviceID << 16) | d.VendorID
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if dev.PCIDeviceID == wantPCI && dev.PCISubSystemID == d.SubSysID {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	// Pass 2: exact PCIDeviceID match.
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantPCI := (d.DeviceID << 16) | d.VendorID
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if dev.PCIDeviceID == wantPCI {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	// Pass 3a: case-insensitive trimmed Name equality.
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantName := strings.TrimSpace(d.Name)
+		if wantName == "" {
+			continue
+		}
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if strings.EqualFold(wantName, strings.TrimSpace(dev.Name)) {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	// Pass 3b: pair any remaining unmatched NVIDIA adapters in index order.
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		for j := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			matches[i] = j
+			used[j] = true
+			break
+		}
+	}
+
+	return matches
 }
 
 // rankGPUAdapters normalizes, sorts, and caps hardware GPU adapters to

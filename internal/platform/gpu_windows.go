@@ -3,12 +3,14 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -26,11 +28,19 @@ const (
 	pdhErrorSuccess     uint32 = 0x00000000
 	pdhMoreData         uint32 = 0x800007D2
 	pdhFmtDouble        uint32 = 0x00000200
+	pdhFmtLarge         uint32 = 0x00000400
 	pdhCStatusValidData uint32 = 0x00000000
 	pdhCStatusNewData   uint32 = 0x00000001
 	pdhMaxBufferBytes   uint32 = 4 << 20 // 4 MiB safety cap
 
-	pdhGPUEngineCounterPath = `\GPU Engine(*)\Utilization Percentage`
+	pdhGPUEngineCounterPath    = `\GPU Engine(*)\Utilization Percentage`
+	pdhGPUAdapterDedicatedPath = `\GPU Adapter Memory(*)\Dedicated Usage`
+	pdhGPUAdapterSharedPath    = `\GPU Adapter Memory(*)\Shared Usage`
+
+	// NVML constants.
+	nvmlSuccess          uint32 = 0
+	nvmlMaxDevices       uint32 = 16
+	nvmlDeviceNameBufLen        = 96
 )
 
 var (
@@ -43,6 +53,17 @@ var (
 	procPdhCollectQueryData          = pdhDLL.NewProc("PdhCollectQueryData")
 	procPdhGetFormattedCounterArrayW = pdhDLL.NewProc("PdhGetFormattedCounterArrayW")
 	procPdhCloseQuery                = pdhDLL.NewProc("PdhCloseQuery")
+
+	nvmlDLL                           = windows.NewLazySystemDLL("nvml.dll")
+	procNVMLInitV2                    = nvmlDLL.NewProc("nvmlInit_v2")
+	procNVMLShutdown                  = nvmlDLL.NewProc("nvmlShutdown")
+	procNVMLDeviceGetCountV2          = nvmlDLL.NewProc("nvmlDeviceGetCount_v2")
+	procNVMLDeviceGetHandleByIndexV2  = nvmlDLL.NewProc("nvmlDeviceGetHandleByIndex_v2")
+	procNVMLDeviceGetPciInfoV3        = nvmlDLL.NewProc("nvmlDeviceGetPciInfo_v3")
+	procNVMLDeviceGetPciInfo          = nvmlDLL.NewProc("nvmlDeviceGetPciInfo")
+	procNVMLDeviceGetName             = nvmlDLL.NewProc("nvmlDeviceGetName")
+	procNVMLDeviceGetUtilizationRates = nvmlDLL.NewProc("nvmlDeviceGetUtilizationRates")
+	procNVMLDeviceGetMemoryInfo       = nvmlDLL.NewProc("nvmlDeviceGetMemoryInfo")
 
 	// IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}.
 	iidIDXGIFactory1 = windows.GUID{
@@ -169,7 +190,46 @@ type pdhFmtCounterValueItemW struct {
 	FmtValue pdhFmtCounterValue
 }
 
-// Compile-time ABI size and vtable slot guards for DXGI and PDH structs.
+// pdhFmtCounterValueLarge matches PDH_FMT_COUNTERVALUE (pdh.h) with largeValue
+// (int64) union member: 16 bytes.
+type pdhFmtCounterValueLarge struct {
+	CStatus    uint32
+	_          uint32
+	LargeValue int64
+}
+
+// pdhFmtCounterValueItemLargeW matches PDH_FMT_COUNTERVALUE_ITEM_W (pdh.h)
+// formatted with PDH_FMT_LARGE: 24 bytes on 64-bit Windows.
+type pdhFmtCounterValueItemLargeW struct {
+	Name     *uint16
+	FmtValue pdhFmtCounterValueLarge
+}
+
+// nvmlUtilization matches nvmlUtilization_t (nvml.h): 8 bytes.
+type nvmlUtilization struct {
+	GPU    uint32
+	Memory uint32
+}
+
+// nvmlMemory matches nvmlMemory_t (nvml.h): 24 bytes.
+type nvmlMemory struct {
+	Total uint64
+	Free  uint64
+	Used  uint64
+}
+
+// nvmlPciInfo matches nvmlPciInfo_t (nvml.h): 68 bytes.
+type nvmlPciInfo struct {
+	BusIDLegacy    [16]byte
+	Domain         uint32
+	Bus            uint32
+	Device         uint32
+	PCIDeviceID    uint32
+	PCISubSystemID uint32
+	BusID          [32]byte
+}
+
+// Compile-time ABI size and vtable slot guards for DXGI, PDH, and NVML structs.
 const (
 	ptrSize = unsafe.Sizeof(uintptr(0))
 
@@ -192,6 +252,25 @@ const (
 	expectedPDHItemWSize = ptrSize + 16
 	_                    = uint(expectedPDHItemWSize - unsafe.Sizeof(pdhFmtCounterValueItemW{}))
 	_                    = uint(unsafe.Sizeof(pdhFmtCounterValueItemW{}) - expectedPDHItemWSize)
+
+	_ = uint(16 - unsafe.Sizeof(pdhFmtCounterValueLarge{}))
+	_ = uint(unsafe.Sizeof(pdhFmtCounterValueLarge{}) - 16)
+
+	_ = uint(expectedPDHItemWSize - unsafe.Sizeof(pdhFmtCounterValueItemLargeW{}))
+	_ = uint(unsafe.Sizeof(pdhFmtCounterValueItemLargeW{}) - expectedPDHItemWSize)
+
+	_ = uint(8 - unsafe.Sizeof(nvmlUtilization{}))
+	_ = uint(unsafe.Sizeof(nvmlUtilization{}) - 8)
+
+	_ = uint(24 - unsafe.Sizeof(nvmlMemory{}))
+	_ = uint(unsafe.Sizeof(nvmlMemory{}) - 24)
+
+	_ = uint(68 - unsafe.Sizeof(nvmlPciInfo{}))
+	_ = uint(unsafe.Sizeof(nvmlPciInfo{}) - 68)
+	_ = uint(28 - unsafe.Offsetof(nvmlPciInfo{}.PCIDeviceID))
+	_ = uint(unsafe.Offsetof(nvmlPciInfo{}.PCIDeviceID) - 28)
+	_ = uint(32 - unsafe.Offsetof(nvmlPciInfo{}.PCISubSystemID))
+	_ = uint(unsafe.Offsetof(nvmlPciInfo{}.PCISubSystemID) - 32)
 
 	// COM vtable slot guards.
 	_ = uint(12*ptrSize - unsafe.Offsetof(dxgiFactory1Vtbl{}.EnumAdapters1))
@@ -302,28 +381,45 @@ type cachedDXGIAdapter struct {
 	luid           uint64
 	id             string
 	name           string
+	vendorID       uint32
+	deviceID       uint32
+	subSysID       uint32
 	vramTotalBytes uint64
 	isDiscrete     bool
 	adapter3       *iDXGIAdapter3
+	nvmlHandle     uintptr
 }
 
 type windowsGPUReader struct {
 	mu     sync.Mutex
 	closed bool
+	active atomic.Bool
 
 	dxgiFactory *iDXGIFactory1
 	adapters    []cachedDXGIAdapter
 
-	pdhQuery         uintptr
-	pdhCounter       uintptr
-	pdhPrimed        bool
-	pdhInitFailed    bool
-	pdhBuf           []uint64 // 8-byte aligned reusable buffer for PdhGetFormattedCounterArrayW
-	pdhEngineSum     map[pdhEngineKey]float64
-	pdhLUIDUtil      map[uint64]float32
-	resultScratch    []GPUAdapterStatus
-	pdhSampleScratch []pdhGPUEngineSample
+	pdhQuery            uintptr
+	pdhCounter          uintptr
+	pdhDedicatedCounter uintptr
+	pdhSharedCounter    uintptr
+	pdhPrimed           bool
+	pdhInitFailed       bool
+	pdhBuf              []uint64 // 8-byte aligned reusable buffer for PdhGetFormattedCounterArrayW
+	pdhEngineSum        map[pdhEngineKey]float64
+	pdhLUIDUtil         map[uint64]float32
+	pdhDedicatedBytes   map[uint64]uint64
+	pdhSharedBytes      map[uint64]uint64
+	pdhHasDedicated     map[uint64]bool
+	pdhHasShared        map[uint64]bool
+	resultScratch       []GPUAdapterStatus
+	pdhSampleScratch    []pdhGPUEngineSample
+	pdhMemSampleScratch []pdhGPUMemorySample
+
+	nvmlInitialized bool
+	nvmlInitFailed  bool
 }
+
+var _ GPUActiveSetter = (*windowsGPUReader)(nil)
 
 func platformGPUDemandGated() bool {
 	return false
@@ -331,9 +427,17 @@ func platformGPUDemandGated() bool {
 
 func newPlatformGPUReader() GPUReader {
 	return &windowsGPUReader{
-		pdhEngineSum: make(map[pdhEngineKey]float64, 32),
-		pdhLUIDUtil:  make(map[uint64]float32, MaxGPUs),
+		pdhEngineSum:      make(map[pdhEngineKey]float64, 32),
+		pdhLUIDUtil:       make(map[uint64]float32, MaxGPUs),
+		pdhDedicatedBytes: make(map[uint64]uint64, MaxGPUs),
+		pdhSharedBytes:    make(map[uint64]uint64, MaxGPUs),
+		pdhHasDedicated:   make(map[uint64]bool, MaxGPUs),
+		pdhHasShared:      make(map[uint64]bool, MaxGPUs),
 	}
+}
+
+func (r *windowsGPUReader) SetActive(active bool) {
+	r.active.Store(active)
 }
 
 func (r *windowsGPUReader) Sample(ctx context.Context) ([]GPUAdapterStatus, error) {
@@ -358,16 +462,47 @@ func (r *windowsGPUReader) Sample(ctx context.Context) ([]GPUAdapterStatus, erro
 		return nil, nil
 	}
 
-	r.samplePDHUtilLocked()
+	r.samplePDHLocked()
 
 	r.resultScratch = r.resultScratch[:0]
 	for i := range r.adapters {
 		a := &r.adapters[i]
-		var vramUsed, sharedUsed uint64
-		if a.adapter3 != nil {
-			if localInfo, ok := a.adapter3.queryVideoMemoryInfo(dxgiMemorySegmentLocal); ok {
-				vramUsed = localInfo.CurrentUsage
+		utilPct := r.pdhLUIDUtil[a.luid]
+		vramTotal := a.vramTotalBytes
+		var vramUsed uint64
+		gotVRAMUsed := false
+
+		// Optimus sleep protection: only initialize and query NVML on an NVIDIA
+		// adapter when a GPU UI surface is visible or PDH already sees activity.
+		if a.vendorID == pciVendorNVIDIA && (r.active.Load() || utilPct > 0) {
+			if r.ensureNVMLLocked() && a.nvmlHandle != 0 {
+				if nvmlUtil, ok := queryNVMLUtilization(a.nvmlHandle); ok {
+					utilPct = clampGPUPercent(float32(nvmlUtil.GPU))
+				}
+				if nvmlMem, ok := queryNVMLMemory(a.nvmlHandle); ok {
+					vramUsed = nvmlMem.Used
+					gotVRAMUsed = true
+					if nvmlMem.Total > 0 {
+						vramTotal = nvmlMem.Total
+					}
+				}
 			}
+		}
+
+		if !gotVRAMUsed {
+			if r.pdhHasDedicated[a.luid] {
+				vramUsed = r.pdhDedicatedBytes[a.luid]
+			} else if a.adapter3 != nil {
+				if localInfo, ok := a.adapter3.queryVideoMemoryInfo(dxgiMemorySegmentLocal); ok {
+					vramUsed = localInfo.CurrentUsage
+				}
+			}
+		}
+
+		var sharedUsed uint64
+		if r.pdhHasShared[a.luid] {
+			sharedUsed = r.pdhSharedBytes[a.luid]
+		} else if a.adapter3 != nil {
 			if nonLocalInfo, ok := a.adapter3.queryVideoMemoryInfo(dxgiMemorySegmentNonLocal); ok {
 				sharedUsed = nonLocalInfo.CurrentUsage
 			}
@@ -376,9 +511,9 @@ func (r *windowsGPUReader) Sample(ctx context.Context) ([]GPUAdapterStatus, erro
 		r.resultScratch = append(r.resultScratch, GPUAdapterStatus{
 			ID:              a.id,
 			Name:            a.name,
-			UtilPercent:     r.pdhLUIDUtil[a.luid],
+			UtilPercent:     utilPct,
 			VRAMUsedBytes:   vramUsed,
-			VRAMTotalBytes:  a.vramTotalBytes,
+			VRAMTotalBytes:  vramTotal,
 			SharedUsedBytes: sharedUsed,
 			IsDiscrete:      a.isDiscrete,
 			Valid:           true,
@@ -393,6 +528,7 @@ func (r *windowsGPUReader) Close() error {
 	defer r.mu.Unlock()
 
 	r.closed = true
+	r.releaseNVMLLocked()
 	r.releaseDXGILocked()
 	r.releasePDHLocked()
 	return nil
@@ -402,9 +538,11 @@ func (r *windowsGPUReader) ensureAdaptersLocked() error {
 	if r.dxgiFactory != nil && r.dxgiFactory.isCurrent() {
 		return nil
 	}
+	r.releaseNVMLLocked()
 	r.releaseDXGILocked()
 	r.releasePDHLocked()
 	r.pdhInitFailed = false
+	r.nvmlInitFailed = false
 
 	if err := procCreateDXGIFactory1.Find(); err != nil {
 		return fmt.Errorf("resolve dxgi!CreateDXGIFactory1: %w", err)
@@ -472,6 +610,9 @@ func (r *windowsGPUReader) ensureAdaptersLocked() error {
 			luid:           luid,
 			id:             id,
 			name:           name,
+			vendorID:       desc.VendorId,
+			deviceID:       desc.DeviceId,
+			subSysID:       desc.SubSysId,
 			vramTotalBytes: vramTotal,
 			isDiscrete:     discrete,
 			adapter3:       adapter3,
@@ -513,7 +654,7 @@ func (r *windowsGPUReader) releaseDXGILocked() {
 }
 
 func (r *windowsGPUReader) ensurePDHLocked() bool {
-	if r.pdhQuery != 0 && r.pdhCounter != 0 {
+	if r.pdhQuery != 0 && (r.pdhCounter != 0 || r.pdhDedicatedCounter != 0 || r.pdhSharedCounter != 0) {
 		return true
 	}
 	if r.pdhInitFailed {
@@ -552,15 +693,30 @@ func (r *windowsGPUReader) ensurePDHLocked() bool {
 		return false
 	}
 
-	pathUTF16, err := windows.UTF16PtrFromString(pdhGPUEngineCounterPath)
-	if err != nil {
+	engCounter := addPDHEnglishCounter(query, pdhGPUEngineCounterPath)
+	dedCounter := addPDHEnglishCounter(query, pdhGPUAdapterDedicatedPath)
+	shrCounter := addPDHEnglishCounter(query, pdhGPUAdapterSharedPath)
+	if engCounter == 0 && dedCounter == 0 && shrCounter == 0 {
 		_, _, _ = syscall.SyscallN(procPdhCloseQuery.Addr(), query)
 		r.pdhInitFailed = true
 		return false
 	}
 
+	r.pdhQuery = query
+	r.pdhCounter = engCounter
+	r.pdhDedicatedCounter = dedCounter
+	r.pdhSharedCounter = shrCounter
+	r.pdhPrimed = false
+	return true
+}
+
+func addPDHEnglishCounter(query uintptr, path string) uintptr {
+	pathUTF16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0
+	}
 	var counter uintptr
-	st, _, _ = syscall.SyscallN(
+	st, _, _ := syscall.SyscallN(
 		procPdhAddEnglishCounterW.Addr(),
 		query,
 		uintptr(unsafe.Pointer(pathUTF16)),
@@ -569,19 +725,17 @@ func (r *windowsGPUReader) ensurePDHLocked() bool {
 	)
 	runtime.KeepAlive(pathUTF16)
 	if uint32(st) != pdhErrorSuccess || counter == 0 {
-		_, _, _ = syscall.SyscallN(procPdhCloseQuery.Addr(), query)
-		r.pdhInitFailed = true
-		return false
+		return 0
 	}
-
-	r.pdhQuery = query
-	r.pdhCounter = counter
-	r.pdhPrimed = false
-	return true
+	return counter
 }
 
-func (r *windowsGPUReader) samplePDHUtilLocked() {
+func (r *windowsGPUReader) samplePDHLocked() {
 	clear(r.pdhLUIDUtil)
+	clear(r.pdhDedicatedBytes)
+	clear(r.pdhSharedBytes)
+	clear(r.pdhHasDedicated)
+	clear(r.pdhHasShared)
 	if !r.ensurePDHLocked() {
 		return
 	}
@@ -590,58 +744,27 @@ func (r *windowsGPUReader) samplePDHUtilLocked() {
 	if uint32(st) != pdhErrorSuccess {
 		return
 	}
+
+	// Adapter memory counters are point-in-time values valid on every collect,
+	// including the first tick before rate counters have a baseline.
+	if r.pdhDedicatedCounter != 0 {
+		r.readPDHMemoryCounterLocked(r.pdhDedicatedCounter, r.pdhDedicatedBytes, r.pdhHasDedicated)
+	}
+	if r.pdhSharedCounter != 0 {
+		r.readPDHMemoryCounterLocked(r.pdhSharedCounter, r.pdhSharedBytes, r.pdhHasShared)
+	}
+
+	if r.pdhCounter == 0 {
+		return
+	}
 	if !r.pdhPrimed {
 		// First PDH collect establishes the rate-counter baseline.
 		r.pdhPrimed = true
 		return
 	}
 
-	var bufSize uint32
-	var itemCount uint32
-	if len(r.pdhBuf) > 0 {
-		bufSize = uint32(len(r.pdhBuf) * 8)
-		st, _, _ = syscall.SyscallN(
-			procPdhGetFormattedCounterArrayW.Addr(),
-			r.pdhCounter,
-			uintptr(pdhFmtDouble),
-			uintptr(unsafe.Pointer(&bufSize)),
-			uintptr(unsafe.Pointer(&itemCount)),
-			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
-		)
-	} else {
-		st, _, _ = syscall.SyscallN(
-			procPdhGetFormattedCounterArrayW.Addr(),
-			r.pdhCounter,
-			uintptr(pdhFmtDouble),
-			uintptr(unsafe.Pointer(&bufSize)),
-			uintptr(unsafe.Pointer(&itemCount)),
-			0,
-		)
-	}
-
-	if uint32(st) == pdhMoreData {
-		if bufSize == 0 || bufSize > pdhMaxBufferBytes {
-			return
-		}
-		words := (int(bufSize) + 7) / 8
-		if cap(r.pdhBuf) >= words {
-			r.pdhBuf = r.pdhBuf[:words]
-		} else {
-			r.pdhBuf = make([]uint64, words)
-		}
-		bufSize = uint32(len(r.pdhBuf) * 8)
-		itemCount = 0
-		st, _, _ = syscall.SyscallN(
-			procPdhGetFormattedCounterArrayW.Addr(),
-			r.pdhCounter,
-			uintptr(pdhFmtDouble),
-			uintptr(unsafe.Pointer(&bufSize)),
-			uintptr(unsafe.Pointer(&itemCount)),
-			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
-		)
-	}
-
-	if uint32(st) != pdhErrorSuccess || itemCount == 0 || len(r.pdhBuf) == 0 {
+	itemCount := r.readPDHCounterArrayLocked(r.pdhCounter, pdhFmtDouble)
+	if itemCount == 0 || len(r.pdhBuf) == 0 {
 		return
 	}
 
@@ -670,6 +793,100 @@ func (r *windowsGPUReader) samplePDHUtilLocked() {
 	runtime.KeepAlive(r.pdhBuf)
 
 	aggregatePDHGPUEngineSamples(r.pdhSampleScratch, r.pdhEngineSum, r.pdhLUIDUtil)
+	clear(r.pdhSampleScratch)
+	r.pdhSampleScratch = r.pdhSampleScratch[:0]
+}
+
+func (r *windowsGPUReader) readPDHMemoryCounterLocked(
+	counter uintptr,
+	dst map[uint64]uint64,
+	present map[uint64]bool,
+) {
+	itemCount := r.readPDHCounterArrayLocked(counter, pdhFmtLarge)
+	if itemCount == 0 || len(r.pdhBuf) == 0 {
+		return
+	}
+
+	maxItems := uint32((len(r.pdhBuf) * 8) / int(unsafe.Sizeof(pdhFmtCounterValueItemLargeW{})))
+	count := min(itemCount, maxItems)
+	items := unsafe.Slice((*pdhFmtCounterValueItemLargeW)(unsafe.Pointer(&r.pdhBuf[0])), count)
+
+	r.pdhMemSampleScratch = r.pdhMemSampleScratch[:0]
+	for i := range items {
+		item := items[i]
+		if item.Name == nil {
+			continue
+		}
+		if item.FmtValue.CStatus != pdhCStatusValidData && item.FmtValue.CStatus != pdhCStatusNewData {
+			continue
+		}
+		var b uint64
+		if item.FmtValue.LargeValue > 0 {
+			b = uint64(item.FmtValue.LargeValue)
+		}
+		r.pdhMemSampleScratch = append(r.pdhMemSampleScratch, pdhGPUMemorySample{
+			InstanceName: windows.UTF16PtrToString(item.Name),
+			Bytes:        b,
+		})
+	}
+	runtime.KeepAlive(r.pdhBuf)
+
+	aggregatePDHGPUAdapterMemory(r.pdhMemSampleScratch, dst, present)
+	clear(r.pdhMemSampleScratch)
+	r.pdhMemSampleScratch = r.pdhMemSampleScratch[:0]
+}
+
+func (r *windowsGPUReader) readPDHCounterArrayLocked(counter uintptr, format uint32) uint32 {
+	var bufSize uint32
+	var itemCount uint32
+	var st uintptr
+	if len(r.pdhBuf) > 0 {
+		bufSize = uint32(len(r.pdhBuf) * 8)
+		st, _, _ = syscall.SyscallN(
+			procPdhGetFormattedCounterArrayW.Addr(),
+			counter,
+			uintptr(format),
+			uintptr(unsafe.Pointer(&bufSize)),
+			uintptr(unsafe.Pointer(&itemCount)),
+			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
+		)
+	} else {
+		st, _, _ = syscall.SyscallN(
+			procPdhGetFormattedCounterArrayW.Addr(),
+			counter,
+			uintptr(format),
+			uintptr(unsafe.Pointer(&bufSize)),
+			uintptr(unsafe.Pointer(&itemCount)),
+			0,
+		)
+	}
+
+	if uint32(st) == pdhMoreData {
+		if bufSize == 0 || bufSize > pdhMaxBufferBytes {
+			return 0
+		}
+		words := (int(bufSize) + 7) / 8
+		if cap(r.pdhBuf) >= words {
+			r.pdhBuf = r.pdhBuf[:words]
+		} else {
+			r.pdhBuf = make([]uint64, words)
+		}
+		bufSize = uint32(len(r.pdhBuf) * 8)
+		itemCount = 0
+		st, _, _ = syscall.SyscallN(
+			procPdhGetFormattedCounterArrayW.Addr(),
+			counter,
+			uintptr(format),
+			uintptr(unsafe.Pointer(&bufSize)),
+			uintptr(unsafe.Pointer(&itemCount)),
+			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
+		)
+	}
+
+	if uint32(st) != pdhErrorSuccess {
+		return 0
+	}
+	return itemCount
 }
 
 func (r *windowsGPUReader) releasePDHLocked() {
@@ -680,6 +897,178 @@ func (r *windowsGPUReader) releasePDHLocked() {
 		r.pdhQuery = 0
 	}
 	r.pdhCounter = 0
+	r.pdhDedicatedCounter = 0
+	r.pdhSharedCounter = 0
 	r.pdhPrimed = false
 	r.pdhBuf = nil
+	clear(r.pdhLUIDUtil)
+	clear(r.pdhDedicatedBytes)
+	clear(r.pdhSharedBytes)
+	clear(r.pdhHasDedicated)
+	clear(r.pdhHasShared)
+}
+
+func (r *windowsGPUReader) ensureNVMLLocked() bool {
+	if r.nvmlInitialized {
+		return true
+	}
+	if r.nvmlInitFailed {
+		return false
+	}
+
+	for _, proc := range []*windows.LazyProc{
+		procNVMLInitV2,
+		procNVMLShutdown,
+		procNVMLDeviceGetCountV2,
+		procNVMLDeviceGetHandleByIndexV2,
+		procNVMLDeviceGetUtilizationRates,
+		procNVMLDeviceGetMemoryInfo,
+	} {
+		if err := proc.Find(); err != nil {
+			r.nvmlInitFailed = true
+			return false
+		}
+	}
+
+	st, _, _ := syscall.SyscallN(procNVMLInitV2.Addr())
+	if uint32(st) != nvmlSuccess {
+		r.nvmlInitFailed = true
+		return false
+	}
+	r.nvmlInitialized = true
+
+	var count uint32
+	st, _, _ = syscall.SyscallN(
+		procNVMLDeviceGetCountV2.Addr(),
+		uintptr(unsafe.Pointer(&count)),
+	)
+	if uint32(st) != nvmlSuccess || count == 0 {
+		return true
+	}
+	count = min(count, nvmlMaxDevices)
+
+	hasPCIv3 := procNVMLDeviceGetPciInfoV3.Find() == nil
+	hasPCI := procNVMLDeviceGetPciInfo.Find() == nil
+	hasName := procNVMLDeviceGetName.Find() == nil
+
+	handles := make([]uintptr, 0, count)
+	nvmlDevs := make([]nvmlDeviceIdentity, 0, count)
+	for i := range count {
+		var handle uintptr
+		st, _, _ = syscall.SyscallN(
+			procNVMLDeviceGetHandleByIndexV2.Addr(),
+			uintptr(i),
+			uintptr(unsafe.Pointer(&handle)),
+		)
+		if uint32(st) != nvmlSuccess || handle == 0 {
+			continue
+		}
+
+		var pci nvmlPciInfo
+		pciOK := false
+		if hasPCIv3 {
+			st, _, _ = syscall.SyscallN(
+				procNVMLDeviceGetPciInfoV3.Addr(),
+				handle,
+				uintptr(unsafe.Pointer(&pci)),
+			)
+			runtime.KeepAlive(&pci)
+			pciOK = uint32(st) == nvmlSuccess
+		}
+		if !pciOK && hasPCI {
+			pci = nvmlPciInfo{}
+			st, _, _ = syscall.SyscallN(
+				procNVMLDeviceGetPciInfo.Addr(),
+				handle,
+				uintptr(unsafe.Pointer(&pci)),
+			)
+			runtime.KeepAlive(&pci)
+			pciOK = uint32(st) == nvmlSuccess
+		}
+		if !pciOK {
+			pci = nvmlPciInfo{}
+		}
+
+		var name string
+		if hasName {
+			var nameBuf [nvmlDeviceNameBufLen]byte
+			st, _, _ = syscall.SyscallN(
+				procNVMLDeviceGetName.Addr(),
+				handle,
+				uintptr(unsafe.Pointer(&nameBuf[0])),
+				uintptr(len(nameBuf)),
+			)
+			runtime.KeepAlive(&nameBuf)
+			if uint32(st) == nvmlSuccess {
+				name = cStringFromBytes(nameBuf[:])
+			}
+		}
+
+		handles = append(handles, handle)
+		nvmlDevs = append(nvmlDevs, nvmlDeviceIdentity{
+			PCIDeviceID:    pci.PCIDeviceID,
+			PCISubSystemID: pci.PCISubSystemID,
+			Name:           name,
+		})
+	}
+
+	dxgiIDs := make([]dxgiPCIIdentity, len(r.adapters))
+	for i := range r.adapters {
+		a := &r.adapters[i]
+		dxgiIDs[i] = dxgiPCIIdentity{
+			VendorID: a.vendorID,
+			DeviceID: a.deviceID,
+			SubSysID: a.subSysID,
+			Name:     a.name,
+		}
+	}
+
+	matched := matchNVMLDevices(dxgiIDs, nvmlDevs)
+	for i, nvmlIdx := range matched {
+		if nvmlIdx >= 0 && nvmlIdx < len(handles) {
+			r.adapters[i].nvmlHandle = handles[nvmlIdx]
+		}
+	}
+	return true
+}
+
+func (r *windowsGPUReader) releaseNVMLLocked() {
+	for i := range r.adapters {
+		r.adapters[i].nvmlHandle = 0
+	}
+	if r.nvmlInitialized {
+		if procNVMLShutdown.Find() == nil {
+			_, _, _ = syscall.SyscallN(procNVMLShutdown.Addr())
+		}
+		r.nvmlInitialized = false
+	}
+}
+
+func queryNVMLUtilization(handle uintptr) (nvmlUtilization, bool) {
+	var util nvmlUtilization
+	st, _, _ := syscall.SyscallN(
+		procNVMLDeviceGetUtilizationRates.Addr(),
+		handle,
+		uintptr(unsafe.Pointer(&util)),
+	)
+	runtime.KeepAlive(&util)
+	return util, uint32(st) == nvmlSuccess
+}
+
+func queryNVMLMemory(handle uintptr) (nvmlMemory, bool) {
+	var mem nvmlMemory
+	st, _, _ := syscall.SyscallN(
+		procNVMLDeviceGetMemoryInfo.Addr(),
+		handle,
+		uintptr(unsafe.Pointer(&mem)),
+	)
+	runtime.KeepAlive(&mem)
+	return mem, uint32(st) == nvmlSuccess
+}
+
+func cStringFromBytes(b []byte) string {
+	if idx := bytes.IndexByte(b, 0); idx >= 0 {
+		b = b[:idx]
+	}
+	return strings.TrimSpace(string(b))
 }

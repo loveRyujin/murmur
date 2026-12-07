@@ -298,6 +298,42 @@ func (r *raceCheckGPUReader) Close() error {
 	return nil
 }
 
+type activeTrackingGPUReader struct {
+	stubGPUReader
+	activeCalls []bool
+}
+
+func (r *activeTrackingGPUReader) SetActive(active bool) {
+	r.mu.Lock()
+	r.activeCalls = append(r.activeCalls, active)
+	r.mu.Unlock()
+}
+
+func TestGPUProbe_ForwardsActiveStateToGPUActiveSetter(t *testing.T) {
+	t.Parallel()
+
+	reader := &activeTrackingGPUReader{}
+	probe := collector.NewGPUProbeWithDemandGating(reader, false)
+
+	probe.SetActive(true)
+	probe.SetActive(false)
+	probe.SetActive(true)
+
+	reader.mu.Lock()
+	got := append([]bool(nil), reader.activeCalls...)
+	reader.mu.Unlock()
+
+	want := []bool{false, true, false, true}
+	if len(got) != len(want) {
+		t.Fatalf("SetActive calls = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SetActive calls = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestGPUProbe_ConcurrentCollectAndCloseRaceFree(t *testing.T) {
 	t.Parallel()
 

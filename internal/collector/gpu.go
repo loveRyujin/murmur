@@ -55,10 +55,14 @@ func NewGPUProbeWithDemandGating(reader platform.GPUReader, demandGated bool) *G
 	if reader == nil {
 		reader = platform.NewGPUReader()
 	}
-	return &GPUProbe{
+	p := &GPUProbe{
 		reader:      reader,
 		demandGated: demandGated,
 	}
+	if setter, ok := p.reader.(platform.GPUActiveSetter); ok {
+		setter.SetActive(false)
+	}
+	return p
 }
 
 // SetPinnedGPU sets the preferred GPU adapter identifier ("" = Auto, preferring
@@ -80,9 +84,14 @@ func (p *GPUProbe) PinnedGPU() string {
 
 // SetActive toggles whether a GPU consumer surface (details panel, GPU widget,
 // or preferences) is currently visible. On demand-gated hosts (macOS), setting
-// active=false skips spawning ioreg until a GPU surface is shown again.
+// active=false skips spawning ioreg until a GPU surface is shown again. When
+// the underlying reader implements [platform.GPUActiveSetter] (such as Windows
+// NVML Optimus sleep gating), the active state is forwarded immediately.
 func (p *GPUProbe) SetActive(enabled bool) {
 	p.active.Store(enabled)
+	if setter, ok := p.reader.(platform.GPUActiveSetter); ok {
+		setter.SetActive(enabled)
+	}
 }
 
 // Active reports the current demand-gating active flag.
