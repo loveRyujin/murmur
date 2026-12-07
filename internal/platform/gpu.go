@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 const (
@@ -53,6 +54,10 @@ type GPUReader interface {
 // that adjust sampling behavior based on whether a GPU UI surface is currently
 // visible (for example, keeping Optimus discrete GPUs asleep on Windows when
 // idle and no GPU surface is open).
+//
+// Callers invoke SetActive concurrently from the UI thread without holding
+// [GPUProbe]'s reader mutex; implementations MUST be lock-free and
+// concurrency-safe (for example backed by [sync/atomic.Bool]).
 type GPUActiveSetter interface {
 	SetActive(active bool)
 }
@@ -239,6 +244,216 @@ func parseUint32DecimalSegment(s string) (uint32, string, bool) {
 		return 0, "", false
 	}
 	return uint32(val), s[i:], true
+}
+
+// parsePDHGPUEngineLUIDUTF16 parses a NUL-trimmed UTF-16 Windows PDH GPU
+// counter instance name directly without allocating a Go string and returns
+// the packed 64-bit adapter LUID `(uint64(high) << 32) | uint64(low)`.
+func parsePDHGPUEngineLUIDUTF16(u16 []uint16) (uint64, bool) {
+	luid, _, ok := parsePDHGPULUIDAndRestUTF16(u16)
+	return luid, ok
+}
+
+// parsePDHGPUEngineKeyUTF16 parses a NUL-trimmed UTF-16 Windows PDH GPU Engine
+// instance name into a physical engine node key directly without allocating.
+// When both `_phys_<P>` and `_eng_<E>` are present, it keys by `(luid, phys, eng)`
+// with 0 heap allocations. When `_phys_`/`_eng_` are absent and `_engtype_` is
+// present, it falls back cleanly to `(luid, engType)`.
+func parsePDHGPUEngineKeyUTF16(u16 []uint16) (pdhEngineKey, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRestUTF16(u16)
+	if !ok {
+		return pdhEngineKey{}, false
+	}
+	phys, hasPhys := parsePDHDecimalTagUTF16(afterLow, "_phys_")
+	eng, hasEng := parsePDHDecimalTagUTF16(afterLow, "_eng_")
+	if hasPhys && hasEng {
+		return pdhEngineKey{
+			luid:    luid,
+			phys:    phys,
+			eng:     eng,
+			hasNode: true,
+		}, true
+	}
+	return pdhEngineKey{
+		luid:    luid,
+		engType: extractPDHEngineTypeUTF16(afterLow),
+	}, true
+}
+
+func parsePDHGPULUIDAndRestUTF16(u16 []uint16) (uint64, []uint16, bool) {
+	const token = "luid_"
+	s := u16
+	for len(s) > 0 {
+		idx := indexASCIIInUTF16(s, token)
+		if idx < 0 {
+			return 0, nil, false
+		}
+		if idx > 0 && s[idx-1] != '_' {
+			s = s[idx+len(token):]
+			continue
+		}
+		rest := s[idx+len(token):]
+		high, afterHigh, ok := parseHex32SegmentUTF16(rest)
+		if !ok || len(afterHigh) == 0 || afterHigh[0] != '_' {
+			s = rest
+			continue
+		}
+		low, afterLow, ok := parseHex32SegmentUTF16(afterHigh[1:])
+		if !ok {
+			s = rest
+			continue
+		}
+		if len(afterLow) > 0 && afterLow[0] != '_' {
+			s = rest
+			continue
+		}
+		return (uint64(high) << 32) | uint64(low), afterLow, true
+	}
+	return 0, nil, false
+}
+
+func indexASCIIInUTF16(u16 []uint16, needle string) int {
+	n := len(needle)
+	if n == 0 {
+		return 0
+	}
+	limit := len(u16) - n
+	if limit < 0 {
+		return -1
+	}
+	first := uint16(needle[0])
+	for i := 0; i <= limit; i++ {
+		if u16[i] != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			if u16[i+j] != uint16(needle[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseHex32SegmentUTF16(u16 []uint16) (uint32, []uint16, bool) {
+	if len(u16) < 3 || u16[0] != '0' || (u16[1] != 'x' && u16[1] != 'X') {
+		return 0, nil, false
+	}
+	i := 2
+	var val uint32
+	digits := 0
+	for i < len(u16) {
+		c := u16[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			if digits == 0 {
+				return 0, nil, false
+			}
+			return val, u16[i:], true
+		}
+		digits++
+		if digits > 8 {
+			return 0, nil, false
+		}
+		val = (val << 4) | d
+		i++
+	}
+	if digits == 0 {
+		return 0, nil, false
+	}
+	return val, nil, true
+}
+
+func parsePDHDecimalTagUTF16(u16 []uint16, tag string) (uint32, bool) {
+	s := u16
+	for len(s) > 0 {
+		idx := indexASCIIInUTF16(s, tag)
+		if idx < 0 {
+			return 0, false
+		}
+		rest := s[idx+len(tag):]
+		val, after, ok := parseUint32DecimalSegmentUTF16(rest)
+		if ok && (len(after) == 0 || after[0] == '_') {
+			return val, true
+		}
+		s = rest
+	}
+	return 0, false
+}
+
+func parseUint32DecimalSegmentUTF16(u16 []uint16) (uint32, []uint16, bool) {
+	var val uint64
+	i := 0
+	for i < len(u16) {
+		c := u16[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		val = val*10 + uint64(c-'0')
+		if val > math.MaxUint32 {
+			return 0, nil, false
+		}
+		i++
+	}
+	if i == 0 {
+		return 0, nil, false
+	}
+	return uint32(val), u16[i:], true
+}
+
+func extractPDHEngineTypeUTF16(afterLUID []uint16) string {
+	const prefix = "_engtype_"
+	idx := indexASCIIInUTF16(afterLUID, prefix)
+	if idx < 0 {
+		return ""
+	}
+	tail := afterLUID[idx+len(prefix):]
+	if len(tail) == 0 {
+		return ""
+	}
+	// Fast-path common WDDM engine type names without allocating.
+	for _, known := range [...]string{
+		"3D",
+		"Copy",
+		"Compute",
+		"Compute_0",
+		"Compute_1",
+		"VideoDecode",
+		"VideoEncode",
+		"VideoProcessing",
+		"HighPriority3D",
+		"LegacyOverlay",
+		"GDI Render",
+	} {
+		if utf16EqualsASCII(tail, known) {
+			return known
+		}
+	}
+	return string(utf16.Decode(tail))
+}
+
+func utf16EqualsASCII(u16 []uint16, s string) bool {
+	if len(u16) != len(s) {
+		return false
+	}
+	for i := range len(s) {
+		if u16[i] != uint16(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseHex32Segment parses a leading `0xHHHHHHHH` (or `0X...`) hex segment of
@@ -447,7 +662,9 @@ func matchNVMLDevices(dxgi []dxgiPCIIdentity, nvmlDevs []nvmlDeviceIdentity) []i
 		}
 	}
 
-	// Pass 3a: case-insensitive trimmed Name equality.
+	// Pass 3: case-insensitive trimmed Name equality. Leave any still-unmatched
+	// adapters as -1 (for example TCC or vGPU configurations) rather than blindly
+	// guessing by index order and mis-attributing telemetry to the wrong GPU.
 	for i, d := range dxgi {
 		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
 			continue
@@ -465,21 +682,6 @@ func matchNVMLDevices(dxgi []dxgiPCIIdentity, nvmlDevs []nvmlDeviceIdentity) []i
 				used[j] = true
 				break
 			}
-		}
-	}
-
-	// Pass 3b: pair any remaining unmatched NVIDIA adapters in index order.
-	for i, d := range dxgi {
-		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
-			continue
-		}
-		for j := range nvmlDevs {
-			if used[j] {
-				continue
-			}
-			matches[i] = j
-			used[j] = true
-			break
 		}
 	}
 

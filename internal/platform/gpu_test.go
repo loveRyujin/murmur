@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestParsePDHGPUEngineLUID(t *testing.T) {
@@ -187,7 +188,43 @@ func TestParsePDHGPUEngineKey(t *testing.T) {
 				t.Fatalf("parsePDHGPUEngineKey(%q) = (%+v, %v), want (%+v, %v)",
 					tc.instance, got, ok, tc.want, tc.wantOK)
 			}
+			u16 := utf16.Encode([]rune(tc.instance))
+			gotU16, okU16 := parsePDHGPUEngineKeyUTF16(u16)
+			if okU16 != tc.wantOK || gotU16 != tc.want {
+				t.Fatalf("parsePDHGPUEngineKeyUTF16(%q) = (%+v, %v), want (%+v, %v)",
+					tc.instance, gotU16, okU16, tc.want, tc.wantOK)
+			}
+			gotLUID, okLUID := parsePDHGPUEngineLUIDUTF16(u16)
+			if okLUID != tc.wantOK || (tc.wantOK && gotLUID != tc.want.luid) {
+				t.Fatalf("parsePDHGPUEngineLUIDUTF16(%q) = (0x%016x, %v), want (0x%016x, %v)",
+					tc.instance, gotLUID, okLUID, tc.want.luid, tc.wantOK)
+			}
 		})
+	}
+}
+
+func TestParsePDHGPUEngineKeyUTF16_ZeroAlloc(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	u16Node := utf16.Encode([]rune("pid_1234_luid_0x00000000_0x00012345_phys_0_eng_2_engtype_Copy"))
+	u16Mem := utf16.Encode([]rune("luid_0x00000000_0x00012345_phys_0"))
+	u16Fallback := utf16.Encode([]rune("pid_99_luid_0x00000000_0x0000beef_engtype_3D"))
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		key, ok := parsePDHGPUEngineKeyUTF16(u16Node)
+		if !ok || !key.hasNode || key.luid != 0x12345 || key.phys != 0 || key.eng != 2 || key.engType != "" {
+			t.Fatal("unexpected UTF-16 key parse failure")
+		}
+		luid, ok := parsePDHGPUEngineLUIDUTF16(u16Mem)
+		if !ok || luid != 0x12345 {
+			t.Fatal("unexpected UTF-16 LUID parse failure")
+		}
+		fb, ok := parsePDHGPUEngineKeyUTF16(u16Fallback)
+		if !ok || fb.hasNode || fb.luid != 0xbeef || fb.engType != "3D" {
+			t.Fatal("unexpected UTF-16 fallback parse failure")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("UTF-16 PDH parsers allocs = %v, want 0", allocs)
 	}
 }
 
@@ -272,6 +309,25 @@ func TestAggregatePDHGPUAdapterMemory(t *testing.T) {
 	}
 }
 
+func TestAggregatePDHGPUAdapterMemory_ZeroAlloc(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	samples := []pdhGPUMemorySample{
+		{InstanceName: "luid_0x00000000_0x00012345_phys_0", Bytes: 2 << 30},
+		{InstanceName: "luid_0x00000000_0x00012345_phys_1", Bytes: 512 << 20},
+		{InstanceName: "luid_0x00000000_0x0000beef_phys_0", Bytes: 0},
+	}
+	dst := make(map[uint64]uint64, MaxGPUs)
+	present := make(map[uint64]bool, MaxGPUs)
+	aggregatePDHGPUAdapterMemory(samples, dst, present)
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		aggregatePDHGPUAdapterMemory(samples, dst, present)
+	})
+	if allocs != 0 {
+		t.Fatalf("aggregatePDHGPUAdapterMemory allocs = %v, want 0", allocs)
+	}
+}
+
 func TestMatchNVMLDevices(t *testing.T) {
 	t.Parallel()
 
@@ -307,7 +363,7 @@ func TestMatchNVMLDevices(t *testing.T) {
 		}
 	})
 
-	t.Run("mixed vendors with Pass 2 PCI DeviceID, Pass 3 Name, and order fallback", func(t *testing.T) {
+	t.Run("mixed vendors with Pass 2 PCI DeviceID, Pass 3 Name, and unmatched stays -1", func(t *testing.T) {
 		t.Parallel()
 		dxgi := []dxgiPCIIdentity{
 			{VendorID: 0x1002, DeviceID: 0x73DF, Name: "AMD Radeon RX 6700 XT"},
@@ -316,15 +372,15 @@ func TestMatchNVMLDevices(t *testing.T) {
 			{VendorID: pciVendorNVIDIA, DeviceID: 0x2803, SubSysID: 0x3333, Name: "NVIDIA GeForce RTX 4060 Ti"},
 		}
 		nvmlDevs := []nvmlDeviceIdentity{
-			// Only Name matches (Pass 3a) for RTX 4090 (different casing + spaces).
+			// Only Name matches (Pass 3) for RTX 4090 (different casing + spaces).
 			{PCIDeviceID: 0, PCISubSystemID: 0, Name: "  nvidia geforce rtx 4090  "},
-			// Pass 3b fallback for RTX 4060 Ti (no PCI or Name match).
+			// Unmatched TCC/vGPU board: must NOT be blindly guessed for RTX 4060 Ti.
 			{PCIDeviceID: 0, PCISubSystemID: 0, Name: "Unknown NVIDIA Board"},
 			// Pass 2 match by PCIDeviceID (different SubSysID) for RTX 4070.
 			{PCIDeviceID: (0x2786 << 16) | pciVendorNVIDIA, PCISubSystemID: 0x9999, Name: "RTX 4070"},
 		}
 		got := matchNVMLDevices(dxgi, nvmlDevs)
-		want := []int{-1, 2, 0, 1}
+		want := []int{-1, 2, 0, -1}
 		if len(got) != len(want) {
 			t.Fatalf("len(match) = %d, want %d", len(got), len(want))
 		}

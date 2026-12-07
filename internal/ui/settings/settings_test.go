@@ -2,6 +2,7 @@ package settings
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -57,6 +58,9 @@ func TestWindowConfigProperties(t *testing.T) {
 	t.Parallel()
 
 	s := New(config.Default(), Callbacks{})
+	if s.iconsLoaded || len(s.iconBitmap.Pix) != 0 {
+		t.Fatal("New() eagerly decoded settings icons; want lazy decode on first WindowConfig")
+	}
 	inv := new(app.Invalidator)
 	wakeCalled := false
 	closedCalled := false
@@ -88,8 +92,18 @@ func TestWindowConfigProperties(t *testing.T) {
 	if cfg.TitlebarHeight != theme.SettingsTitlebarHeight {
 		t.Errorf("TitlebarHeight = %v, want %v", cfg.TitlebarHeight, float32(theme.SettingsTitlebarHeight))
 	}
-	if cfg.Icon.Size != 256 || len(cfg.Icon.RGBA) != 256*256*4 {
-		t.Errorf("Icon = (Size:%d len(RGBA):%d), want (256, %d)", cfg.Icon.Size, len(cfg.Icon.RGBA), 256*256*4)
+	if runtime.GOOS == "darwin" {
+		if cfg.Icon.Size != 0 || len(cfg.Icon.RGBA) != 0 {
+			t.Errorf("darwin Icon = (Size:%d len(RGBA):%d), want empty (preserve macOS Dock icon)", cfg.Icon.Size, len(cfg.Icon.RGBA))
+		}
+	} else {
+		if cfg.Icon.Size != 256 || len(cfg.Icon.RGBA) != 256*256*4 {
+			t.Errorf("Icon = (Size:%d len(RGBA):%d), want (256, %d)", cfg.Icon.Size, len(cfg.Icon.RGBA), 256*256*4)
+		}
+	}
+	if s.iconBitmap.Width == 0 || s.iconBitmap.Height == 0 || len(s.iconBitmap.Pix) == 0 {
+		t.Errorf("titlebar iconBitmap = %dx%d (%d bytes), want non-empty bitmap",
+			s.iconBitmap.Width, s.iconBitmap.Height, len(s.iconBitmap.Pix))
 	}
 	if cfg.WindowBorderColor == nil {
 		t.Fatal("WindowBorderColor callback was not attached")
@@ -157,10 +171,34 @@ func TestWindowConfigProperties(t *testing.T) {
 	s.SetAutoStartSupported(true)
 	s.SetConfig(config.Default())
 
-	// Reopening via a second WindowConfig call must produce a clean renderable page.
-	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	// Reopening via a second WindowConfig call must produce a clean renderable
+	// page that paints the custom titlebar text and non-empty titlebar bitmap.
+	canvas := &gfx.Canvas{}
+	reopenCfg := s.WindowConfig(nil, nil, nil)
+	session, err := headless.Open(reopenCfg, canvas, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open reopened settings failed: %v", err)
+	}
+	t.Cleanup(session.Close)
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("reopened WindowConfig layout check failed: %v", err)
+	}
+	if err := session.Expect("text", WindowTitle); err != nil {
+		t.Fatalf("custom titlebar title text %q not painted: %v", WindowTitle, err)
+	}
+	imgs := canvas.Images()
+	foundTitlebarIcon := false
+	for _, img := range imgs {
+		if img.Bitmap.ID == settingsIconBitmapID &&
+			img.Bitmap.Width > 0 &&
+			img.Bitmap.Height > 0 &&
+			len(img.Bitmap.Pix) > 0 {
+			foundTitlebarIcon = true
+			break
+		}
+	}
+	if !foundTitlebarIcon {
+		t.Fatalf("custom titlebar did not paint non-empty icon bitmap (canvas.Images() count = %d)", len(imgs))
 	}
 }
 

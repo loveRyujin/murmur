@@ -323,7 +323,7 @@ func TestGPUProbe_ForwardsActiveStateToGPUActiveSetter(t *testing.T) {
 	got := append([]bool(nil), reader.activeCalls...)
 	reader.mu.Unlock()
 
-	want := []bool{false, true, false, true}
+	want := []bool{true, false, true}
 	if len(got) != len(want) {
 		t.Fatalf("SetActive calls = %v, want %v", got, want)
 	}

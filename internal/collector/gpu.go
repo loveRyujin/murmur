@@ -55,14 +55,10 @@ func NewGPUProbeWithDemandGating(reader platform.GPUReader, demandGated bool) *G
 	if reader == nil {
 		reader = platform.NewGPUReader()
 	}
-	p := &GPUProbe{
+	return &GPUProbe{
 		reader:      reader,
 		demandGated: demandGated,
 	}
-	if setter, ok := p.reader.(platform.GPUActiveSetter); ok {
-		setter.SetActive(false)
-	}
-	return p
 }
 
 // SetPinnedGPU sets the preferred GPU adapter identifier ("" = Auto, preferring

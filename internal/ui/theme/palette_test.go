@@ -339,8 +339,8 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	if theme.TitlebarBackgroundSolid != gfx.RGB(24, 24, 26) {
 		t.Fatalf("TitlebarBackgroundSolid = %+v, want RGB(24,24,26)", theme.TitlebarBackgroundSolid)
 	}
-	if theme.WindowBorderSolid != gfx.RGB(52, 52, 56) {
-		t.Fatalf("WindowBorderSolid = %+v, want RGB(52,52,56)", theme.WindowBorderSolid)
+	if theme.WindowBorderSolid != theme.PanelBackgroundSolid {
+		t.Fatalf("WindowBorderSolid = %+v, want PanelBackgroundSolid %+v", theme.WindowBorderSolid, theme.PanelBackgroundSolid)
 	}
 	if theme.WidgetUnlockedBorder.Alpha <= 0 {
 		t.Fatalf("WidgetUnlockedBorder alpha = %v, want > 0", theme.WidgetUnlockedBorder.Alpha)

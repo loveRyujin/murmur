@@ -8,6 +8,7 @@
 package settings
 
 import (
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -95,6 +96,7 @@ type Settings struct {
 	theme              gfx.Theme
 	cat                *i18n.Catalog
 	inv                *app.Invalidator
+	iconsLoaded        bool
 	windowIcon         app.WindowIcon
 	iconBitmap         gfx.Bitmap
 	borderColorFn      func() app.Color
@@ -121,14 +123,11 @@ func New(initial config.Config, cb Callbacks) *Settings {
 	cfg := initial.Clone()
 	cfg.Normalize()
 
-	winIcon, iconBmp := loadSettingsIcons()
 	s := &Settings{
 		cfg:                cfg,
 		callbacks:          cb,
 		theme:              theme.OpaqueDarkTheme(),
 		cat:                i18n.EN,
-		windowIcon:         winIcon,
-		iconBitmap:         iconBmp,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
 	s.borderColorFn = s.windowBorderColor
@@ -371,11 +370,21 @@ func (s *Settings) AutoStartError() string {
 	return s.autoStartStatus
 }
 
+func (s *Settings) ensureIconsLoaded() {
+	if s.iconsLoaded {
+		return
+	}
+	s.windowIcon, s.iconBitmap = loadSettingsIcons()
+	s.iconsLoaded = true
+}
+
 // WindowConfig builds an [app.Config] wired to a fresh Viva [ui.Page] that
 // renders s using the pre-built opaque dark theme. Calling WindowConfig again
 // after a previous Preferences window closed is safe and produces a fresh page
 // lifecycle without recreating the theme.
 func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) app.Config {
+	s.ensureIconsLoaded()
+
 	page := ui.NewPage(ui.PageConfig{
 		View:        s.view,
 		Root:        "settings",
@@ -386,7 +395,6 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 
 	baseCfg := app.Config{
 		Title:             s.catalog().SettingsWindowTitle,
-		Icon:              s.windowIcon,
 		Width:             theme.SettingsWidth,
 		Height:            theme.SettingsHeight,
 		MinWidth:          theme.SettingsWidth,
@@ -399,6 +407,12 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		Invalidator:       inv,
 		OnWake:            onWake,
 		OnClosed:          onClosed,
+	}
+	// On macOS, Config.Icon updates [NSApp setApplicationIconImage:] for the
+	// Dock; keep Config.Icon for non-darwin hosts (Windows taskbar & Alt+Tab)
+	// while still painting the 18x18 titlebar bitmap on every platform.
+	if runtime.GOOS != "darwin" {
+		baseCfg.Icon = s.windowIcon
 	}
 	configured := ui.Configure(page, baseCfg)
 	windowInv := configured.Invalidator
@@ -543,10 +557,12 @@ func (s *Settings) renderTitlebar(c ui.C) {
 		Gap(8).
 		MovesWindow().
 		Children(func() {
-			ui.Image(c, s.iconBitmap).
-				Size(18, 18).
-				Radius(4).
-				Shrink(0)
+			if s.iconBitmap.Width > 0 && len(s.iconBitmap.Pix) > 0 {
+				ui.Image(c, s.iconBitmap).
+					Size(18, 18).
+					Radius(4).
+					Shrink(0)
+			}
 			ui.Text(c, cat.SettingsWindowTitle).
 				FontSize(theme.BodyFontSize).
 				Bold().

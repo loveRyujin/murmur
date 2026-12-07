@@ -90,9 +90,9 @@ var (
 	// dark titlebar strip of the Preferences window.
 	TitlebarBackgroundSolid = gfx.RGB(24, 24, 26)
 
-	// WindowBorderSolid is the solid edge color matching Windows 11 custom
-	// titlebar window borders so the DWM frame blends seamlessly into dark chrome.
-	WindowBorderSolid = gfx.RGB(52, 52, 56)
+	// WindowBorderSolid matches the opaque window edge color so the Windows 11
+	// custom-titlebar DWM border is continuous without a bright seam.
+	WindowBorderSolid = PanelBackgroundSolid
 
 	// WidgetBackground is the frosted neutral-charcoal fill for frameless
 	// desktop floating widgets composited over Mica, Acrylic, or the desktop.
