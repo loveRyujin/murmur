@@ -82,8 +82,8 @@ func TestCPUCard_WindowConfigAndIdentity(t *testing.T) {
 	}
 
 	unpositioned := card.WindowConfig(config.WidgetPlacement{Enabled: true})
-	if unpositioned.WindowMode != app.WindowFrameless {
-		t.Errorf("WindowMode = %v, want WindowFrameless", unpositioned.WindowMode)
+	if unpositioned.WindowMode != widget.DefaultWindowMode() {
+		t.Errorf("WindowMode = %v, want %v", unpositioned.WindowMode, widget.DefaultWindowMode())
 	}
 	if unpositioned.Origin != nil {
 		t.Errorf("Origin = %+v, want nil when HasPosition is false", unpositioned.Origin)
@@ -97,8 +97,8 @@ func TestCPUCard_WindowConfigAndIdentity(t *testing.T) {
 		widget.NewDiskCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
 		widget.NewGPUCard().WindowConfig(config.WidgetPlacement{Enabled: true}),
 	} {
-		if cfg.WindowMode != app.WindowFrameless {
-			t.Errorf("%s WindowMode = %v, want WindowFrameless", cfg.Title, cfg.WindowMode)
+		if cfg.WindowMode != widget.DefaultWindowMode() {
+			t.Errorf("%s WindowMode = %v, want %v", cfg.Title, cfg.WindowMode, widget.DefaultWindowMode())
 		}
 		if !cfg.Transparent {
 			t.Errorf("%s Transparent = false, want true", cfg.Title)

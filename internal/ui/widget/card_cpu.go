@@ -247,7 +247,7 @@ func (b *cardBase) baseWindowConfig(title string, placement config.WidgetPlaceme
 		Height:     theme.WidgetHeight,
 		MinWidth:   theme.WidgetWidth,
 		MinHeight:  theme.WidgetHeight,
-		WindowMode: app.WindowFrameless,
+		WindowMode: DefaultWindowMode(),
 		// Zero-alpha ClearColor + Transparent keeps the 4 outer corners outside
 		// Radius(20) 100% transparent on macOS Metal (_metalLayer.opaque = NO) and
 		// Windows DirectComposition. WindowBackdrop stays nil so Windows DWM does
