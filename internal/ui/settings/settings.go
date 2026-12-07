@@ -53,29 +53,34 @@ type GPUOption struct {
 // Callbacks wires user preference edits from [Settings] back to the
 // application coordinator. Any nil callback is safely ignored.
 //
-// Non-blocking UI-thread contract: every callback in Callbacks runs
-// synchronously on Viva's UI/paint thread during frame declaration and MUST NOT
-// block. Dispatch slow or synchronous I/O (such as [config.Save], which calls
-// [os.File.Sync]) to a background goroutine rather than running it inline.
+// Non-blocking & Viva re-entrancy contract: every callback in Callbacks runs
+// synchronously inside Viva's Page.View frame declaration on the UI/paint
+// thread. Implementations MUST NOT block (dispatch slow or synchronous I/O such
+// as [config.Save] to a background goroutine) and MUST NOT open, close, or
+// mutate native windows synchronously (which can trigger nested WM_ACTIVATE /
+// OnDeactivate re-entry inside Paint); defer window operations via
+// [app.Application.Post].
 type Callbacks struct {
-	// OnChange runs synchronously on Viva's UI/paint thread immediately after
+	// OnChange runs synchronously inside Viva's Page.View pass immediately after
 	// any preference mutation with a normalized deep copy of the updated
-	// configuration. It MUST NOT block (hand the cloned config to a background
-	// saver goroutine instead of calling config.Save inline).
+	// configuration. It MUST NOT block or synchronously open/close/mutate native
+	// windows (defer window updates via app.Application.Post and hand config
+	// persistence to a background saver goroutine).
 	OnChange func(config.Config)
 
-	// OnResetWidgetPositions runs synchronously on Viva's UI/paint thread after
-	// the user clicks "Reset Widget Positions", at least one widget had a saved
-	// position to clear, and [Settings] has emitted the updated configuration
-	// through OnChange. It MUST NOT block.
+	// OnResetWidgetPositions runs synchronously inside Viva's Page.View pass
+	// after the user clicks "Reset Widget Positions", at least one widget had a
+	// saved position to clear, and [Settings] has emitted the updated
+	// configuration through OnChange. It MUST NOT block or synchronously
+	// close/reopen native windows (defer via app.Application.Post).
 	OnResetWidgetPositions func()
 
-	// OnToggleAutoStart runs synchronously on Viva's UI/paint thread when the
-	// user toggles "Launch at Login". Implementations MUST remain fast and
-	// non-blocking (for example local user-mode HKCU registry updates). If it
-	// returns a non-nil error, [Settings] rolls back Config.AutoStart to its
-	// previous value, displays the error inline in the Startup section, and
-	// suppresses OnChange.
+	// OnToggleAutoStart runs synchronously inside Viva's Page.View pass when the
+	// user toggles "Launch at Login". Implementations MUST remain fast,
+	// non-blocking, and free of native window mutations (for example local
+	// user-mode HKCU registry updates). If it returns a non-nil error,
+	// [Settings] rolls back Config.AutoStart to its previous value, displays the
+	// error inline in the Startup section, and suppresses OnChange.
 	OnToggleAutoStart func(bool) error
 }
 
@@ -375,7 +380,7 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		Width:       theme.SettingsWidth,
 		Height:      theme.SettingsHeight,
 		MinWidth:    theme.SettingsWidth,
-		MinHeight:   theme.SettingsHeight,
+		MinHeight:   theme.SettingsMinHeight,
 		WindowMode:  app.WindowTitled,
 		ClearColor:  appColor(theme.PanelBackgroundSolid),
 		Invalidator: inv,
@@ -477,7 +482,7 @@ const (
 var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
 
 func (s *Settings) view(c ui.C) {
-	ui.Scroll(c).Fill().Children(func() {
+	ui.Scroll(c).Fill().Scrollbars().Children(func() {
 		ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
 			s.renderTrayStyleSection(c)
 			s.renderSampleIntervalSection(c)

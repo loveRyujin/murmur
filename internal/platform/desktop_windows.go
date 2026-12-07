@@ -26,19 +26,26 @@ const (
 	gwlExStyle     uintptr = ^uintptr(19) // GWL_EXSTYLE (-20)
 	gwlpHwndParent uintptr = ^uintptr(7)  // GWLP_HWNDPARENT (-8)
 
-	// SetWindowPos z-order target for desktop-bottom placement.
-	hwndBottom uintptr = 1 // HWND_BOTTOM (1)
+	// SetWindowPos z-order targets for clearing topmost and desktop-bottom placement.
+	hwndBottom    uintptr = 1           // HWND_BOTTOM (1)
+	hwndNoTopmost uintptr = ^uintptr(1) // HWND_NOTOPMOST (-2)
 
 	// SetWindowPos flags.
 	swpNoSize         uintptr = 0x0001 // SWP_NOSIZE
 	swpNoMove         uintptr = 0x0002 // SWP_NOMOVE
 	swpNoZOrder       uintptr = 0x0004 // SWP_NOZORDER
+	swpNoRedraw       uintptr = 0x0008 // SWP_NOREDRAW
 	swpNoActivate     uintptr = 0x0010 // SWP_NOACTIVATE
 	swpFrameChanged   uintptr = 0x0020 // SWP_FRAMECHANGED
 	swpNoOwnerZOrder  uintptr = 0x0200 // SWP_NOOWNERZORDER
 	swpNoSendChanging uintptr = 0x0400 // SWP_NOSENDCHANGING
 
 	swpFrameFlushFlags = swpNoMove | swpNoSize | swpNoZOrder | swpNoOwnerZOrder | swpNoActivate | swpFrameChanged
+
+	// swpClearTopmostFlags clears WS_EX_TOPMOST via SetWindowPos(HWND_NOTOPMOST)
+	// during Z-order processing prior to HWND_BOTTOM; SWP_NOREDRAW avoids
+	// triggering a nested synchronous WM_PAINT while Viva is inside OnWake.
+	swpClearTopmostFlags = swpNoMove | swpNoSize | swpNoRedraw | swpNoOwnerZOrder | swpNoActivate
 
 	// swpBottomZFlags includes SWP_NOOWNERZORDER so lowering an owned widget
 	// never reorders Explorer's Progman owner, and SWP_NOSENDCHANGING to skip
@@ -239,13 +246,38 @@ func (m *DesktopManager) SetClickThrough(h WindowHandle, enabled bool) error {
 
 // SendToBottom places h at HWND_BOTTOM in the top-level Z-order without moving,
 // resizing, reordering its owner, or activating it, preserving Windows 11 24H2
-// DWM backdrops.
+// DWM backdrops. If h currently carries WS_EX_TOPMOST (as set on Viva
+// WindowNotification windows), SendToBottom clears topmost via HWND_NOTOPMOST
+// first so Win32 allows h to drop into the non-topmost Z-order band.
 func (m *DesktopManager) SendToBottom(h WindowHandle) error {
 	if !h.Valid() {
 		return ErrInvalidWindowHandle
 	}
+	exStyle, err := getWindowLongPtr(h, gwlExStyle)
+	if err != nil {
+		return fmt.Errorf("platform: get window exstyle: %w", err)
+	}
 	if err := procSetWindowPos.Find(); err != nil {
 		return fmt.Errorf("platform: resolve setwindowpos: %w", err)
+	}
+
+	if exStyle&WSExTopmost != 0 {
+		ok, _, errno := syscall.SyscallN(
+			procSetWindowPos.Addr(),
+			uintptr(h),
+			hwndNoTopmost,
+			0,
+			0,
+			0,
+			0,
+			swpClearTopmostFlags,
+		)
+		if ok == 0 {
+			if errno != 0 {
+				return fmt.Errorf("platform: clear window topmost: %w", errno)
+			}
+			return errors.New("platform: clear window topmost failed")
+		}
 	}
 
 	ok, _, errno := syscall.SyscallN(

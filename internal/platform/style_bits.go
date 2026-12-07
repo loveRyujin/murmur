@@ -6,6 +6,12 @@ package platform
 // all style-transition invariants can be unit-tested deterministically on macOS,
 // Linux, and Windows alike.
 const (
+	// WSExTopmost corresponds to Win32 WS_EX_TOPMOST (0x00000008).
+	// Places a window above all non-topmost windows; Viva sets this on
+	// WindowNotification windows, so [DesktopManager.SendToBottom] clears it
+	// via HWND_NOTOPMOST before lowering desktop widgets to HWND_BOTTOM.
+	WSExTopmost uintptr = 0x00000008
+
 	// WSExTransparent corresponds to Win32 WS_EX_TRANSPARENT (0x00000020).
 	// When paired with [WSExLayered] on a top-level window, Win32 skips the
 	// window during cross-process mouse hit-testing.

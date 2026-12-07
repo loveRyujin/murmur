@@ -66,13 +66,15 @@ func (w *fakeWindow) triggerMove(x, y float32) {
 }
 
 type fakeOpener struct {
-	opened          map[string]*fakeWindow
-	openOrder       []string
-	failTitle       string
-	failErr         error
-	returnNil       bool
-	syncCloseOn     bool
-	closeDuringOpen bool
+	opened              map[string]*fakeWindow
+	openOrder           []string
+	failTitle           string
+	failErr             error
+	returnNil           bool
+	syncCloseOn         bool
+	closeDuringOpen     bool
+	syncFrameOnOpen     *gfx.Rect
+	overrideFrameOnOpen *gfx.Rect
 }
 
 func newFakeOpener() *fakeOpener {
@@ -96,6 +98,10 @@ func (o *fakeOpener) OpenWindow(cfg app.Config, page ui.PageConfig) (widget.Wind
 		}
 		w.hasRect = true
 	}
+	if o.overrideFrameOnOpen != nil {
+		w.frame = *o.overrideFrameOnOpen
+		w.hasRect = true
+	}
 	if o.syncCloseOn {
 		w.onClose = func() {
 			if cfg.OnClosed != nil {
@@ -105,6 +111,11 @@ func (o *fakeOpener) OpenWindow(cfg app.Config, page ui.PageConfig) (widget.Wind
 	}
 	o.opened[cfg.Title] = w
 	o.openOrder = append(o.openOrder, cfg.Title)
+	if o.syncFrameOnOpen != nil && cfg.OnFrameChange != nil {
+		w.frame = *o.syncFrameOnOpen
+		w.hasRect = true
+		cfg.OnFrameChange(*o.syncFrameOnOpen)
+	}
 	if o.closeDuringOpen && cfg.OnClosed != nil {
 		cfg.OnClosed()
 	}
@@ -217,8 +228,11 @@ func TestManager_SyncConfigOpenCloseAndPlacement(t *testing.T) {
 		t.Errorf("CPU Origin = %+v, want {150, 80}", cpuWin.cfg.Origin)
 	}
 	memWin := opener.opened[widget.TitleMemory]
-	if memWin == nil || memWin.cfg.Origin != nil {
-		t.Errorf("Memory Origin = %+v, want nil when HasPosition is false", memWin.cfg.Origin)
+	if memWin == nil || memWin.cfg.Origin == nil {
+		t.Fatalf("Memory Origin = %+v, want non-nil staggered default origin when HasPosition is false", memWin)
+	}
+	if *memWin.cfg.Origin == *cpuWin.cfg.Origin {
+		t.Errorf("Memory default Origin %+v unexpectedly collided with CPU Origin %+v", *memWin.cfg.Origin, *cpuWin.cfg.Origin)
 	}
 
 	// Disable CPU, enable Disk.
@@ -1298,15 +1312,24 @@ func TestManager_SyncConfigPositionResetAndResetPositions(t *testing.T) {
 	if savedCount != 0 {
 		t.Errorf("position reset should discard pending unsaved drag, got %d saves", savedCount)
 	}
-	if opener.opened[widget.TitleCPU].cfg.Origin != nil || opener.opened[widget.TitleMemory].cfg.Origin != nil {
-		t.Error("reopened windows after position reset must have nil Origin")
+	reopenedCPU := opener.opened[widget.TitleCPU]
+	reopenedMem := opener.opened[widget.TitleMemory]
+	if reopenedCPU == nil || reopenedCPU.cfg.Origin == nil || reopenedMem == nil || reopenedMem.cfg.Origin == nil {
+		t.Fatal("reopened windows after position reset must have non-nil staggered default origins")
+	}
+	if *reopenedCPU.cfg.Origin == *reopenedMem.cfg.Origin {
+		t.Errorf("reopened CPU (%+v) and Memory (%+v) origins overlap", *reopenedCPU.cfg.Origin, *reopenedMem.cfg.Origin)
+	}
+	if math.Abs(float64(reopenedCPU.cfg.Origin.X-reopenedMem.cfg.Origin.X)) < float64(theme.WidgetWidth) &&
+		math.Abs(float64(reopenedCPU.cfg.Origin.Y-reopenedMem.cfg.Origin.Y)) < float64(theme.WidgetHeight) {
+		t.Errorf("reopened CPU (%+v) and Memory (%+v) bounds overlap", *reopenedCPU.cfg.Origin, *reopenedMem.cfg.Origin)
 	}
 	if mgr.OpenCount() != 2 {
 		t.Errorf("OpenCount() after reset = %d, want 2", mgr.OpenCount())
 	}
 
-	// Explicit ResetPositions reopens all open widgets with nil Origin and leaves
-	// closed widgets closed.
+	// Explicit ResetPositions reopens all open widgets at staggered default
+	// origins and leaves closed widgets closed.
 	secondCPU := opener.opened[widget.TitleCPU]
 	secondCPU.triggerMove(700, 120)
 	if err := mgr.ResetPositions(); err != nil {
@@ -1315,8 +1338,16 @@ func TestManager_SyncConfigPositionResetAndResetPositions(t *testing.T) {
 	if !secondCPU.Closed() {
 		t.Error("ResetPositions() did not close previous CPU window")
 	}
-	if opener.opened[widget.TitleCPU].cfg.Origin != nil {
-		t.Error("ResetPositions() must reopen with nil Origin")
+	resetCPU := opener.opened[widget.TitleCPU]
+	resetMem := opener.opened[widget.TitleMemory]
+	if resetCPU == nil || resetCPU.cfg.Origin == nil || resetMem == nil || resetMem.cfg.Origin == nil {
+		t.Fatal("ResetPositions() must reopen with non-nil default origins")
+	}
+	if *resetCPU.cfg.Origin == *resetMem.cfg.Origin {
+		t.Errorf("ResetPositions() CPU (%+v) and Memory (%+v) origins collided", *resetCPU.cfg.Origin, *resetMem.cfg.Origin)
+	}
+	if *resetCPU.cfg.Origin != *reopenedCPU.cfg.Origin {
+		t.Errorf("ResetPositions() CPU origin = %+v, want deterministic default %+v", *resetCPU.cfg.Origin, *reopenedCPU.cfg.Origin)
 	}
 	if mgr.IsOpen(model.WidgetNetwork) || mgr.IsOpen(model.WidgetDisk) {
 		t.Error("ResetPositions() must not open disabled widgets")
@@ -1427,5 +1458,169 @@ func TestManager_SetNetUnitPropagatesToNetworkCard(t *testing.T) {
 	if mgr.NetworkCard().UploadText() != "↑ 8.0 Mbps" || mgr.NetworkCard().DownloadText() != "↓ 40.0 Mbps" {
 		t.Fatalf("NetworkCard rates = (%q, %q), want (↑ 8.0 Mbps, ↓ 40.0 Mbps)",
 			mgr.NetworkCard().UploadText(), mgr.NetworkCard().DownloadText())
+	}
+}
+
+func TestManager_SyncFrameChangeDuringOpenDoesNotPersistOrMarkExplicit(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	opener.syncCloseOn = true
+	opener.syncFrameOnOpen = &gfx.Rect{
+		X:      1670,
+		Y:      24,
+		Width:  float32(theme.WidgetWidth),
+		Height: float32(theme.WidgetHeight),
+	}
+
+	var saved []struct {
+		id   model.WidgetID
+		x, y int
+	}
+	area := platform.WorkArea{X: 0, Y: 0, Width: 1920, Height: 1040, Scale: 1.0}
+	mgr := widget.NewManager(widget.Options{
+		Opener:           opener,
+		PositionDebounce: -1, // immediate reporting if a drag is ever recorded
+		WorkArea: func() (platform.WorkArea, bool) {
+			return area, true
+		},
+		OnPositionChanged: func(id model.WidgetID, x, y int) {
+			saved = append(saved, struct {
+				id   model.WidgetID
+				x, y int
+			}{id: id, x: x, y: y})
+		},
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(initial) failed: %v", err)
+	}
+
+	if len(saved) != 0 {
+		t.Fatalf("synchronous OnFrameChange during OpenWindow invoked OnPositionChanged: %+v", saved)
+	}
+
+	// Re-syncing identical config (HasPosition: false) must NOT close/reopen
+	// widgets because the initial OS placement event must not mark hasExplicitPos.
+	opensBefore := len(opener.openOrder)
+	firstCPU := opener.opened[widget.TitleCPU]
+	firstMem := opener.opened[widget.TitleMemory]
+	if firstCPU.cfg.Origin == nil || firstMem.cfg.Origin == nil || *firstCPU.cfg.Origin == *firstMem.cfg.Origin {
+		t.Fatalf("expected distinct staggered default origins, got CPU=%+v Mem=%+v", firstCPU.cfg.Origin, firstMem.cfg.Origin)
+	}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(idempotent) failed: %v", err)
+	}
+	if len(opener.openOrder) != opensBefore {
+		t.Fatalf("idempotent SyncConfig reopened windows after sync OnFrameChange during open: %v", opener.openOrder)
+	}
+	if firstCPU.Closed() || firstMem.Closed() {
+		t.Fatal("idempotent SyncConfig unexpectedly closed widgets")
+	}
+
+	// Delivering the exact same frame origin reported during open must remain a no-op.
+	firstCPU.triggerMove(1670, 24)
+	if len(saved) != 0 {
+		t.Fatalf("identical frame change after open unexpectedly persisted: %+v", saved)
+	}
+
+	// A genuine subsequent drag to a new position MUST invoke OnPositionChanged.
+	firstCPU.triggerMove(1200, 340)
+	if len(saved) != 1 || saved[0].id != model.WidgetCPU || saved[0].x != 1200 || saved[0].y != 340 {
+		t.Fatalf("subsequent drag saved = %+v, want [{cpu 1200 340}]", saved)
+	}
+}
+
+func TestManager_DefaultPlacementFrameBaselineRefreshAndPlatformWakeWiring(t *testing.T) {
+	t.Parallel()
+
+	// Simulate an OS/WM clamping the window's initial frame slightly away from
+	// DefaultOrigin without emitting a synchronous OnFrameChange during open.
+	clamped := gfx.Rect{
+		X:      1640,
+		Y:      36,
+		Width:  float32(theme.WidgetWidth),
+		Height: float32(theme.WidgetHeight),
+	}
+	opener := newFakeOpener()
+	opener.syncCloseOn = true
+	opener.overrideFrameOnOpen = &clamped
+	plat := newFakePlatform()
+
+	var saved []struct {
+		id   model.WidgetID
+		x, y int
+	}
+	area := platform.WorkArea{X: 0, Y: 0, Width: 1920, Height: 1040, Scale: 1.0}
+	mgr := widget.NewManager(widget.Options{
+		Opener:           opener,
+		Platform:         plat,
+		PositionDebounce: -1,
+		WorkArea: func() (platform.WorkArea, bool) {
+			return area, true
+		},
+		OnPositionChanged: func(id model.WidgetID, x, y int) {
+			saved = append(saved, struct {
+				id   model.WidgetID
+				x, y int
+			}{id: id, x: x, y: y})
+		},
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(initial) failed: %v", err)
+	}
+
+	cpuWin := opener.opened[widget.TitleCPU]
+	if cpuWin == nil {
+		t.Fatal("CPU widget window was not opened")
+	}
+	if cpuWin.cfg.Origin == nil {
+		t.Fatal("CPU widget Origin = nil, want non-nil staggered default origin")
+	}
+	if cpuWin.cfg.Origin.X == clamped.X && cpuWin.cfg.Origin.Y == clamped.Y {
+		t.Fatalf("test setup: clamped frame %+v unexpectedly matched DefaultOrigin %+v", clamped, *cpuWin.cfg.Origin)
+	}
+
+	// (a) Because openSlot refreshed the baseline from win.Frame() for a
+	// default-placed widget, a subsequent OnFrameChange at the OS-clamped
+	// origin must NOT trigger OnPositionChanged or mark hasExplicitPos.
+	cpuWin.triggerMove(clamped.X, clamped.Y)
+	if len(saved) != 0 {
+		t.Fatalf("OnFrameChange at OS-clamped initial frame triggered OnPositionChanged: %+v", saved)
+	}
+	opensBefore := len(opener.openOrder)
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(idempotent) failed: %v", err)
+	}
+	if len(opener.openOrder) != opensBefore || cpuWin.Closed() {
+		t.Fatalf("idempotent SyncConfig reopened default-placed widget after baseline refresh: %v", opener.openOrder)
+	}
+
+	// A real subsequent user drag to a different position still persists.
+	cpuWin.triggerMove(1100, 260)
+	if len(saved) != 1 || saved[0].id != model.WidgetCPU || saved[0].x != 1100 || saved[0].y != 260 {
+		t.Fatalf("subsequent drag saved = %+v, want [{cpu 1100 260}]", saved)
+	}
+
+	// (b) openSlot must wire a non-nil Invalidator and bind platform hints on
+	// the immediate first wake when Platform != nil.
+	if cpuWin.cfg.Invalidator == nil {
+		t.Fatal("openSlot did not attach a non-nil Invalidator to widget window config")
+	}
+	if _, bound := mgr.PlatformHandle(model.WidgetCPU); bound {
+		t.Fatal("PlatformHandle unexpectedly bound before first OnWake")
+	}
+	cpuWin.triggerWake()
+	if _, bound := mgr.PlatformHandle(model.WidgetCPU); !bound {
+		t.Fatal("PlatformHandle was not bound on immediate first OnWake")
 	}
 }

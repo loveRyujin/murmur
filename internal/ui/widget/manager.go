@@ -105,6 +105,11 @@ type Options struct {
 	// widgets to paint opaque solid fills over translucent surfaces. Nil
 	// defaults to [platform.PreferOpaqueSurfaces].
 	PreferOpaqueSurfaces func() bool
+
+	// WorkArea queries the primary display's usable work area and DPI scale
+	// factor for computing staggered default widget origins when a widget has
+	// no saved coordinates. Nil defaults to [platform.PrimaryWorkArea].
+	WorkArea func() (platform.WorkArea, bool)
 }
 
 type widgetCard interface {
@@ -124,6 +129,7 @@ type widgetSlot struct {
 	card widgetCard
 
 	open        bool
+	opening     bool
 	openSeq     uint64
 	window      WindowHandle
 	invalidator *app.Invalidator
@@ -162,6 +168,7 @@ type Manager struct {
 	opener            WindowOpener
 	platform          platform.WidgetWindowManager
 	preferOpaqueFn    func() bool
+	workAreaFn        func() (platform.WorkArea, bool)
 	debounce          time.Duration
 	onPositionChanged func(id model.WidgetID, x, y int)
 	onError           func(id model.WidgetID, err error)
@@ -204,11 +211,16 @@ func NewManager(opts Options) *Manager {
 	if preferOpaqueFn == nil {
 		preferOpaqueFn = platform.PreferOpaqueSurfaces
 	}
+	workAreaFn := opts.WorkArea
+	if workAreaFn == nil {
+		workAreaFn = platform.PrimaryWorkArea
+	}
 
 	m := &Manager{
 		opener:            opts.Opener,
 		platform:          opts.Platform,
 		preferOpaqueFn:    preferOpaqueFn,
+		workAreaFn:        workAreaFn,
 		debounce:          debounce,
 		onPositionChanged: opts.OnPositionChanged,
 		onError:           opts.OnError,
@@ -355,8 +367,8 @@ func (m *Manager) PlatformHandle(id model.WidgetID) (platform.WindowHandle, bool
 // Because Viva v0.6.10's [app.Window] exposes no in-place move method, an open
 // widget that previously had an explicit saved or dragged position and
 // transitions to HasPosition == false (for example via Settings "Reset Widget
-// Positions") is closed (discarding unsaved drags) and reopened with a nil
-// Origin so the OS restores default placement.
+// Positions") is closed (discarding unsaved drags) and reopened at its
+// staggered [DefaultOrigin].
 func (m *Manager) SyncConfig(cfg config.Config) error {
 	normalized := cfg.Clone()
 	normalized.Normalize()
@@ -400,8 +412,8 @@ func (m *Manager) SyncConfig(cfg config.Config) error {
 }
 
 // ResetPositions discards pending unsaved drag positions and reopens all
-// currently open widgets with a nil Origin so the OS restores default screen
-// placement. Closed widgets remain closed.
+// currently open widgets at their staggered [DefaultOrigin] placement. Closed
+// widgets remain closed.
 func (m *Manager) ResetPositions() error {
 	var errs []error
 	for i := range m.slots {
@@ -596,6 +608,20 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	inv := new(app.Invalidator)
 
 	winCfg := slot.card.WindowConfig(placement)
+	hasPos := placement.HasPosition
+	lastX := placement.X
+	lastY := placement.Y
+	if !placement.HasPosition && winCfg.Origin == nil {
+		// slot.id is always a canonical WidgetID seeded by NewManager, so
+		// widgetIndex always resolves a valid slot index.
+		slotIdx, _ := widgetIndex(slot.id)
+		area, hasArea := m.workArea()
+		pt := DefaultOrigin(slotIdx, winCfg.Width, winCfg.Height, area, hasArea)
+		winCfg.Origin = &pt
+		hasPos = true
+		lastX = int(math.Round(float64(pt.X)))
+		lastY = int(math.Round(float64(pt.Y)))
+	}
 	winCfg.Invalidator = inv
 	slot.card.bindSurfaceCallbacks(&winCfg, inv, func() bool {
 		return slot.openSeq == seq && slot.open
@@ -614,16 +640,18 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	// fired during window creation observe the active slot sequence.
 	slot.openSeq = seq
 	slot.open = true
+	slot.opening = true
 	slot.invalidator = inv
 	slot.resetPlatformState()
 	slot.pendingMove = false
-	slot.hasPos = placement.HasPosition
+	slot.hasPos = hasPos
 	slot.hasExplicitPos = placement.HasPosition
-	slot.lastX = placement.X
-	slot.lastY = placement.Y
+	slot.lastX = lastX
+	slot.lastY = lastY
 	m.openCount++
 
 	win, err := m.opener.OpenWindow(winCfg, slot.card.PageConfig())
+	slot.opening = false
 	if err != nil {
 		m.rollbackOpen(slot, seq)
 		wrapped := fmt.Errorf("widget: open %s window: %w", slot.id, err)
@@ -647,7 +675,10 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	}
 
 	slot.window = win
-	if !slot.hasPos {
+	// Refresh the baseline origin from the window's actual initial frame for
+	// default-placed widgets so any OS/WM clamping of DefaultOrigin does not
+	// trigger a spurious user-drag save on a later OnFrameChange.
+	if !slot.hasExplicitPos {
 		if frame, ok := win.Frame(); ok {
 			if x, y, valid := sanitizeFrameOrigin(frame); valid {
 				slot.hasPos = true
@@ -655,6 +686,12 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 				slot.lastY = y
 			}
 		}
+	}
+	// Eagerly schedule a wake when platform patching is configured so Viva runs
+	// the widget's first OnWake -> syncPlatformWindow on the very next UI turn
+	// instead of waiting up to 1s for the next sampler tick.
+	if m.platform != nil && inv != nil {
+		inv.Invalidate()
 	}
 	return nil
 }
@@ -666,6 +703,7 @@ func (m *Manager) rollbackOpen(slot *widgetSlot, seq uint64) {
 	slot.stopMoveTimer()
 	slot.openSeq++
 	slot.open = false
+	slot.opening = false
 	slot.window = nil
 	slot.invalidator = nil
 	slot.resetPlatformState()
@@ -688,6 +726,7 @@ func (m *Manager) closeSlot(slot *widgetSlot, flushPending bool) {
 	win := slot.window
 	slot.openSeq++
 	slot.open = false
+	slot.opening = false
 	slot.window = nil
 	slot.invalidator = nil
 	slot.resetPlatformState()
@@ -797,6 +836,12 @@ func (m *Manager) handleFrameChange(slot *widgetSlot, seq uint64, frame gfx.Rect
 	if !ok {
 		return
 	}
+	if slot.opening {
+		slot.hasPos = true
+		slot.lastX = x
+		slot.lastY = y
+		return
+	}
 	if slot.hasPos && slot.lastX == x && slot.lastY == y {
 		return
 	}
@@ -870,6 +915,7 @@ func (m *Manager) handleClosed(slot *widgetSlot, seq uint64) {
 	}
 	slot.openSeq++
 	slot.open = false
+	slot.opening = false
 	slot.window = nil
 	slot.invalidator = nil
 	slot.resetPlatformState()
@@ -882,6 +928,13 @@ func (m *Manager) preferOpaqueSurfaces() bool {
 		return false
 	}
 	return m.preferOpaqueFn()
+}
+
+func (m *Manager) workArea() (platform.WorkArea, bool) {
+	if m.workAreaFn == nil {
+		return platform.WorkArea{}, false
+	}
+	return m.workAreaFn()
 }
 
 func (m *Manager) reportError(id model.WidgetID, err error) {
