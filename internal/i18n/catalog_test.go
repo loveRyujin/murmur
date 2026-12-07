@@ -153,6 +153,25 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 	}
 }
 
+func TestWindowControlLabels(t *testing.T) {
+	t.Parallel()
+
+	if i18n.EN.WindowMinimize != "Minimize" ||
+		i18n.EN.WindowMaximize != "Maximize" ||
+		i18n.EN.WindowRestore != "Restore" ||
+		i18n.EN.WindowClose != "Close" {
+		t.Fatalf("unexpected EN window controls: %q %q %q %q",
+			i18n.EN.WindowMinimize, i18n.EN.WindowMaximize, i18n.EN.WindowRestore, i18n.EN.WindowClose)
+	}
+	if i18n.ZH.WindowMinimize != "最小化" ||
+		i18n.ZH.WindowMaximize != "最大化" ||
+		i18n.ZH.WindowRestore != "还原" ||
+		i18n.ZH.WindowClose != "关闭" {
+		t.Fatalf("unexpected ZH window controls: %q %q %q %q",
+			i18n.ZH.WindowMinimize, i18n.ZH.WindowMaximize, i18n.ZH.WindowRestore, i18n.ZH.WindowClose)
+	}
+}
+
 func TestResolve_ZeroAlloc(t *testing.T) {
 	allocs := testing.AllocsPerRun(1000, func() {
 		cat := i18n.Resolve(model.LangAuto, model.LangZH)

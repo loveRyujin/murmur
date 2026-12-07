@@ -2,7 +2,7 @@
 
 BINARY_NAME       := murmur
 BUILD_DIR         := build
-PUREGO_PKGS       := ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
+PUREGO_PKGS       := ./assets/... ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
 GOLANGCI_LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOLANGCI_LINT     ?= go run $(GOLANGCI_LINT_PKG)
 

@@ -139,6 +139,10 @@ type Catalog struct {
 
 	// Preferences window.
 	SettingsWindowTitle        string
+	WindowMinimize             string
+	WindowMaximize             string
+	WindowRestore              string
+	WindowClose                string
 	SettingsSectionTray        string
 	SettingsLiveApplyHint      string
 	SettingsSectionSampling    string
@@ -278,6 +282,10 @@ var enCatalog = Catalog{
 	ProcessEmpty:         "No active processes",
 
 	SettingsWindowTitle:        "Murmur Preferences",
+	WindowMinimize:             "Minimize",
+	WindowMaximize:             "Maximize",
+	WindowRestore:              "Restore",
+	WindowClose:                "Close",
 	SettingsSectionTray:        "Menu Bar & Tray Icon",
 	SettingsLiveApplyHint:      "Changes apply immediately",
 	SettingsSectionSampling:    "Sampling",
@@ -417,6 +425,10 @@ var zhCatalog = Catalog{
 	ProcessEmpty:         "暂无活跃进程",
 
 	SettingsWindowTitle:        "Murmur 偏好设置",
+	WindowMinimize:             "最小化",
+	WindowMaximize:             "最大化",
+	WindowRestore:              "还原",
+	WindowClose:                "关闭",
 	SettingsSectionTray:        "菜单栏与托盘图标",
 	SettingsLiveApplyHint:      "修改即时生效",
 	SettingsSectionSampling:    "采样频率",

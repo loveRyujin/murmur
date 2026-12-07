@@ -38,13 +38,14 @@ const (
 // constants so callers can pass them directly to both int fields (app.Config)
 // and float32 layout methods (ui.Box / gfx.Rect) without casts.
 const (
-	PanelWidth        = 384
-	PanelHeight       = 522
-	WidgetWidth       = 232
-	WidgetHeight      = 130
-	SettingsWidth     = 480
-	SettingsHeight    = 740
-	SettingsMinHeight = 480
+	PanelWidth             = 384
+	PanelHeight            = 522
+	WidgetWidth            = 232
+	WidgetHeight           = 130
+	SettingsWidth          = 480
+	SettingsHeight         = 740
+	SettingsMinHeight      = 480
+	SettingsTitlebarHeight = 38
 )
 
 // Shared layout geometry, control sizing, and spacing tokens in logical pixels.
@@ -84,6 +85,14 @@ var (
 	// PanelBackgroundSolid is the opaque neutral-graphite surface used for
 	// standard windows (macOS System Settings) or non-translucent fallbacks.
 	PanelBackgroundSolid = gfx.RGB(30, 30, 32)
+
+	// TitlebarBackgroundSolid is the opaque darker graphite fill for the custom
+	// dark titlebar strip of the Preferences window.
+	TitlebarBackgroundSolid = gfx.RGB(24, 24, 26)
+
+	// WindowBorderSolid is the solid edge color matching Windows 11 custom
+	// titlebar window borders so the DWM frame blends seamlessly into dark chrome.
+	WindowBorderSolid = gfx.RGB(52, 52, 56)
 
 	// WidgetBackground is the frosted neutral-charcoal fill for frameless
 	// desktop floating widgets composited over Mica, Acrylic, or the desktop.
