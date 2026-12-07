@@ -67,6 +67,21 @@ func TestWin32ConstantsTwosComplement(t *testing.T) {
 	if hwndBottom != 1 {
 		t.Fatalf("hwndBottom = %d, want 1", hwndBottom)
 	}
+	noTopmost := hwndNoTopmost
+	if got := int32(uint32(noTopmost)); got != -2 {
+		t.Fatalf("int32(hwndNoTopmost) = %d, want -2", got)
+	}
+	if got := int64(uint64(noTopmost)); got != -2 {
+		t.Fatalf("int64(hwndNoTopmost) = %d, want -2", got)
+	}
+
+	const wantClearTopmostFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate
+	if swpClearTopmostFlags != wantClearTopmostFlags {
+		t.Fatalf("swpClearTopmostFlags = %#x, want %#x", swpClearTopmostFlags, wantClearTopmostFlags)
+	}
+	if swpClearTopmostFlags&swpNoSendChanging != 0 {
+		t.Fatalf("swpClearTopmostFlags (%#x) unexpectedly sets SWP_NOSENDCHANGING", swpClearTopmostFlags)
+	}
 
 	const wantBottomFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate | swpNoSendChanging
 	if swpBottomZFlags != wantBottomFlags {
@@ -74,6 +89,13 @@ func TestWin32ConstantsTwosComplement(t *testing.T) {
 	}
 	if swpFrameFlushFlags&swpFrameChanged == 0 {
 		t.Fatalf("swpFrameFlushFlags (%#x) missing SWP_FRAMECHANGED", swpFrameFlushFlags)
+	}
+
+	if got := unsafe.Sizeof(winRect{}); got != 16 {
+		t.Fatalf("sizeof(winRect) = %d, want 16", got)
+	}
+	if got := unsafe.Sizeof(monitorInfo{}); got != 40 {
+		t.Fatalf("sizeof(monitorInfo) = %d, want 40", got)
 	}
 
 	wantWCSize := uintptr(48)
@@ -339,6 +361,36 @@ func TestWindowsDesktopManager_RealWindowFixture(t *testing.T) {
 		}
 	})
 
+	t.Run("send to bottom clears WS_EX_TOPMOST on notification-style widget", func(t *testing.T) {
+		title := fmt.Sprintf("MurmurTest_Topmost_%d", pid)
+		const initialEx = WSExTopmost | WSExToolWindow | WSExNoActivate | WSExNoRedirectionBitmap
+		h, _ := newHiddenPopupFixture(t, vivaWindowClass, title, initialEx)
+
+		beforeEx, err := getWindowLongPtr(h, gwlExStyle)
+		if err != nil {
+			t.Fatalf("getWindowLongPtr before SendToBottom: %v", err)
+		}
+		if beforeEx&WSExTopmost == 0 {
+			t.Fatalf("fixture exStyle = %#x, expected initial WS_EX_TOPMOST set", beforeEx)
+		}
+
+		if err := mgr.SendToBottom(h); err != nil {
+			t.Fatalf("SendToBottom err = %v", err)
+		}
+
+		afterEx, err := getWindowLongPtr(h, gwlExStyle)
+		if err != nil {
+			t.Fatalf("getWindowLongPtr after SendToBottom: %v", err)
+		}
+		if afterEx&WSExTopmost != 0 {
+			t.Fatalf("exStyle after SendToBottom = %#x, WS_EX_TOPMOST still set", afterEx)
+		}
+		const wantPreserved = WSExToolWindow | WSExNoActivate | WSExNoRedirectionBitmap
+		if afterEx&wantPreserved != wantPreserved {
+			t.Fatalf("exStyle after SendToBottom = %#x, lost preserved bits %#x", afterEx, wantPreserved)
+		}
+	})
+
 	t.Run("destroyed window handle fails deterministically across all operations", func(t *testing.T) {
 		title := fmt.Sprintf("MurmurTest_Stale_%d", pid)
 		staleH, destroy := newHiddenPopupFixture(t, vivaWindowClass, title, WSExNoRedirectionBitmap)
@@ -375,4 +427,19 @@ func TestWindowsDesktopManager_RealWindowFixture(t *testing.T) {
 			t.Fatal("ensureLayeredOpaqueFallback(stale) unexpectedly succeeded")
 		}
 	})
+}
+
+func TestWindowsPrimaryWorkArea(t *testing.T) {
+	t.Parallel()
+
+	area, ok := PrimaryWorkArea()
+	if !ok {
+		t.Fatal("PrimaryWorkArea() ok = false, want true on Windows")
+	}
+	if area.Width <= 0 || area.Height <= 0 {
+		t.Fatalf("PrimaryWorkArea() size = %dx%d, want > 0", area.Width, area.Height)
+	}
+	if area.Scale < 1 {
+		t.Fatalf("PrimaryWorkArea() scale = %v, want >= 1", area.Scale)
+	}
 }
