@@ -29,8 +29,9 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	if widgetW != 232 || theme.WidgetHeight != 130 {
 		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
 	}
-	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 {
-		t.Fatalf("settings size = %dx%d, want 480x740", theme.SettingsWidth, theme.SettingsHeight)
+	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 || theme.SettingsMinHeight != 480 {
+		t.Fatalf("settings size = %dx%d (minH=%d), want 480x740 (minH=480)",
+			theme.SettingsWidth, theme.SettingsHeight, theme.SettingsMinHeight)
 	}
 	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SettingsGroupRadius != 11 {
 		t.Fatalf("radii = (card=%v widget=%v settings=%v), want (13, 20, 11)",
@@ -284,6 +285,9 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 		if col == zeroColor {
 			t.Fatalf("DarkTheme().%s must not be zero", name)
 		}
+	}
+	if glass.Input != theme.ControlTrackInput {
+		t.Fatalf("DarkTheme().Input = %+v, want ControlTrackInput %+v", glass.Input, theme.ControlTrackInput)
 	}
 	if glass.Transition == (gfx.Motion{}) {
 		t.Fatal("DarkTheme().Transition must preserve non-zero default motion")

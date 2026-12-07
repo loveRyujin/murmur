@@ -14,6 +14,7 @@ import (
 
 	vivaapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/ui"
 
 	"murmur/internal/collector"
@@ -40,6 +41,7 @@ type fakeWindow struct {
 	closes  int
 	frame   gfx.Rect
 	hasRect bool
+	onClose func(vivaapp.Config)
 }
 
 func (w *fakeWindow) Close() {
@@ -50,8 +52,13 @@ func (w *fakeWindow) Close() {
 	}
 	w.closed = true
 	w.closes++
+	cfg := w.cfg
+	onCloseHook := w.onClose
 	onClosed := w.cfg.OnClosed
 	w.mu.Unlock()
+	if onCloseHook != nil {
+		onCloseHook(cfg)
+	}
 	if onClosed != nil {
 		onClosed()
 	}
@@ -158,6 +165,8 @@ type fakeRuntime struct {
 	quitCalled             atomic.Int32
 	appearanceFn           func()
 	appearanceWatchStopped atomic.Int32
+	onOpenPageWindow       func(vivaapp.Config)
+	onCloseWindow          func(vivaapp.Config)
 }
 
 func (r *fakeRuntime) OpenWindow(cfg vivaapp.Config, _ *gfx.Canvas) (Window, error) {
@@ -175,7 +184,14 @@ func (r *fakeRuntime) OpenWindow(cfg vivaapp.Config, _ *gfx.Canvas) (Window, err
 }
 
 func (r *fakeRuntime) OpenPageWindow(cfg vivaapp.Config, page ui.PageConfig) (Window, error) {
-	w := &fakeWindow{cfg: cfg, page: page}
+	r.mu.Lock()
+	onOpen := r.onOpenPageWindow
+	onClose := r.onCloseWindow
+	r.mu.Unlock()
+	if onOpen != nil {
+		onOpen(cfg)
+	}
+	w := &fakeWindow{cfg: cfg, page: page, onClose: onClose}
 	r.mu.Lock()
 	r.windows = append(r.windows, w)
 	r.mu.Unlock()
@@ -339,12 +355,13 @@ func (a *fakeAutoStart) Supported() bool {
 
 // fakeDesktopPlatform implements platform.WidgetWindowManager for tests.
 type fakeDesktopPlatform struct {
-	mu            sync.Mutex
-	nextHandle    platform.WindowHandle
-	handles       map[string]platform.WindowHandle
-	clickThrough  map[platform.WindowHandle]bool
-	shellAttaches int
-	bottomCalls   int
+	mu                sync.Mutex
+	nextHandle        platform.WindowHandle
+	handles           map[string]platform.WindowHandle
+	clickThrough      map[platform.WindowHandle]bool
+	shellAttaches     int
+	bottomCalls       int
+	onSetClickThrough func(platform.WindowHandle, bool)
 }
 
 func newFakeDesktopPlatform() *fakeDesktopPlatform {
@@ -378,7 +395,11 @@ func (p *fakeDesktopPlatform) AttachShellOwner(platform.WindowHandle) error {
 func (p *fakeDesktopPlatform) SetClickThrough(h platform.WindowHandle, enabled bool) error {
 	p.mu.Lock()
 	p.clickThrough[h] = enabled
+	hook := p.onSetClickThrough
 	p.mu.Unlock()
+	if hook != nil {
+		hook(h, enabled)
+	}
 	return nil
 }
 
@@ -596,10 +617,12 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 		t.Fatal("PanelDismissed click erroneously re-opened Panel")
 	}
 
-	// Enabling CPU widget via Settings must immediately hydrate it with latest snapshot.
+	// Enabling CPU widget via Settings defers window open out of paint and
+	// hydrates it immediately with latest snapshot once posted ops drain.
 	nextCfg := coord.Config()
 	nextCfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true}
 	coord.onSettingsChange(nextCfg)
+	rt.drainPosts()
 	if coord.Widgets().OpenCount() != 1 {
 		t.Fatalf("OpenCount() after enabling CPU = %d, want 1", coord.Widgets().OpenCount())
 	}
@@ -709,12 +732,13 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 		t.Errorf("existing Preferences window Show() count = %d, want 1", settingsWin.shows)
 	}
 
-	// 4. Settings OnChange updates Tray style, live Sampler interval, and widgets.
+	// 4. Settings OnChange updates Tray style, live Sampler interval, and defers widget sync.
 	edited := coord.Config()
 	edited.TrayStyle = model.StyleTextNet
 	edited.SampleIntervalMS = 2000
 	edited.WidgetsLocked = false
 	coord.onSettingsChange(edited)
+	rt.drainPosts()
 
 	if coord.Tray().Style() != model.StyleTextNet {
 		t.Errorf("Tray style after Settings change = %v, want StyleTextNet", coord.Tray().Style())
@@ -740,6 +764,7 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	cleared.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true}
 	coord.onSettingsChange(cleared)
 	coord.onSettingsResetWidgetPositions()
+	rt.drainPosts()
 	afterResetCount := rt.countWindowsByTitle(widget.TitleCPU)
 	if afterResetCount != beforeResetCount+1 {
 		t.Fatalf("CPU widget reopen count on reset = %d, want +1 (no double reopen)", afterResetCount-beforeResetCount)
@@ -804,7 +829,7 @@ func TestCoordinatorNoopConfigMutationsSkipRedundantSaves(t *testing.T) {
 	t.Cleanup(func() { _ = coord.Shutdown() })
 
 	// No-op lock toggle and no-op Settings OnChange must not persist.
-	coord.applyWidgetsLocked(false, true)
+	coord.applyWidgetsLocked(false, true, false)
 	coord.onSettingsChange(coord.Config())
 	if err := coord.FlushConfig(t.Context()); err != nil {
 		t.Fatalf("FlushConfig() error = %v", err)
@@ -1029,6 +1054,12 @@ func TestCoordinatorPanelHeaderActionsAndNoStatusAreaQuitOnClose(t *testing.T) {
 	coord.toggleWidgetsLockFromPanel()
 	if !coord.Config().WidgetsLocked || !coord.Panel().WidgetsLocked() || !coord.Tray().WidgetsLocked() {
 		t.Error("toggleWidgetsLockFromPanel did not sync across Coordinator, Panel, and Tray")
+	}
+	if rt.drainPosts() != 1 {
+		t.Error("toggleWidgetsLockFromPanel did not defer widget lock sync via Runtime.Post")
+	}
+	if !coord.Widgets().Locked() {
+		t.Error("toggleWidgetsLockFromPanel did not lock Widgets after draining posts")
 	}
 	coord.postOpenSettings()
 	if rt.drainPosts() != 1 {
@@ -1684,6 +1715,7 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 	edited.PinnedGPU = ""
 	edited.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: true}
 	coord.onSettingsChange(edited)
+	rt.drainPosts()
 	if !coord.Widgets().IsOpen(model.WidgetGPU) {
 		t.Fatal("WidgetGPU did not open after Settings toggle")
 	}
@@ -1715,5 +1747,194 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 	}
 	if got := gpuReader.closes.Load(); got != 1 {
 		t.Fatalf("GPUReader.Close() count after Shutdown = %d, want 1", got)
+	}
+}
+
+func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.T) {
+	t.Parallel()
+
+	desktop := newFakeDesktopPlatform()
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		Platform:             desktop,
+		PositionDebounce:     -1,
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Bind platform handles on initial startup widgets (CPU, Memory).
+	for _, title := range []string{widget.TitleCPU, widget.TitleMemory} {
+		w := rt.findWindowByTitle(title)
+		if w == nil {
+			t.Fatalf("startup widget %q missing", title)
+		}
+		w.triggerWake()
+	}
+
+	// Open a real headless Viva session bound to coord.Settings().WindowConfig(...)
+	// so every ClickLabel runs inside Viva's real Page.View paint/click pass.
+	var (
+		inClickPass      bool
+		deactivateCalls  int
+		openPageCalls    int
+		closeWindowCalls int
+		clickThroughOps  int
+	)
+
+	inv := new(vivaapp.Invalidator)
+	settingsCfg := coord.Settings().WindowConfig(inv, nil, nil)
+	prevDeactivate := settingsCfg.OnDeactivate
+	settingsCfg.OnDeactivate = func() gfx.EventResult {
+		deactivateCalls++
+		if prevDeactivate != nil {
+			return prevDeactivate()
+		}
+		return gfx.EventResult{Repaint: true}
+	}
+	session, err := headless.Open(settingsCfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open(settings): %v", err)
+	}
+	t.Cleanup(session.Close)
+
+	fireDeactivate := func() {
+		if err := session.Driver().DeactivateWindow(); err != nil {
+			panic("DeactivateWindow failed: " + err.Error())
+		}
+	}
+
+	rt.onOpenPageWindow = func(cfg vivaapp.Config) {
+		if inClickPass {
+			panic("OpenPageWindow invoked synchronously during Page.View click pass for " + cfg.Title)
+		}
+		openPageCalls++
+		fireDeactivate()
+	}
+	rt.onCloseWindow = func(cfg vivaapp.Config) {
+		if inClickPass {
+			panic("Window.Close invoked synchronously during Page.View click pass for " + cfg.Title)
+		}
+		closeWindowCalls++
+		fireDeactivate()
+	}
+	desktop.onSetClickThrough = func(_ platform.WindowHandle, _ bool) {
+		if inClickPass {
+			panic("Platform.SetClickThrough invoked synchronously during Page.View click pass")
+		}
+		clickThroughOps++
+		fireDeactivate()
+	}
+
+	clickAndDrain := func(label string) int {
+		t.Helper()
+		inClickPass = true
+		clickErr := session.ClickLabel(label)
+		inClickPass = false
+		if clickErr != nil {
+			t.Fatalf("ClickLabel(%q) failed: %v", label, clickErr)
+		}
+		return rt.drainPosts()
+	}
+
+	// 1. Toggle Network, Disk, and GPU ON from Settings.
+	for _, tc := range []struct {
+		label string
+		id    model.WidgetID
+		title string
+	}{
+		{label: "Network", id: model.WidgetNetwork, title: widget.TitleNetwork},
+		{label: "Disk", id: model.WidgetDisk, title: widget.TitleDisk},
+		{label: "GPU", id: model.WidgetGPU, title: widget.TitleGPU},
+	} {
+		posts := clickAndDrain(tc.label)
+		if posts != 1 {
+			t.Fatalf("ClickLabel(%q) drained %d posts, want 1", tc.label, posts)
+		}
+		if !coord.Widgets().IsOpen(tc.id) {
+			t.Fatalf("widget %s not open after deferred drain", tc.id)
+		}
+		if w := rt.findWindowByTitle(tc.title); w != nil {
+			w.triggerWake()
+		}
+	}
+
+	// 2. Toggle CPU OFF and back ON.
+	if posts := clickAndDrain("CPU"); posts != 1 {
+		t.Fatalf("ClickLabel(CPU off) drained %d posts, want 1", posts)
+	}
+	if coord.Widgets().IsOpen(model.WidgetCPU) {
+		t.Fatal("CPU widget still open after disabling in Settings")
+	}
+	if posts := clickAndDrain("CPU"); posts != 1 {
+		t.Fatalf("ClickLabel(CPU on) drained %d posts, want 1", posts)
+	}
+	if !coord.Widgets().IsOpen(model.WidgetCPU) {
+		t.Fatal("CPU widget did not reopen after re-enabling in Settings")
+	}
+	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
+	if cpuWin == nil {
+		t.Fatal("reopened CPU window not found")
+	}
+	cpuWin.triggerWake()
+
+	// 3. Toggle Lock Desktop Widgets (Click-Through) ON via Settings.
+	if posts := clickAndDrain("Lock Desktop Widgets (Click-Through)"); posts != 1 {
+		t.Fatalf("ClickLabel(Lock) drained %d posts, want 1", posts)
+	}
+	if !coord.Widgets().Locked() {
+		t.Fatal("Widgets().Locked() = false after deferred Settings lock toggle")
+	}
+	if clickThroughOps == 0 {
+		t.Fatal("expected deferred Platform.SetClickThrough calls after lock toggle")
+	}
+
+	// 4. Drag CPU widget to create a saved position, then click Reset Positions.
+	cpuWin.triggerFrameChange(gfx.Rect{X: 380, Y: 210, Width: float32(theme.WidgetWidth), Height: float32(theme.WidgetHeight)})
+	if err := session.Frame(); err != nil {
+		t.Fatalf("session.Frame() before reset: %v", err)
+	}
+	cpuOpensBeforeReset := rt.countWindowsByTitle(widget.TitleCPU)
+	if posts := clickAndDrain("Reset Positions"); posts != 1 {
+		t.Fatalf("ClickLabel(Reset Positions) drained %d posts, want 1", posts)
+	}
+	if got := rt.countWindowsByTitle(widget.TitleCPU); got != cpuOpensBeforeReset+1 {
+		t.Fatalf("CPU reopen count after Reset Positions = %d, want +1", got-cpuOpensBeforeReset)
+	}
+	if p := coord.Config().Widgets[model.WidgetCPU]; p.HasPosition || p.X != 0 || p.Y != 0 {
+		t.Fatalf("CPU saved position after Reset Positions = %+v, want cleared", p)
+	}
+
+	// Rebind reopened CPU handle before testing Panel lock toggle deferral.
+	if reopened := rt.findWindowByTitle(widget.TitleCPU); reopened != nil {
+		reopened.triggerWake()
+	}
+
+	// 5. Panel lock toggle must also defer Platform.SetClickThrough out of paint.
+	beforePanelClickThrough := clickThroughOps
+	inClickPass = true
+	coord.toggleWidgetsLockFromPanel()
+	inClickPass = false
+	if clickThroughOps != beforePanelClickThrough {
+		t.Fatal("toggleWidgetsLockFromPanel invoked SetClickThrough synchronously")
+	}
+	if posts := rt.drainPosts(); posts != 1 {
+		t.Fatalf("toggleWidgetsLockFromPanel drained %d posts, want 1", posts)
+	}
+	if coord.Widgets().Locked() {
+		t.Fatal("Widgets().Locked() = true after deferred Panel unlock toggle")
+	}
+	if clickThroughOps <= beforePanelClickThrough {
+		t.Fatal("deferred toggleWidgetsLockFromPanel did not invoke Platform.SetClickThrough")
+	}
+
+	if openPageCalls == 0 || closeWindowCalls == 0 || deactivateCalls == 0 {
+		t.Fatalf("expected exercised ops (open=%d close=%d deactivate=%d), all > 0",
+			openPageCalls, closeWindowCalls, deactivateCalls)
 	}
 }

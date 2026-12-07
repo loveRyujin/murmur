@@ -38,12 +38,13 @@ const (
 // constants so callers can pass them directly to both int fields (app.Config)
 // and float32 layout methods (ui.Box / gfx.Rect) without casts.
 const (
-	PanelWidth     = 384
-	PanelHeight    = 522
-	WidgetWidth    = 232
-	WidgetHeight   = 130
-	SettingsWidth  = 480
-	SettingsHeight = 740
+	PanelWidth        = 384
+	PanelHeight       = 522
+	WidgetWidth       = 232
+	WidgetHeight      = 130
+	SettingsWidth     = 480
+	SettingsHeight    = 740
+	SettingsMinHeight = 480
 )
 
 // Shared layout geometry, control sizing, and spacing tokens in logical pixels.
@@ -106,6 +107,10 @@ var (
 
 	// BorderStrong is the emphasized border for focused or active controls.
 	BorderStrong = gfx.RGBA(255, 255, 255, 0.16)
+
+	// ControlTrackInput is the high-contrast track and border ink for unchecked
+	// switches, radios, and input controls on opaque dark settings surfaces.
+	ControlTrackInput = gfx.RGBA(255, 255, 255, 0.24)
 
 	// WidgetUnlockedBorder is the Apple System Blue halo border displayed on
 	// unlocked desktop widgets while dragging or repositioning is enabled.
@@ -354,7 +359,7 @@ func DarkTheme() gfx.Theme {
 	t.MutedForeground = TextMuted
 	t.Border = BorderSubtle
 	t.Hover = CardHoverBackground
-	t.Input = BorderStrong
+	t.Input = ControlTrackInput
 	t.Primary = LoadNormalColor
 	t.PrimaryForeground = gfx.RGB(255, 255, 255)
 	t.Selection = LoadNormalColor.WithAlpha(0.28)

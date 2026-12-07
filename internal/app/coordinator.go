@@ -146,6 +146,10 @@ type Coordinator struct {
 
 	widgetMgr           *widget.Manager
 	stopAppearanceWatch func()
+	widgetOpsPosted     bool
+	widgetSyncNeeded    bool
+	widgetResetNeeded   bool
+	widgetOpsFn         func()
 
 	settingsView *settings.Settings
 	settingsWin  Window
@@ -201,6 +205,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	c.drainFn = c.drainMailbox
 	c.secondLaunchFn = c.handleSecondLaunchUI
 	c.openSettingsFn = c.OpenSettings
+	c.widgetOpsFn = c.runScheduledWidgetOps
 	return c
 }
 
@@ -548,14 +553,7 @@ func (c *Coordinator) OpenSettings() {
 	c.syncGPUActive()
 }
 
-// ResetWidgetPositions clears saved widget coordinates across configuration,
-// preferences, and open desktop widgets, reopening active widgets at OS default
-// placement and persisting any config changes asynchronously. Must run on
-// Viva's UI main thread.
-func (c *Coordinator) ResetWidgetPositions() error {
-	if c.quitting.Load() {
-		return nil
-	}
+func (c *Coordinator) clearSavedWidgetPositions() bool {
 	clearedAny := false
 	for _, id := range model.AllWidgetIDs() {
 		placement := c.cfg.Widgets[id]
@@ -567,6 +565,18 @@ func (c *Coordinator) ResetWidgetPositions() error {
 			clearedAny = true
 		}
 	}
+	return clearedAny
+}
+
+// ResetWidgetPositions clears saved widget coordinates across configuration,
+// preferences, and open desktop widgets, reopening active widgets at OS default
+// placement and persisting any config changes asynchronously. Must run on
+// Viva's UI main thread.
+func (c *Coordinator) ResetWidgetPositions() error {
+	if c.quitting.Load() {
+		return nil
+	}
+	clearedAny := c.clearSavedWidgetPositions()
 	if clearedAny && c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
@@ -618,6 +628,9 @@ func (c *Coordinator) Shutdown() error {
 	c.shutdownOnce.Do(func() {
 		c.quitting.Store(true)
 		c.wake.Store(nil)
+		c.widgetOpsPosted = false
+		c.widgetSyncNeeded = false
+		c.widgetResetNeeded = false
 
 		c.launchMu.Lock()
 		rt := c.launchRuntime
@@ -682,6 +695,9 @@ func (c *Coordinator) ShutdownBackground() error {
 	c.shutdownOnce.Do(func() {
 		c.quitting.Store(true)
 		c.wake.Store(nil)
+		c.widgetOpsPosted = false
+		c.widgetSyncNeeded = false
+		c.widgetResetNeeded = false
 
 		c.launchMu.Lock()
 		c.launchRuntime = nil
@@ -1094,6 +1110,47 @@ func (c *Coordinator) postOpenSettings() {
 	c.runtime.Post(c.openSettingsFn)
 }
 
+func (c *Coordinator) scheduleWidgetOps(syncCfg, resetPos bool) {
+	if c.quitting.Load() || c.widgetMgr == nil || c.runtime == nil {
+		return
+	}
+	if syncCfg {
+		c.widgetSyncNeeded = true
+	}
+	if resetPos {
+		c.widgetResetNeeded = true
+	}
+	if c.widgetOpsPosted || (!c.widgetSyncNeeded && !c.widgetResetNeeded) {
+		return
+	}
+	c.widgetOpsPosted = true
+	c.runtime.Post(c.widgetOpsFn)
+}
+
+func (c *Coordinator) runScheduledWidgetOps() {
+	syncCfg := c.widgetSyncNeeded
+	resetPos := c.widgetResetNeeded
+	c.widgetOpsPosted = false
+	c.widgetSyncNeeded = false
+	c.widgetResetNeeded = false
+	if c.quitting.Load() || c.widgetMgr == nil {
+		return
+	}
+	if syncCfg {
+		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
+			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
+		}
+	} else if resetPos {
+		if err := c.widgetMgr.ResetPositions(); err != nil {
+			c.logWarn("reset widget positions failed", slog.Any("err", err))
+		}
+	}
+	if syncCfg || resetPos {
+		c.hydrateOpenWidgets()
+		c.syncGPUActive()
+	}
+}
+
 func (c *Coordinator) handleSecondLaunchUI() {
 	if c.quitting.Load() || c.runtime == nil {
 		return
@@ -1165,17 +1222,17 @@ func (c *Coordinator) onTrayToggleLock(locked bool) {
 	if c.quitting.Load() {
 		return
 	}
-	c.applyWidgetsLocked(locked, false)
+	c.applyWidgetsLocked(locked, false, false)
 }
 
 func (c *Coordinator) toggleWidgetsLockFromPanel() {
 	if c.quitting.Load() {
 		return
 	}
-	c.applyWidgetsLocked(!c.cfg.WidgetsLocked, true)
+	c.applyWidgetsLocked(!c.cfg.WidgetsLocked, true, true)
 }
 
-func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
+func (c *Coordinator) applyWidgetsLocked(locked, syncTray, deferWidgetSync bool) {
 	if c.cfg.WidgetsLocked == locked {
 		return
 	}
@@ -1189,7 +1246,9 @@ func (c *Coordinator) applyWidgetsLocked(locked, syncTray bool) {
 			c.panelInv.Invalidate()
 		}
 	}
-	if c.widgetMgr != nil {
+	if deferWidgetSync {
+		c.scheduleWidgetOps(true, false)
+	} else if c.widgetMgr != nil {
 		if err := c.widgetMgr.SetLocked(locked); err != nil {
 			c.logWarn("update widget click-through lock failed", slog.Any("err", err))
 		}
@@ -1284,16 +1343,13 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	}
 
 	// Settings.resetWidgetPositions emits OnChange (clearing HasPosition only)
-	// immediately followed by OnResetWidgetPositions. Skip SyncConfig here when
+	// immediately followed by OnResetWidgetPositions. Skip widget sync here when
 	// only saved coordinates were cleared so widgets do not close and reopen
-	// twice before onSettingsResetWidgetPositions calls ResetWidgetPositions.
+	// twice, and always defer window mutations out of Viva's Page.View paint
+	// pass via scheduleWidgetOps.
 	onlyPositionsCleared := widgetsChanged && !enablementChanged && !lockChanged && allPositionsClearedOnly(prev.Widgets, next.Widgets)
-	if c.widgetMgr != nil && (lockChanged || (widgetsChanged && !onlyPositionsCleared)) {
-		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
-			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
-		}
-		c.hydrateOpenWidgets()
-		c.syncGPUActive()
+	if lockChanged || (widgetsChanged && !onlyPositionsCleared) {
+		c.scheduleWidgetOps(true, false)
 	}
 
 	c.persistConfig()
@@ -1427,9 +1483,20 @@ func (c *Coordinator) onPanelSelectGPU(id string) {
 }
 
 func (c *Coordinator) onSettingsResetWidgetPositions() {
-	if err := c.ResetWidgetPositions(); err != nil {
-		c.logWarn("reset widget positions failed", slog.Any("err", err))
+	if c.quitting.Load() {
+		return
 	}
+	clearedAny := c.clearSavedWidgetPositions()
+	if clearedAny && c.settingsView != nil {
+		c.settingsView.SetConfig(c.cfg)
+		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
+	}
+	if clearedAny {
+		c.persistConfig()
+	}
+	c.scheduleWidgetOps(false, true)
 }
 
 func (c *Coordinator) onSettingsToggleAutoStart(enabled bool) error {

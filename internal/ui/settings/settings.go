@@ -375,7 +375,7 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		Width:       theme.SettingsWidth,
 		Height:      theme.SettingsHeight,
 		MinWidth:    theme.SettingsWidth,
-		MinHeight:   theme.SettingsHeight,
+		MinHeight:   theme.SettingsMinHeight,
 		WindowMode:  app.WindowTitled,
 		ClearColor:  appColor(theme.PanelBackgroundSolid),
 		Invalidator: inv,
@@ -477,7 +477,7 @@ const (
 var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
 
 func (s *Settings) view(c ui.C) {
-	ui.Scroll(c).Fill().Children(func() {
+	ui.Scroll(c).Fill().Scrollbars().Children(func() {
 		ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
 			s.renderTrayStyleSection(c)
 			s.renderSampleIntervalSection(c)

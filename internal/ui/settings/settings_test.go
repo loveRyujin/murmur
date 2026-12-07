@@ -75,6 +75,12 @@ func TestWindowConfigProperties(t *testing.T) {
 	if cfg.Height != theme.SettingsHeight {
 		t.Errorf("Height = %d, want %d", cfg.Height, theme.SettingsHeight)
 	}
+	if cfg.MinWidth != theme.SettingsWidth {
+		t.Errorf("MinWidth = %d, want %d", cfg.MinWidth, theme.SettingsWidth)
+	}
+	if cfg.MinHeight != theme.SettingsMinHeight {
+		t.Errorf("MinHeight = %d, want %d", cfg.MinHeight, theme.SettingsMinHeight)
+	}
 	if cfg.WindowMode != app.WindowTitled {
 		t.Errorf("WindowMode = %v, want %v", cfg.WindowMode, app.WindowTitled)
 	}
@@ -766,5 +772,45 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("ZH missing %q: %v", want, err)
 		}
+	}
+}
+
+func TestHeadlessConstrainedHeightScrollLayout(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		cat  *i18n.Catalog
+	}{
+		{name: "EN 480x520", cat: i18n.EN},
+		{name: "ZH 480x520", cat: i18n.ZH},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := New(config.Default(), Callbacks{})
+			s.SetCatalog(tc.cat)
+			cfg := s.WindowConfig(nil, nil, nil)
+			cfg.Width = theme.SettingsWidth
+			cfg.Height = 520
+
+			session, err := headless.Open(cfg, nil, headless.Options{Strict: true})
+			if err != nil {
+				t.Fatalf("headless.Open constrained 480x520 failed: %v", err)
+			}
+			t.Cleanup(session.Close)
+
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict at 480x520 failed: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("Expect(layout, clean) at 480x520 failed: %v\nTree:\n%v", err, session.Tree(""))
+			}
+			if err := session.Expect("named"); err != nil {
+				t.Fatalf("Expect(named) at 480x520 failed: %v\nTree:\n%v", err, session.Tree(""))
+			}
+		})
 	}
 }
