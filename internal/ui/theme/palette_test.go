@@ -29,9 +29,9 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	if widgetW != 232 || theme.WidgetHeight != 130 {
 		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
 	}
-	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 || theme.SettingsMinHeight != 480 {
-		t.Fatalf("settings size = %dx%d (minH=%d), want 480x740 (minH=480)",
-			theme.SettingsWidth, theme.SettingsHeight, theme.SettingsMinHeight)
+	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 || theme.SettingsMinHeight != 480 || theme.SettingsTitlebarHeight != 38 {
+		t.Fatalf("settings size = %dx%d (minH=%d titlebarH=%d), want 480x740 (minH=480 titlebarH=38)",
+			theme.SettingsWidth, theme.SettingsHeight, theme.SettingsMinHeight, theme.SettingsTitlebarHeight)
 	}
 	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SettingsGroupRadius != 11 {
 		t.Fatalf("radii = (card=%v widget=%v settings=%v), want (13, 20, 11)",
@@ -335,6 +335,12 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	}
 	if theme.AccentColorForPercent(75, theme.AccentDisk) != theme.LoadWarningColor {
 		t.Fatalf("AccentColorForPercent(75, AccentDisk) != LoadWarningColor")
+	}
+	if theme.TitlebarBackgroundSolid != gfx.RGB(24, 24, 26) {
+		t.Fatalf("TitlebarBackgroundSolid = %+v, want RGB(24,24,26)", theme.TitlebarBackgroundSolid)
+	}
+	if theme.WindowBorderSolid != theme.PanelBackgroundSolid {
+		t.Fatalf("WindowBorderSolid = %+v, want PanelBackgroundSolid %+v", theme.WindowBorderSolid, theme.PanelBackgroundSolid)
 	}
 	if theme.WidgetUnlockedBorder.Alpha <= 0 {
 		t.Fatalf("WidgetUnlockedBorder alpha = %v, want > 0", theme.WidgetUnlockedBorder.Alpha)

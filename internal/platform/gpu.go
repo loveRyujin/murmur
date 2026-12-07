@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 const (
@@ -42,10 +43,23 @@ type GPUAdapterStatus struct {
 // requiring administrator privileges or vendor-specific SDK DLLs.
 //
 // Callers MUST call [GPUReader.Close] when finished so OS handles (such as
-// Windows DXGI COM interfaces and PDH queries) are released cleanly.
+// Windows DXGI COM interfaces, PDH queries, and optional NVML handles) are
+// released cleanly.
 type GPUReader interface {
 	Sample(ctx context.Context) ([]GPUAdapterStatus, error)
 	Close() error
+}
+
+// GPUActiveSetter is an optional interface implemented by [GPUReader] backends
+// that adjust sampling behavior based on whether a GPU UI surface is currently
+// visible (for example, keeping Optimus discrete GPUs asleep on Windows when
+// idle and no GPU surface is open).
+//
+// Callers invoke SetActive concurrently from the UI thread without holding
+// [GPUProbe]'s reader mutex; implementations MUST be lock-free and
+// concurrency-safe (for example backed by [sync/atomic.Bool]).
+type GPUActiveSetter interface {
+	SetActive(active bool)
 }
 
 // NewGPUReader constructs the host OS [GPUReader] implementation.
@@ -114,13 +128,15 @@ func formatLUID(luid uint64) string {
 }
 
 // parsePDHGPUEngineLUID parses a Windows PDH `\GPU Engine(*)\Utilization Percentage`
-// instance name (e.g. `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`)
-// and returns the packed 64-bit adapter LUID `(uint64(high) << 32) | uint64(low)`.
+// or `\GPU Adapter Memory(*)\Dedicated Usage` instance name (e.g.
+// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D` or
+// `luid_0x00000000_0x00012345_phys_0`) and returns the packed 64-bit adapter
+// LUID `(uint64(high) << 32) | uint64(low)`.
 //
 // Implemented via pure-Go byte scanning with zero regexp dependency and zero
 // heap allocations.
 func parsePDHGPUEngineLUID(instanceName string) (uint64, bool) {
-	luid, _, ok := parsePDHGPUEngineInstance(instanceName)
+	luid, _, ok := parsePDHGPULUIDAndRest(instanceName)
 	return luid, ok
 }
 
@@ -128,6 +144,41 @@ func parsePDHGPUEngineLUID(instanceName string) (uint64, bool) {
 // engine type suffix (e.g. "3D", "Compute_0", "Copy", "VideoDecode") from a
 // Windows PDH GPU Engine counter instance name without allocating.
 func parsePDHGPUEngineInstance(instanceName string) (uint64, string, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRest(instanceName)
+	if !ok {
+		return 0, "", false
+	}
+	return luid, extractPDHEngineType(afterLow), true
+}
+
+// parsePDHGPUEngineKey parses a Windows PDH GPU Engine instance name into a
+// physical engine node key without allocating. When both `_phys_<P>` and
+// `_eng_<E>` are present, it keys by `(luid, phys, eng)` (with empty `engType`)
+// so separate physical queues sharing an `engtype` (e.g. `eng_1_engtype_Copy`
+// and `eng_2_engtype_Copy`) do not sum together. Otherwise it falls back to
+// `(luid, engType)`.
+func parsePDHGPUEngineKey(instanceName string) (pdhEngineKey, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRest(instanceName)
+	if !ok {
+		return pdhEngineKey{}, false
+	}
+	phys, hasPhys := parsePDHDecimalTag(afterLow, "_phys_")
+	eng, hasEng := parsePDHDecimalTag(afterLow, "_eng_")
+	if hasPhys && hasEng {
+		return pdhEngineKey{
+			luid:    luid,
+			phys:    phys,
+			eng:     eng,
+			hasNode: true,
+		}, true
+	}
+	return pdhEngineKey{
+		luid:    luid,
+		engType: extractPDHEngineType(afterLow),
+	}, true
+}
+
+func parsePDHGPULUIDAndRest(instanceName string) (uint64, string, bool) {
 	const token = "luid_"
 	s := instanceName
 	for len(s) > 0 {
@@ -155,11 +206,254 @@ func parsePDHGPUEngineInstance(instanceName string) (uint64, string, bool) {
 			s = rest
 			continue
 		}
-
-		engType := extractPDHEngineType(afterLow)
-		return (uint64(high) << 32) | uint64(low), engType, true
+		return (uint64(high) << 32) | uint64(low), afterLow, true
 	}
 	return 0, "", false
+}
+
+func parsePDHDecimalTag(s, tag string) (uint32, bool) {
+	for len(s) > 0 {
+		_, rest, ok := strings.Cut(s, tag)
+		if !ok {
+			return 0, false
+		}
+		val, after, ok := parseUint32DecimalSegment(rest)
+		if ok && (len(after) == 0 || after[0] == '_') {
+			return val, true
+		}
+		s = rest
+	}
+	return 0, false
+}
+
+func parseUint32DecimalSegment(s string) (uint32, string, bool) {
+	var val uint64
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		val = val*10 + uint64(c-'0')
+		if val > math.MaxUint32 {
+			return 0, "", false
+		}
+		i++
+	}
+	if i == 0 {
+		return 0, "", false
+	}
+	return uint32(val), s[i:], true
+}
+
+// parsePDHGPUEngineLUIDUTF16 parses a NUL-trimmed UTF-16 Windows PDH GPU
+// counter instance name directly without allocating a Go string and returns
+// the packed 64-bit adapter LUID `(uint64(high) << 32) | uint64(low)`.
+func parsePDHGPUEngineLUIDUTF16(u16 []uint16) (uint64, bool) {
+	luid, _, ok := parsePDHGPULUIDAndRestUTF16(u16)
+	return luid, ok
+}
+
+// parsePDHGPUEngineKeyUTF16 parses a NUL-trimmed UTF-16 Windows PDH GPU Engine
+// instance name into a physical engine node key directly without allocating.
+// When both `_phys_<P>` and `_eng_<E>` are present, it keys by `(luid, phys, eng)`
+// with 0 heap allocations. When `_phys_`/`_eng_` are absent and `_engtype_` is
+// present, it falls back cleanly to `(luid, engType)`.
+func parsePDHGPUEngineKeyUTF16(u16 []uint16) (pdhEngineKey, bool) {
+	luid, afterLow, ok := parsePDHGPULUIDAndRestUTF16(u16)
+	if !ok {
+		return pdhEngineKey{}, false
+	}
+	phys, hasPhys := parsePDHDecimalTagUTF16(afterLow, "_phys_")
+	eng, hasEng := parsePDHDecimalTagUTF16(afterLow, "_eng_")
+	if hasPhys && hasEng {
+		return pdhEngineKey{
+			luid:    luid,
+			phys:    phys,
+			eng:     eng,
+			hasNode: true,
+		}, true
+	}
+	return pdhEngineKey{
+		luid:    luid,
+		engType: extractPDHEngineTypeUTF16(afterLow),
+	}, true
+}
+
+func parsePDHGPULUIDAndRestUTF16(u16 []uint16) (uint64, []uint16, bool) {
+	const token = "luid_"
+	s := u16
+	for len(s) > 0 {
+		idx := indexASCIIInUTF16(s, token)
+		if idx < 0 {
+			return 0, nil, false
+		}
+		if idx > 0 && s[idx-1] != '_' {
+			s = s[idx+len(token):]
+			continue
+		}
+		rest := s[idx+len(token):]
+		high, afterHigh, ok := parseHex32SegmentUTF16(rest)
+		if !ok || len(afterHigh) == 0 || afterHigh[0] != '_' {
+			s = rest
+			continue
+		}
+		low, afterLow, ok := parseHex32SegmentUTF16(afterHigh[1:])
+		if !ok {
+			s = rest
+			continue
+		}
+		if len(afterLow) > 0 && afterLow[0] != '_' {
+			s = rest
+			continue
+		}
+		return (uint64(high) << 32) | uint64(low), afterLow, true
+	}
+	return 0, nil, false
+}
+
+func indexASCIIInUTF16(u16 []uint16, needle string) int {
+	n := len(needle)
+	if n == 0 {
+		return 0
+	}
+	limit := len(u16) - n
+	if limit < 0 {
+		return -1
+	}
+	first := uint16(needle[0])
+	for i := 0; i <= limit; i++ {
+		if u16[i] != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			if u16[i+j] != uint16(needle[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseHex32SegmentUTF16(u16 []uint16) (uint32, []uint16, bool) {
+	if len(u16) < 3 || u16[0] != '0' || (u16[1] != 'x' && u16[1] != 'X') {
+		return 0, nil, false
+	}
+	i := 2
+	var val uint32
+	digits := 0
+	for i < len(u16) {
+		c := u16[i]
+		var d uint32
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint32(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint32(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint32(c-'A') + 10
+		default:
+			if digits == 0 {
+				return 0, nil, false
+			}
+			return val, u16[i:], true
+		}
+		digits++
+		if digits > 8 {
+			return 0, nil, false
+		}
+		val = (val << 4) | d
+		i++
+	}
+	if digits == 0 {
+		return 0, nil, false
+	}
+	return val, nil, true
+}
+
+func parsePDHDecimalTagUTF16(u16 []uint16, tag string) (uint32, bool) {
+	s := u16
+	for len(s) > 0 {
+		idx := indexASCIIInUTF16(s, tag)
+		if idx < 0 {
+			return 0, false
+		}
+		rest := s[idx+len(tag):]
+		val, after, ok := parseUint32DecimalSegmentUTF16(rest)
+		if ok && (len(after) == 0 || after[0] == '_') {
+			return val, true
+		}
+		s = rest
+	}
+	return 0, false
+}
+
+func parseUint32DecimalSegmentUTF16(u16 []uint16) (uint32, []uint16, bool) {
+	var val uint64
+	i := 0
+	for i < len(u16) {
+		c := u16[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		val = val*10 + uint64(c-'0')
+		if val > math.MaxUint32 {
+			return 0, nil, false
+		}
+		i++
+	}
+	if i == 0 {
+		return 0, nil, false
+	}
+	return uint32(val), u16[i:], true
+}
+
+func extractPDHEngineTypeUTF16(afterLUID []uint16) string {
+	const prefix = "_engtype_"
+	idx := indexASCIIInUTF16(afterLUID, prefix)
+	if idx < 0 {
+		return ""
+	}
+	tail := afterLUID[idx+len(prefix):]
+	if len(tail) == 0 {
+		return ""
+	}
+	// Fast-path common WDDM engine type names without allocating.
+	for _, known := range [...]string{
+		"3D",
+		"Copy",
+		"Compute",
+		"Compute_0",
+		"Compute_1",
+		"VideoDecode",
+		"VideoEncode",
+		"VideoProcessing",
+		"HighPriority3D",
+		"LegacyOverlay",
+		"GDI Render",
+	} {
+		if utf16EqualsASCII(tail, known) {
+			return known
+		}
+	}
+	return string(utf16.Decode(tail))
+}
+
+func utf16EqualsASCII(u16 []uint16, s string) bool {
+	if len(u16) != len(s) {
+		return false
+	}
+	for i := range len(s) {
+		if u16[i] != uint16(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseHex32Segment parses a leading `0xHHHHHHHH` (or `0X...`) hex segment of
@@ -211,6 +505,9 @@ func extractPDHEngineType(afterLUID string) string {
 
 type pdhEngineKey struct {
 	luid    uint64
+	phys    uint32
+	eng     uint32
+	hasNode bool
 	engType string
 }
 
@@ -221,8 +518,10 @@ type pdhGPUEngineSample struct {
 
 // aggregatePDHGPUEngineSamples aggregates raw PDH GPU Engine utilization samples
 // into a single utilization percentage per adapter LUID matching Windows Task
-// Manager: sum utilization across PIDs sharing the same (LUID, engtype), then
-// take the maximum across engine types on each LUID, clamped to [0, 100].
+// Manager: sum utilization across PIDs sharing the same physical engine node
+// `(luid, phys, eng)` (falling back to `(luid, engtype)` when node indices are
+// absent), clamp each node to [0, 100], and take the maximum across nodes per
+// adapter LUID.
 func aggregatePDHGPUEngineSamples(
 	samples []pdhGPUEngineSample,
 	engineTotals map[pdhEngineKey]float64,
@@ -235,11 +534,10 @@ func aggregatePDHGPUEngineSamples(
 		if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 {
 			continue
 		}
-		luid, engType, ok := parsePDHGPUEngineInstance(sample.InstanceName)
+		key, ok := parsePDHGPUEngineKey(sample.InstanceName)
 		if !ok {
 			continue
 		}
-		key := pdhEngineKey{luid: luid, engType: engType}
 		engineTotals[key] += sample.Value
 	}
 
@@ -249,6 +547,145 @@ func aggregatePDHGPUEngineSamples(
 			luidMax[key.luid] = pct
 		}
 	}
+}
+
+type pdhGPUMemorySample struct {
+	InstanceName string
+	Bytes        uint64
+}
+
+// aggregatePDHGPUAdapterMemory aggregates raw PDH `\GPU Adapter Memory(*)`
+// samples by adapter LUID, summing across `phys_<N>` instances per LUID and
+// recording presence (including 0-byte readings) in present.
+func aggregatePDHGPUAdapterMemory(
+	samples []pdhGPUMemorySample,
+	dst map[uint64]uint64,
+	present map[uint64]bool,
+) {
+	clear(dst)
+	clear(present)
+
+	for _, s := range samples {
+		luid, ok := parsePDHGPUEngineLUID(s.InstanceName)
+		if !ok {
+			continue
+		}
+		if present != nil {
+			present[luid] = true
+		}
+		if dst != nil {
+			if math.MaxUint64-dst[luid] < s.Bytes {
+				dst[luid] = math.MaxUint64
+			} else {
+				dst[luid] += s.Bytes
+			}
+		}
+	}
+}
+
+type dxgiPCIIdentity struct {
+	VendorID uint32
+	DeviceID uint32
+	SubSysID uint32
+	Name     string
+}
+
+type nvmlDeviceIdentity struct {
+	PCIDeviceID    uint32 // (DeviceID << 16) | VendorID
+	PCISubSystemID uint32
+	Name           string
+}
+
+// matchNVMLDevices pairs DXGI adapters against NVML device handles, returning
+// a slice of length len(dxgi) holding the matched NVML index or -1. Each NVML
+// device index is used at most once and non-NVIDIA DXGI adapters are skipped.
+func matchNVMLDevices(dxgi []dxgiPCIIdentity, nvmlDevs []nvmlDeviceIdentity) []int {
+	matches := make([]int, len(dxgi))
+	for i := range matches {
+		matches[i] = -1
+	}
+	if len(dxgi) == 0 || len(nvmlDevs) == 0 {
+		return matches
+	}
+
+	nvidiaCount := 0
+	lastNVIDIAIdx := -1
+	for i, d := range dxgi {
+		if d.VendorID == pciVendorNVIDIA {
+			nvidiaCount++
+			lastNVIDIAIdx = i
+		}
+	}
+	if nvidiaCount == 0 {
+		return matches
+	}
+	if nvidiaCount == 1 && len(nvmlDevs) == 1 {
+		matches[lastNVIDIAIdx] = 0
+		return matches
+	}
+
+	used := make([]bool, len(nvmlDevs))
+
+	// Pass 1: exact PCIDeviceID and PCISubSystemID match (in order).
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantPCI := (d.DeviceID << 16) | d.VendorID
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if dev.PCIDeviceID == wantPCI && dev.PCISubSystemID == d.SubSysID {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	// Pass 2: exact PCIDeviceID match.
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantPCI := (d.DeviceID << 16) | d.VendorID
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if dev.PCIDeviceID == wantPCI {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	// Pass 3: case-insensitive trimmed Name equality. Leave any still-unmatched
+	// adapters as -1 (for example TCC or vGPU configurations) rather than blindly
+	// guessing by index order and mis-attributing telemetry to the wrong GPU.
+	for i, d := range dxgi {
+		if d.VendorID != pciVendorNVIDIA || matches[i] >= 0 {
+			continue
+		}
+		wantName := strings.TrimSpace(d.Name)
+		if wantName == "" {
+			continue
+		}
+		for j, dev := range nvmlDevs {
+			if used[j] {
+				continue
+			}
+			if strings.EqualFold(wantName, strings.TrimSpace(dev.Name)) {
+				matches[i] = j
+				used[j] = true
+				break
+			}
+		}
+	}
+
+	return matches
 }
 
 // rankGPUAdapters normalizes, sorts, and caps hardware GPU adapters to

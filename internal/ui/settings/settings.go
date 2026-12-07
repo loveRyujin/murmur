@@ -8,6 +8,7 @@
 package settings
 
 import (
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -95,6 +96,11 @@ type Settings struct {
 	theme              gfx.Theme
 	cat                *i18n.Catalog
 	inv                *app.Invalidator
+	iconsLoaded        bool
+	windowIcon         app.WindowIcon
+	iconBitmap         gfx.Bitmap
+	borderColorFn      func() app.Color
+	windowControlsFn   func() app.WindowControlsStyle
 	intervalCaption    string
 	intervalCaptionMS  int
 	availableAdapters  []string
@@ -124,6 +130,8 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		cat:                i18n.EN,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
+	s.borderColorFn = s.windowBorderColor
+	s.windowControlsFn = s.windowControlsStyle
 	s.selectionLabelFn = s.formatSelectionLabel
 	s.gpuLabelFn = s.formatGPULabel
 	s.syncWidgetEnabledFromConfig()
@@ -362,11 +370,21 @@ func (s *Settings) AutoStartError() string {
 	return s.autoStartStatus
 }
 
+func (s *Settings) ensureIconsLoaded() {
+	if s.iconsLoaded {
+		return
+	}
+	s.windowIcon, s.iconBitmap = loadSettingsIcons()
+	s.iconsLoaded = true
+}
+
 // WindowConfig builds an [app.Config] wired to a fresh Viva [ui.Page] that
 // renders s using the pre-built opaque dark theme. Calling WindowConfig again
 // after a previous Preferences window closed is safe and produces a fresh page
 // lifecycle without recreating the theme.
 func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) app.Config {
+	s.ensureIconsLoaded()
+
 	page := ui.NewPage(ui.PageConfig{
 		View:        s.view,
 		Root:        "settings",
@@ -376,16 +394,25 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 	})
 
 	baseCfg := app.Config{
-		Title:       s.catalog().SettingsWindowTitle,
-		Width:       theme.SettingsWidth,
-		Height:      theme.SettingsHeight,
-		MinWidth:    theme.SettingsWidth,
-		MinHeight:   theme.SettingsMinHeight,
-		WindowMode:  app.WindowTitled,
-		ClearColor:  appColor(theme.PanelBackgroundSolid),
-		Invalidator: inv,
-		OnWake:      onWake,
-		OnClosed:    onClosed,
+		Title:             s.catalog().SettingsWindowTitle,
+		Width:             theme.SettingsWidth,
+		Height:            theme.SettingsHeight,
+		MinWidth:          theme.SettingsWidth,
+		MinHeight:         theme.SettingsMinHeight,
+		WindowMode:        app.WindowCustomTitlebar,
+		TitlebarHeight:    theme.SettingsTitlebarHeight,
+		WindowBorderColor: s.borderColorFn,
+		WindowControls:    s.windowControlsFn,
+		ClearColor:        appColor(theme.PanelBackgroundSolid),
+		Invalidator:       inv,
+		OnWake:            onWake,
+		OnClosed:          onClosed,
+	}
+	// On macOS, Config.Icon updates [NSApp setApplicationIconImage:] for the
+	// Dock; keep Config.Icon for non-darwin hosts (Windows taskbar & Alt+Tab)
+	// while still painting the 18x18 titlebar bitmap on every platform.
+	if runtime.GOOS != "darwin" {
+		baseCfg.Icon = s.windowIcon
 	}
 	configured := ui.Configure(page, baseCfg)
 	windowInv := configured.Invalidator
@@ -401,6 +428,25 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		}
 	}
 	return configured
+}
+
+func (s *Settings) windowBorderColor() app.Color {
+	return appColor(theme.WindowBorderSolid)
+}
+
+func (s *Settings) windowControlsStyle() app.WindowControlsStyle {
+	cat := s.catalog()
+	return app.WindowControlsStyle{
+		Foreground:      theme.TextSecondary,
+		Hover:           theme.CardHoverBackground,
+		Pressed:         theme.BorderStrong,
+		Close:           theme.LoadCriticalColor,
+		CloseForeground: gfx.RGB(255, 255, 255),
+		Minimize:        cat.WindowMinimize,
+		Maximize:        cat.WindowMaximize,
+		Restore:         cat.WindowRestore,
+		CloseName:       cat.WindowClose,
+	}
 }
 
 func (s *Settings) invalidate() {
@@ -471,26 +517,58 @@ func (s *Settings) resetWidgetPositions() {
 
 const (
 	settingsPadX       float32 = 18
-	settingsPadY       float32 = 14
-	settingsSectionGap float32 = 12
+	settingsPadY       float32 = 10
+	settingsSectionGap float32 = 9
 	settingsLabelGap   float32 = 5
 	settingsGroupPadX  float32 = 14
-	settingsRowPadY    float32 = 6
+	settingsRowPadY    float32 = 4
 	sectionLabelSize   float32 = 12
 )
 
 var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
 
 func (s *Settings) view(c ui.C) {
-	ui.Scroll(c).Fill().Scrollbars().Children(func() {
-		ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
-			s.renderTrayStyleSection(c)
-			s.renderSampleIntervalSection(c)
-			s.renderNetworkDiskSection(c)
-			s.renderWidgetsSection(c)
-			s.renderGeneralSection(c)
+	ui.Column(c).Fill().Children(func() {
+		s.renderTitlebar(c)
+		renderSettingsHairline(c)
+		ui.Scroll(c).FillWidth().Basis(0).Grow(1).Scrollbars().Children(func() {
+			ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
+				s.renderTrayStyleSection(c)
+				s.renderSampleIntervalSection(c)
+				s.renderNetworkDiskSection(c)
+				s.renderWidgetsSection(c)
+				s.renderGeneralSection(c)
+			})
 		})
 	})
+}
+
+func (s *Settings) renderTitlebar(c ui.C) {
+	cat := s.catalog()
+	leading, trailing := c.TitlebarInsets()
+	ui.Row(c).
+		FillWidth().
+		Height(theme.SettingsTitlebarHeight).
+		Shrink(0).
+		Background(theme.TitlebarBackgroundSolid).
+		PadLeft(max(leading, settingsPadX)).
+		PadRight(max(trailing, settingsPadX)).
+		Items(ui.Center).
+		Gap(8).
+		MovesWindow().
+		Children(func() {
+			if s.iconBitmap.Width > 0 && len(s.iconBitmap.Pix) > 0 {
+				ui.Image(c, s.iconBitmap).
+					Size(18, 18).
+					Radius(4).
+					Shrink(0)
+			}
+			ui.Text(c, cat.SettingsWindowTitle).
+				FontSize(theme.BodyFontSize).
+				Bold().
+				Color(theme.TextPrimary).
+				Ellipsis()
+		})
 }
 
 func (s *Settings) renderNetworkDiskSection(c ui.C) {

@@ -2,10 +2,12 @@ package settings
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 
 	"murmur/internal/config"
@@ -56,6 +58,9 @@ func TestWindowConfigProperties(t *testing.T) {
 	t.Parallel()
 
 	s := New(config.Default(), Callbacks{})
+	if s.iconsLoaded || len(s.iconBitmap.Pix) != 0 {
+		t.Fatal("New() eagerly decoded settings icons; want lazy decode on first WindowConfig")
+	}
 	inv := new(app.Invalidator)
 	wakeCalled := false
 	closedCalled := false
@@ -81,9 +86,62 @@ func TestWindowConfigProperties(t *testing.T) {
 	if cfg.MinHeight != theme.SettingsMinHeight {
 		t.Errorf("MinHeight = %d, want %d", cfg.MinHeight, theme.SettingsMinHeight)
 	}
-	if cfg.WindowMode != app.WindowTitled {
-		t.Errorf("WindowMode = %v, want %v", cfg.WindowMode, app.WindowTitled)
+	if cfg.WindowMode != app.WindowCustomTitlebar {
+		t.Errorf("WindowMode = %v, want %v", cfg.WindowMode, app.WindowCustomTitlebar)
 	}
+	if cfg.TitlebarHeight != theme.SettingsTitlebarHeight {
+		t.Errorf("TitlebarHeight = %v, want %v", cfg.TitlebarHeight, float32(theme.SettingsTitlebarHeight))
+	}
+	if runtime.GOOS == "darwin" {
+		if cfg.Icon.Size != 0 || len(cfg.Icon.RGBA) != 0 {
+			t.Errorf("darwin Icon = (Size:%d len(RGBA):%d), want empty (preserve macOS Dock icon)", cfg.Icon.Size, len(cfg.Icon.RGBA))
+		}
+	} else {
+		if cfg.Icon.Size != 256 || len(cfg.Icon.RGBA) != 256*256*4 {
+			t.Errorf("Icon = (Size:%d len(RGBA):%d), want (256, %d)", cfg.Icon.Size, len(cfg.Icon.RGBA), 256*256*4)
+		}
+	}
+	if s.iconBitmap.Width == 0 || s.iconBitmap.Height == 0 || len(s.iconBitmap.Pix) == 0 {
+		t.Errorf("titlebar iconBitmap = %dx%d (%d bytes), want non-empty bitmap",
+			s.iconBitmap.Width, s.iconBitmap.Height, len(s.iconBitmap.Pix))
+	}
+	if cfg.WindowBorderColor == nil {
+		t.Fatal("WindowBorderColor callback was not attached")
+	}
+	if gotBorder, wantBorder := cfg.WindowBorderColor(), appColor(theme.WindowBorderSolid); gotBorder != wantBorder {
+		t.Errorf("WindowBorderColor() = %+v, want %+v", gotBorder, wantBorder)
+	}
+	if cfg.WindowControls == nil {
+		t.Fatal("WindowControls callback was not attached")
+	}
+	enControls := cfg.WindowControls()
+	wantENControls := app.WindowControlsStyle{
+		Foreground:      theme.TextSecondary,
+		Hover:           theme.CardHoverBackground,
+		Pressed:         theme.BorderStrong,
+		Close:           theme.LoadCriticalColor,
+		CloseForeground: gfx.RGB(255, 255, 255),
+		Minimize:        i18n.EN.WindowMinimize,
+		Maximize:        i18n.EN.WindowMaximize,
+		Restore:         i18n.EN.WindowRestore,
+		CloseName:       i18n.EN.WindowClose,
+	}
+	if enControls != wantENControls {
+		t.Errorf("EN WindowControls() = %+v, want %+v", enControls, wantENControls)
+	}
+	// Live catalog switch must immediately update WindowControls labels.
+	s.SetCatalog(i18n.ZH)
+	zhControls := cfg.WindowControls()
+	if zhControls.Minimize != i18n.ZH.WindowMinimize ||
+		zhControls.Maximize != i18n.ZH.WindowMaximize ||
+		zhControls.Restore != i18n.ZH.WindowRestore ||
+		zhControls.CloseName != i18n.ZH.WindowClose {
+		t.Errorf("ZH WindowControls() labels = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+			zhControls.Minimize, zhControls.Maximize, zhControls.Restore, zhControls.CloseName,
+			i18n.ZH.WindowMinimize, i18n.ZH.WindowMaximize, i18n.ZH.WindowRestore, i18n.ZH.WindowClose)
+	}
+	s.SetCatalog(i18n.EN)
+
 	if wantClear := appColor(theme.PanelBackgroundSolid); cfg.ClearColor != wantClear {
 		t.Errorf("ClearColor = %+v, want %+v", cfg.ClearColor, wantClear)
 	}
@@ -113,10 +171,34 @@ func TestWindowConfigProperties(t *testing.T) {
 	s.SetAutoStartSupported(true)
 	s.SetConfig(config.Default())
 
-	// Reopening via a second WindowConfig call must produce a clean renderable page.
-	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	// Reopening via a second WindowConfig call must produce a clean renderable
+	// page that paints the custom titlebar text and non-empty titlebar bitmap.
+	canvas := &gfx.Canvas{}
+	reopenCfg := s.WindowConfig(nil, nil, nil)
+	session, err := headless.Open(reopenCfg, canvas, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open reopened settings failed: %v", err)
+	}
+	t.Cleanup(session.Close)
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("reopened WindowConfig layout check failed: %v", err)
+	}
+	if err := session.Expect("text", WindowTitle); err != nil {
+		t.Fatalf("custom titlebar title text %q not painted: %v", WindowTitle, err)
+	}
+	imgs := canvas.Images()
+	foundTitlebarIcon := false
+	for _, img := range imgs {
+		if img.Bitmap.ID == settingsIconBitmapID &&
+			img.Bitmap.Width > 0 &&
+			img.Bitmap.Height > 0 &&
+			len(img.Bitmap.Pix) > 0 {
+			foundTitlebarIcon = true
+			break
+		}
+	}
+	if !foundTitlebarIcon {
+		t.Fatalf("custom titlebar did not paint non-empty icon bitmap (canvas.Images() count = %d)", len(imgs))
 	}
 }
 
@@ -772,6 +854,59 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("ZH missing %q: %v", want, err)
 		}
+	}
+}
+
+func TestRGBAToPremultipliedBGRA(t *testing.T) {
+	t.Parallel()
+
+	if got := rgbaToPremultipliedBGRA(nil); got != nil {
+		t.Fatalf("rgbaToPremultipliedBGRA(nil) = %v, want nil", got)
+	}
+	if got := rgbaToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
+		t.Fatalf("rgbaToPremultipliedBGRA(short) = %v, want nil", got)
+	}
+
+	in := []byte{
+		// Opaque pixel: R=255, G=128, B=64, A=255 -> B=64, G=128, R=255, A=255
+		255, 128, 64, 255,
+		// Fully transparent pixel: R=255, G=128, B=64, A=0 -> B=0, G=0, R=0, A=0
+		255, 128, 64, 0,
+		// Semi-transparent pixel: R=200, G=100, B=50, A=128
+		// B=(50*128+127)/255=25, G=(100*128+127)/255=50, R=(200*128+127)/255=100, A=128
+		200, 100, 50, 128,
+	}
+	want := []byte{
+		64, 128, 255, 255,
+		0, 0, 0, 0,
+		25, 50, 100, 128,
+	}
+
+	got := rgbaToPremultipliedBGRA(in)
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("rgbaToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestWindowConfigCallbacks_ZeroAlloc(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	s := New(config.Default(), Callbacks{})
+	cfg := s.WindowConfig(nil, nil, nil)
+
+	var borderSink app.Color
+	var controlsSink app.WindowControlsStyle
+	allocs := testing.AllocsPerRun(1000, func() {
+		borderSink = cfg.WindowBorderColor()
+		controlsSink = cfg.WindowControls()
+	})
+	_, _ = borderSink, controlsSink
+	if allocs != 0 {
+		t.Fatalf("WindowBorderColor + WindowControls allocs = %v, want 0", allocs)
 	}
 }
 
