@@ -66,14 +66,15 @@ func (w *fakeWindow) triggerMove(x, y float32) {
 }
 
 type fakeOpener struct {
-	opened          map[string]*fakeWindow
-	openOrder       []string
-	failTitle       string
-	failErr         error
-	returnNil       bool
-	syncCloseOn     bool
-	closeDuringOpen bool
-	syncFrameOnOpen *gfx.Rect
+	opened              map[string]*fakeWindow
+	openOrder           []string
+	failTitle           string
+	failErr             error
+	returnNil           bool
+	syncCloseOn         bool
+	closeDuringOpen     bool
+	syncFrameOnOpen     *gfx.Rect
+	overrideFrameOnOpen *gfx.Rect
 }
 
 func newFakeOpener() *fakeOpener {
@@ -95,6 +96,10 @@ func (o *fakeOpener) OpenWindow(cfg app.Config, page ui.PageConfig) (widget.Wind
 			Width:  float32(cfg.Width),
 			Height: float32(cfg.Height),
 		}
+		w.hasRect = true
+	}
+	if o.overrideFrameOnOpen != nil {
+		w.frame = *o.overrideFrameOnOpen
 		w.hasRect = true
 	}
 	if o.syncCloseOn {
@@ -1527,5 +1532,95 @@ func TestManager_SyncFrameChangeDuringOpenDoesNotPersistOrMarkExplicit(t *testin
 	firstCPU.triggerMove(1200, 340)
 	if len(saved) != 1 || saved[0].id != model.WidgetCPU || saved[0].x != 1200 || saved[0].y != 340 {
 		t.Fatalf("subsequent drag saved = %+v, want [{cpu 1200 340}]", saved)
+	}
+}
+
+func TestManager_DefaultPlacementFrameBaselineRefreshAndPlatformWakeWiring(t *testing.T) {
+	t.Parallel()
+
+	// Simulate an OS/WM clamping the window's initial frame slightly away from
+	// DefaultOrigin without emitting a synchronous OnFrameChange during open.
+	clamped := gfx.Rect{
+		X:      1640,
+		Y:      36,
+		Width:  float32(theme.WidgetWidth),
+		Height: float32(theme.WidgetHeight),
+	}
+	opener := newFakeOpener()
+	opener.syncCloseOn = true
+	opener.overrideFrameOnOpen = &clamped
+	plat := newFakePlatform()
+
+	var saved []struct {
+		id   model.WidgetID
+		x, y int
+	}
+	area := platform.WorkArea{X: 0, Y: 0, Width: 1920, Height: 1040, Scale: 1.0}
+	mgr := widget.NewManager(widget.Options{
+		Opener:           opener,
+		Platform:         plat,
+		PositionDebounce: -1,
+		WorkArea: func() (platform.WorkArea, bool) {
+			return area, true
+		},
+		OnPositionChanged: func(id model.WidgetID, x, y int) {
+			saved = append(saved, struct {
+				id   model.WidgetID
+				x, y int
+			}{id: id, x: x, y: y})
+		},
+	})
+	defer mgr.CloseAll()
+
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(initial) failed: %v", err)
+	}
+
+	cpuWin := opener.opened[widget.TitleCPU]
+	if cpuWin == nil {
+		t.Fatal("CPU widget window was not opened")
+	}
+	if cpuWin.cfg.Origin == nil {
+		t.Fatal("CPU widget Origin = nil, want non-nil staggered default origin")
+	}
+	if cpuWin.cfg.Origin.X == clamped.X && cpuWin.cfg.Origin.Y == clamped.Y {
+		t.Fatalf("test setup: clamped frame %+v unexpectedly matched DefaultOrigin %+v", clamped, *cpuWin.cfg.Origin)
+	}
+
+	// (a) Because openSlot refreshed the baseline from win.Frame() for a
+	// default-placed widget, a subsequent OnFrameChange at the OS-clamped
+	// origin must NOT trigger OnPositionChanged or mark hasExplicitPos.
+	cpuWin.triggerMove(clamped.X, clamped.Y)
+	if len(saved) != 0 {
+		t.Fatalf("OnFrameChange at OS-clamped initial frame triggered OnPositionChanged: %+v", saved)
+	}
+	opensBefore := len(opener.openOrder)
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(idempotent) failed: %v", err)
+	}
+	if len(opener.openOrder) != opensBefore || cpuWin.Closed() {
+		t.Fatalf("idempotent SyncConfig reopened default-placed widget after baseline refresh: %v", opener.openOrder)
+	}
+
+	// A real subsequent user drag to a different position still persists.
+	cpuWin.triggerMove(1100, 260)
+	if len(saved) != 1 || saved[0].id != model.WidgetCPU || saved[0].x != 1100 || saved[0].y != 260 {
+		t.Fatalf("subsequent drag saved = %+v, want [{cpu 1100 260}]", saved)
+	}
+
+	// (b) openSlot must wire a non-nil Invalidator and bind platform hints on
+	// the immediate first wake when Platform != nil.
+	if cpuWin.cfg.Invalidator == nil {
+		t.Fatal("openSlot did not attach a non-nil Invalidator to widget window config")
+	}
+	if _, bound := mgr.PlatformHandle(model.WidgetCPU); bound {
+		t.Fatal("PlatformHandle unexpectedly bound before first OnWake")
+	}
+	cpuWin.triggerWake()
+	if _, bound := mgr.PlatformHandle(model.WidgetCPU); !bound {
+		t.Fatal("PlatformHandle was not bound on immediate first OnWake")
 	}
 }

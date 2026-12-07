@@ -75,9 +75,12 @@ func TestWin32ConstantsTwosComplement(t *testing.T) {
 		t.Fatalf("int64(hwndNoTopmost) = %d, want -2", got)
 	}
 
-	const wantClearTopmostFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate
+	const wantClearTopmostFlags = swpNoMove | swpNoSize | swpNoRedraw | swpNoOwnerZOrder | swpNoActivate
 	if swpClearTopmostFlags != wantClearTopmostFlags {
 		t.Fatalf("swpClearTopmostFlags = %#x, want %#x", swpClearTopmostFlags, wantClearTopmostFlags)
+	}
+	if swpClearTopmostFlags&swpNoRedraw == 0 {
+		t.Fatalf("swpClearTopmostFlags (%#x) missing SWP_NOREDRAW", swpClearTopmostFlags)
 	}
 	if swpClearTopmostFlags&swpNoSendChanging != 0 {
 		t.Fatalf("swpClearTopmostFlags (%#x) unexpectedly sets SWP_NOSENDCHANGING", swpClearTopmostFlags)

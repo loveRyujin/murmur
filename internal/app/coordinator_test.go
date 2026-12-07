@@ -1781,11 +1781,17 @@ func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *
 	// so every ClickLabel runs inside Viva's real Page.View paint/click pass.
 	var (
 		inClickPass      bool
+		violations       []string
 		deactivateCalls  int
 		openPageCalls    int
 		closeWindowCalls int
 		clickThroughOps  int
 	)
+
+	recordViolation := func(msg string) {
+		violations = append(violations, msg)
+		t.Error(msg)
+	}
 
 	inv := new(vivaapp.Invalidator)
 	settingsCfg := coord.Settings().WindowConfig(inv, nil, nil)
@@ -1805,31 +1811,39 @@ func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *
 
 	fireDeactivate := func() {
 		if err := session.Driver().DeactivateWindow(); err != nil {
-			panic("DeactivateWindow failed: " + err.Error())
+			t.Errorf("DeactivateWindow failed: %v", err)
 		}
 	}
 
+	rt.mu.Lock()
 	rt.onOpenPageWindow = func(cfg vivaapp.Config) {
 		if inClickPass {
-			panic("OpenPageWindow invoked synchronously during Page.View click pass for " + cfg.Title)
+			recordViolation("OpenPageWindow invoked synchronously during Page.View click pass for " + cfg.Title)
+			return
 		}
 		openPageCalls++
 		fireDeactivate()
 	}
 	rt.onCloseWindow = func(cfg vivaapp.Config) {
 		if inClickPass {
-			panic("Window.Close invoked synchronously during Page.View click pass for " + cfg.Title)
+			recordViolation("Window.Close invoked synchronously during Page.View click pass for " + cfg.Title)
+			return
 		}
 		closeWindowCalls++
 		fireDeactivate()
 	}
+	rt.mu.Unlock()
+
+	desktop.mu.Lock()
 	desktop.onSetClickThrough = func(_ platform.WindowHandle, _ bool) {
 		if inClickPass {
-			panic("Platform.SetClickThrough invoked synchronously during Page.View click pass")
+			recordViolation("Platform.SetClickThrough invoked synchronously during Page.View click pass")
+			return
 		}
 		clickThroughOps++
 		fireDeactivate()
 	}
+	desktop.mu.Unlock()
 
 	clickAndDrain := func(label string) int {
 		t.Helper()
@@ -1933,8 +1947,67 @@ func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *
 		t.Fatal("deferred toggleWidgetsLockFromPanel did not invoke Platform.SetClickThrough")
 	}
 
+	if len(violations) != 0 {
+		t.Fatalf("recorded %d synchronous widget ops during click pass: %v", len(violations), violations)
+	}
 	if openPageCalls == 0 || closeWindowCalls == 0 || deactivateCalls == 0 {
 		t.Fatalf("expected exercised ops (open=%d close=%d deactivate=%d), all > 0",
 			openPageCalls, closeWindowCalls, deactivateCalls)
+	}
+}
+
+func TestCoordinator_CoalescedSyncAndResetExecutesBoth(t *testing.T) {
+	t.Parallel()
+
+	initial := config.Default()
+	// Both CPU and Memory open at default placement (hasExplicitPos == false)
+	// so SyncConfig alone would NOT reopen Memory, whereas ResetPositions MUST.
+	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	initial.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, HasPosition: false}
+	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:           func() (config.Config, error) { return initial, nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	firstMem := rt.findWindowByTitle(widget.TitleMemory)
+	if firstMem == nil {
+		t.Fatal("startup Memory widget missing")
+	}
+	memOpensBefore := rt.countWindowsByTitle(widget.TitleMemory)
+
+	// Coalesce a SyncConfig (lock + enable Network) AND ResetPositions in the
+	// same UI turn before draining posted ops.
+	edited := coord.Config()
+	edited.WidgetsLocked = true
+	edited.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: true}
+	coord.onSettingsChange(edited)
+	coord.onSettingsResetWidgetPositions()
+
+	if posts := rt.drainPosts(); posts != 1 {
+		t.Fatalf("coalesced sync+reset drained %d posts, want 1", posts)
+	}
+
+	// SyncConfig must have applied (lock + Network opened) AND ResetPositions
+	// must NOT have been dropped (non-explicit Memory widget was reopened).
+	if !coord.Widgets().Locked() {
+		t.Fatal("SyncConfig did not apply WidgetsLocked=true")
+	}
+	if !coord.Widgets().IsOpen(model.WidgetNetwork) {
+		t.Fatal("SyncConfig did not open newly enabled Network widget")
+	}
+	if !firstMem.Closed() {
+		t.Fatal("ResetPositions was dropped: non-explicit Memory widget was not closed and reopened")
+	}
+	if got := rt.countWindowsByTitle(widget.TitleMemory); got != memOpensBefore+1 {
+		t.Fatalf("Memory widget open count = %d, want %d (+1 from ResetPositions)", got, memOpensBefore+1)
 	}
 }

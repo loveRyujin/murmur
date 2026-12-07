@@ -34,6 +34,7 @@ const (
 	swpNoSize         uintptr = 0x0001 // SWP_NOSIZE
 	swpNoMove         uintptr = 0x0002 // SWP_NOMOVE
 	swpNoZOrder       uintptr = 0x0004 // SWP_NOZORDER
+	swpNoRedraw       uintptr = 0x0008 // SWP_NOREDRAW
 	swpNoActivate     uintptr = 0x0010 // SWP_NOACTIVATE
 	swpFrameChanged   uintptr = 0x0020 // SWP_FRAMECHANGED
 	swpNoOwnerZOrder  uintptr = 0x0200 // SWP_NOOWNERZORDER
@@ -41,9 +42,10 @@ const (
 
 	swpFrameFlushFlags = swpNoMove | swpNoSize | swpNoZOrder | swpNoOwnerZOrder | swpNoActivate | swpFrameChanged
 
-	// swpClearTopmostFlags deliberately omits SWP_NOSENDCHANGING so Win32
-	// processes WM_WINDOWPOSCHANGING and clears WS_EX_TOPMOST deterministically.
-	swpClearTopmostFlags = swpNoMove | swpNoSize | swpNoOwnerZOrder | swpNoActivate
+	// swpClearTopmostFlags clears WS_EX_TOPMOST via SetWindowPos(HWND_NOTOPMOST)
+	// during Z-order processing prior to HWND_BOTTOM; SWP_NOREDRAW avoids
+	// triggering a nested synchronous WM_PAINT while Viva is inside OnWake.
+	swpClearTopmostFlags = swpNoMove | swpNoSize | swpNoRedraw | swpNoOwnerZOrder | swpNoActivate
 
 	// swpBottomZFlags includes SWP_NOOWNERZORDER so lowering an owned widget
 	// never reorders Explorer's Progman owner, and SWP_NOSENDCHANGING to skip

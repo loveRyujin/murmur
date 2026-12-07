@@ -587,6 +587,7 @@ func (c *Coordinator) ResetWidgetPositions() error {
 	if c.widgetMgr != nil {
 		err = c.widgetMgr.ResetPositions()
 		c.hydrateOpenWidgets()
+		c.syncGPUActive()
 	}
 	if clearedAny {
 		c.persistConfig()
@@ -1140,7 +1141,8 @@ func (c *Coordinator) runScheduledWidgetOps() {
 		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
 			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
 		}
-	} else if resetPos {
+	}
+	if resetPos {
 		if err := c.widgetMgr.ResetPositions(); err != nil {
 			c.logWarn("reset widget positions failed", slog.Any("err", err))
 		}
@@ -1218,6 +1220,9 @@ func nextTrayStyle(cur model.TrayStyle) model.TrayStyle {
 	return styles[(idx+1)%len(styles)]
 }
 
+// onTrayToggleLock handles native status-item MenuItem.OnSelect callbacks,
+// which Viva dispatches after menu dismissal (outside any Page.View paint
+// pass), so click-through state can safely sync to widget windows immediately.
 func (c *Coordinator) onTrayToggleLock(locked bool) {
 	if c.quitting.Load() {
 		return
@@ -1225,6 +1230,9 @@ func (c *Coordinator) onTrayToggleLock(locked bool) {
 	c.applyWidgetsLocked(locked, false, false)
 }
 
+// toggleWidgetsLockFromPanel runs inside Panel's Viva Page.View paint/click
+// pass, so native widget click-through mutations must be deferred out of paint
+// via scheduleWidgetOps.
 func (c *Coordinator) toggleWidgetsLockFromPanel() {
 	if c.quitting.Load() {
 		return
@@ -1232,6 +1240,11 @@ func (c *Coordinator) toggleWidgetsLockFromPanel() {
 	c.applyWidgetsLocked(!c.cfg.WidgetsLocked, true, true)
 }
 
+// applyWidgetsLocked updates lock state across config, tray, panel, settings,
+// and desktop widgets. Callers invoked inside a Viva Page.View callback
+// (Panel/Settings) MUST pass deferWidgetSync=true so native window style
+// changes run on the next UI turn via scheduleWidgetOps rather than re-entering
+// paint; native tray menu callbacks outside Page.View pass deferWidgetSync=false.
 func (c *Coordinator) applyWidgetsLocked(locked, syncTray, deferWidgetSync bool) {
 	if c.cfg.WidgetsLocked == locked {
 		return

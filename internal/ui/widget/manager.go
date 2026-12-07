@@ -612,6 +612,8 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	lastX := placement.X
 	lastY := placement.Y
 	if !placement.HasPosition && winCfg.Origin == nil {
+		// slot.id is always a canonical WidgetID seeded by NewManager, so
+		// widgetIndex always resolves a valid slot index.
 		slotIdx, _ := widgetIndex(slot.id)
 		area, hasArea := m.workArea()
 		pt := DefaultOrigin(slotIdx, winCfg.Width, winCfg.Height, area, hasArea)
@@ -673,7 +675,10 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 	}
 
 	slot.window = win
-	if !slot.hasPos {
+	// Refresh the baseline origin from the window's actual initial frame for
+	// default-placed widgets so any OS/WM clamping of DefaultOrigin does not
+	// trigger a spurious user-drag save on a later OnFrameChange.
+	if !slot.hasExplicitPos {
 		if frame, ok := win.Frame(); ok {
 			if x, y, valid := sanitizeFrameOrigin(frame); valid {
 				slot.hasPos = true
@@ -682,6 +687,9 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 			}
 		}
 	}
+	// Eagerly schedule a wake when platform patching is configured so Viva runs
+	// the widget's first OnWake -> syncPlatformWindow on the very next UI turn
+	// instead of waiting up to 1s for the next sampler tick.
 	if m.platform != nil && inv != nil {
 		inv.Invalidate()
 	}
