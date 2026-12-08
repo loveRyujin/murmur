@@ -216,6 +216,20 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.invalidate()
 }
 
+// SetWidgetPosition updates the working configuration's saved summary widget
+// position (clamped to [config.MinWidgetCoord, config.MaxWidgetCoord]) without
+// clearing an active auto-start error banner or overwriting other working
+// settings.
+func (s *Settings) SetWidgetPosition(pos config.WidgetPosition) {
+	pos.X = min(max(pos.X, config.MinWidgetCoord), config.MaxWidgetCoord)
+	pos.Y = min(max(pos.Y, config.MinWidgetCoord), config.MaxWidgetCoord)
+	if s.cfg.WidgetPosition == pos {
+		return
+	}
+	s.cfg.WidgetPosition = pos
+	s.invalidate()
+}
+
 // SetAvailableAdapters updates the detected selectable network adapters shown
 // alongside "Auto" in the Network & Disk section and requests a repaint only
 // when the choice list changed.

@@ -620,13 +620,20 @@ func wcagRelativeLuminance(r, g, b float64) float64 {
 	return 0.2126*wcagLinearChannel(r) + 0.7152*wcagLinearChannel(g) + 0.0722*wcagLinearChannel(b)
 }
 
-func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+func compositeOverOpaque(fg, bg gfx.Color) gfx.Color {
 	a := float64(fg.Alpha)
-	compR := float64(fg.Red)*a + float64(bg.Red)*(1-a)
-	compG := float64(fg.Green)*a + float64(bg.Green)*(1-a)
-	compB := float64(fg.Blue)*a + float64(bg.Blue)*(1-a)
+	return gfx.Color{
+		Red:   float32(float64(fg.Red)*a + float64(bg.Red)*(1-a)),
+		Green: float32(float64(fg.Green)*a + float64(bg.Green)*(1-a)),
+		Blue:  float32(float64(fg.Blue)*a + float64(bg.Blue)*(1-a)),
+		Alpha: 1,
+	}
+}
 
-	l1 := wcagRelativeLuminance(compR, compG, compB)
+func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+	comp := compositeOverOpaque(fg, bg)
+
+	l1 := wcagRelativeLuminance(float64(comp.Red), float64(comp.Green), float64(comp.Blue))
 	l2 := wcagRelativeLuminance(float64(bg.Red), float64(bg.Green), float64(bg.Blue))
 	hi := max(l1, l2)
 	lo := min(l1, l2)
@@ -673,6 +680,18 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 						t.Errorf("%s.%s on %s contrast = %.2f:1, want >= %.1f:1",
 							tc.name, fg.name, bg.name, ratio, minRatio)
 					}
+				}
+			}
+
+			// Verify VRAM badge text over VRAMBadgeNormal composited on WidgetBackground
+			// (backed by PanelBackgroundSolid and CardBackgroundSolid) meets WCAG AA >= 4.5:1.
+			for _, base := range bgs {
+				widgetSurf := compositeOverOpaque(tc.pal.WidgetBackground, base.col)
+				vramBadgeSurf := compositeOverOpaque(tc.pal.VRAMBadgeNormal, widgetSurf)
+				ratio := wcagContrastOverOpaque(tc.pal.AccentVRAM, vramBadgeSurf)
+				if ratio < minRatio {
+					t.Errorf("%s.AccentVRAM on VRAMBadgeNormal/WidgetBackground(%s) contrast = %.2f:1, want >= %.1f:1",
+						tc.name, base.name, ratio, minRatio)
 				}
 			}
 		})

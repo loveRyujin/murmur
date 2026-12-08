@@ -67,13 +67,13 @@ func worstCaseSnapshot() *collector.Snapshot {
 			UsedPercent: 100,
 		},
 		Disk: collector.DiskMetrics{
-			UsedBytes:   852 * gb,
-			TotalBytes:  1000 * gb,
+			UsedBytes:   1000 * gb,
+			TotalBytes:  2023 * gb, // 1023 GiB free -> "1023G free" / "1023G 余"
 			UsedPercent: 100,
 		},
 		Network: collector.NetworkMetrics{
-			DownloadBytesPerSec: 999 * 1024,
-			UploadBytesPerSec:   999 * 1024,
+			DownloadBytesPerSec: 1023 * 1024 * 1024, // "1023M/s" / "8.8Gbps"
+			UploadBytesPerSec:   1023 * 1024 * 1024,
 		},
 	}
 	return snap
@@ -342,18 +342,55 @@ func TestSummaryCard_HeadlessStrictLayoutMatrix(t *testing.T) {
 		}
 	}
 
-	// Verify light mode, locked mode, opaque fallback, unified GPU, and unavailable GPU.
-	t.Run("LightLockedOpaqueFallback", func(t *testing.T) {
+	// Verify light mode, locked mode, opaque fallback (both EN & ZH), and unified GPU Bar mode.
+	t.Run("LightLockedOpaqueFallbackENAndZH", func(t *testing.T) {
 		t.Parallel()
-		for _, layout := range layouts {
+		for _, cat := range catalogs {
+			for _, layout := range layouts {
+				card := widget.NewSummaryCard()
+				card.SetLayout(layout)
+				card.SetCatalog(cat)
+				card.SetDark(false)
+				card.SetLocked(true)
+				card.SetPreferOpaqueFill(true)
+				card.SetMetrics(widget.SummaryMetrics{CPU: true, GPU: true, Memory: true, Network: true, Disk: true})
+				card.Apply(worstCaseSnapshot())
+				openHeadlessSummary(t, card, headless.Options{Strict: true})
+				openHeadlessSummary(t, card, headless.Options{Strict: true, ReferenceText: true})
+			}
+		}
+	})
+
+	t.Run("UnifiedGPUBarModeDisplaysActiveMemory", func(t *testing.T) {
+		t.Parallel()
+		const gb = uint64(1) << 30
+		snap := worstCaseSnapshot()
+		snap.GPU.Adapters[0].VRAMTotalBytes = 0
+		snap.GPU.Adapters[0].VRAMUsedBytes = 4*gb + 200*(1<<20)
+
+		for _, cat := range catalogs {
 			card := widget.NewSummaryCard()
-			card.SetLayout(layout)
-			card.SetDark(false)
-			card.SetLocked(true)
-			card.SetPreferOpaqueFill(true)
+			card.SetLayout(model.WidgetLayoutBar)
+			card.SetCatalog(cat)
 			card.SetMetrics(widget.SummaryMetrics{CPU: true, GPU: true, Memory: true, Network: true, Disk: true})
-			card.Apply(worstCaseSnapshot())
-			openHeadlessSummary(t, card, headless.Options{Strict: true})
+			card.Apply(snap)
+
+			if card.GPUVRAMBadgeText() != "" || card.GPUMetaText() != "4.2G" {
+				t.Fatalf("unified GPU state = (badge=%q meta=%q), want (\"\", \"4.2G\")", card.GPUVRAMBadgeText(), card.GPUMetaText())
+			}
+
+			// Updating only unified memory usage in Bar mode must mark card dirty.
+			snapCopy := *snap
+			snapCopy.GPU.Adapters[0].VRAMUsedBytes = 6*gb + 400*(1<<20)
+			if !card.Apply(&snapCopy) {
+				t.Fatal("unified GPU memory update in Bar mode returned changed=false, want true")
+			}
+
+			session := openHeadlessSummary(t, card, headless.Options{Strict: true})
+			if err := session.Expect("text", "6.4G"); err != nil {
+				t.Fatalf("Bar mode missing unified GPU memory text (%s): %v", cat.Code, err)
+			}
+			openHeadlessSummary(t, card, headless.Options{Strict: true, ReferenceText: true})
 		}
 	})
 }

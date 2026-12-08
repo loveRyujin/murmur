@@ -602,6 +602,7 @@ func (c *Coordinator) ResetWidgetPositions() error {
 	}
 	var err error
 	if c.widgetMgr != nil {
+		c.primeWidgetSnapshot()
 		err = c.widgetMgr.ResetPositions()
 		c.hydrateOpenWidgets()
 		c.syncGPUActive()
@@ -1162,11 +1163,13 @@ func (c *Coordinator) runScheduledWidgetOps() {
 		return
 	}
 	if syncCfg {
+		c.primeWidgetSnapshot()
 		if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
 			c.logWarn("sync widgets from preferences failed", slog.Any("err", err))
 		}
 	}
 	if resetPos {
+		c.primeWidgetSnapshot()
 		if err := c.widgetMgr.ResetPositions(); err != nil {
 			c.logWarn("reset widget positions failed", slog.Any("err", err))
 		}
@@ -1567,19 +1570,33 @@ func (c *Coordinator) onWidgetPositionChanged(x, y int) {
 		HasPosition: true,
 	}
 
-	// Keep Settings in sync so "Reset Positions" observes dragged coordinates
-	// immediately without wiping an active auto-start error banner.
-	if !c.quitting.Load() && c.settingsView != nil && c.settingsView.AutoStartError() == "" {
-		c.settingsView.SetConfig(c.cfg)
-		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
-		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
-		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
+	// Keep Settings in sync so "Reset Positions" and subsequent unrelated
+	// Settings edits observe dragged coordinates immediately without wiping an
+	// active auto-start error banner.
+	if !c.quitting.Load() && c.settingsView != nil {
+		if c.settingsView.AutoStartError() != "" {
+			c.settingsView.SetWidgetPosition(c.cfg.WidgetPosition)
+		} else {
+			c.settingsView.SetConfig(c.cfg)
+			c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
+			c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
+			c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
+		}
 	}
 	c.persistConfig()
 }
 
 func (c *Coordinator) onWidgetError(err error) {
 	c.logWarn("desktop widget error", slog.Any("err", err))
+}
+
+func (c *Coordinator) primeWidgetSnapshot() {
+	if c.widgetMgr == nil {
+		return
+	}
+	if snap, ok := c.store.Latest(); ok {
+		c.widgetMgr.PrimeSnapshot(*snap)
+	}
 }
 
 func (c *Coordinator) hydrateOpenWidgets() {

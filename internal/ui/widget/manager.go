@@ -367,9 +367,11 @@ func (m *Manager) SyncConfig(cfg config.Config) error {
 			}
 			return errors.Join(errs...)
 
-		case !normalized.WidgetPosition.HasPosition && m.slot.hasExplicitPos:
-			// Position was explicitly cleared; discard stale drags and reopen
-			// at DefaultSummaryOrigin.
+		case !normalized.WidgetPosition.HasPosition && m.slot.hasExplicitPos && !m.slot.pendingMove:
+			// Position was explicitly cleared after any drag settled; reopen at
+			// DefaultSummaryOrigin. If a drag is still pending within the
+			// debounce window, do not discard the in-flight drag on an
+			// unrelated Settings edit.
 			m.closeSlot(false)
 			if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
 				errs = append(errs, err)
@@ -495,6 +497,14 @@ func (m *Manager) ReattachShellOwners() error {
 	m.slot.shellOwnerApplied = false
 	m.slot.bottomApplied = false
 	return m.syncPlatformWindow()
+}
+
+// PrimeSnapshot updates the manager's cached latest snapshot without formatting
+// or invalidating a closed widget so reopening hydrates fresh telemetry on
+// frame 1 instead of flashing stale data.
+func (m *Manager) PrimeSnapshot(snap collector.Snapshot) {
+	m.lastSnap = snap
+	m.hasLastSnap = true
 }
 
 // Apply pushes snap to the summary widget ONLY when open, short-circuiting with

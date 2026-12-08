@@ -347,14 +347,14 @@ var lightPalette = Palette{
 	AccentDiskWrite: gfx.RGB(79, 70, 229),
 	AccentGPU:       gfx.RGB(137, 68, 171),
 	ChartSeriesTeal: gfx.RGB(0, 113, 164),
-	AccentVRAM:      gfx.RGB(0, 113, 164),
+	AccentVRAM:      gfx.RGB(0, 95, 138),
 
 	WarnBannerBg:     gfx.RGBA(180, 83, 9, 0.12),
 	WarnBannerBorder: gfx.RGBA(180, 83, 9, 0.38),
 	PrimaryRowBg:     gfx.RGBA(79, 70, 229, 0.10),
 	PrimaryRowBorder: gfx.RGBA(79, 70, 229, 0.34),
 	PrimaryBadgeBg:   gfx.RGBA(79, 70, 229, 0.16),
-	VRAMBadgeNormal:  gfx.RGBA(0, 113, 164, 0.14),
+	VRAMBadgeNormal:  gfx.RGBA(0, 95, 138, 0.14),
 	VRAMBadgeWarning: gfx.RGBA(180, 83, 9, 0.15),
 	VRAMBadgeDanger:  gfx.RGBA(215, 0, 21, 0.16),
 }

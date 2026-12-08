@@ -1756,6 +1756,42 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 			persisted.PinnedGPU, persisted.Widgets[model.WidgetGPU].Enabled)
 	}
 
+	// Master WidgetVisible=false while WidgetGPU remains Enabled=true (with
+	// panel and settings closed) must turn IsGPUVisible() and gpuProbe.Active() false.
+	hideWidget := coord.Config()
+	hideWidget.WidgetVisible = false
+	coord.onSettingsChange(hideWidget)
+	rt.drainPosts()
+	if coord.Widgets().IsOpen() || coord.Widgets().IsGPUVisible() {
+		t.Fatalf("after WidgetVisible=false: open=%v gpuVisible=%v, want false/false",
+			coord.Widgets().IsOpen(), coord.Widgets().IsGPUVisible())
+	}
+	if gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = true when WidgetVisible=false (with WidgetGPU enabled and panel/settings closed), want false")
+	}
+
+	// Re-showing the summary widget with fresh snapshot in store must prime frame 1
+	// and re-enable GPU sampling.
+	freshSnap := snap
+	freshSnap.CPU.TotalPercent = 87
+	coord.PublishSnapshot(&freshSnap)
+	rt.drainWakes()
+
+	showWidget := coord.Config()
+	showWidget.WidgetVisible = true
+	coord.onSettingsChange(showWidget)
+	rt.drainPosts()
+	if !coord.Widgets().IsOpen() || !coord.Widgets().IsGPUVisible() {
+		t.Fatalf("after WidgetVisible=true: open=%v gpuVisible=%v, want true/true",
+			coord.Widgets().IsOpen(), coord.Widgets().IsGPUVisible())
+	}
+	if !gpuProbe.Active() {
+		t.Fatal("GPUProbe.Active() = false after WidgetVisible=true with WidgetGPU enabled, want true")
+	}
+	if got := coord.Widgets().SummaryCard().CPUPercentText(); got != "87%" {
+		t.Errorf("reopened SummaryCard.CPUPercentText() = %q, want 87%% primed before open", got)
+	}
+
 	// Shutdown must cleanly close Sampler and release GPUReader exactly once.
 	if err := coord.Shutdown(); err != nil {
 		t.Fatalf("Shutdown() error = %v", err)
@@ -2320,4 +2356,80 @@ func TestCoordinator_ThemeStartupLiveAppearanceAndSettingsDeferral(t *testing.T)
 			t.Fatalf("deferred SetNativeAppearance executed after Shutdown: %v", got)
 		}
 	})
+}
+
+func TestCoordinator_DragPreservesPositionAndAutoStartErrorBanner(t *testing.T) {
+	t.Parallel()
+
+	autoStart := &fakeAutoStart{
+		supported: true,
+		enabled:   false,
+		setErr:    errors.New("registry access denied"),
+	}
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		AutoStart:            autoStart,
+		PositionDebounce:     -1,
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Open a real headless Settings session wired to coord.Settings().
+	inv := new(vivaapp.Invalidator)
+	settingsCfg := coord.Settings().WindowConfig(inv, nil, nil)
+	session, err := headless.Open(settingsCfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open(settings): %v", err)
+	}
+	t.Cleanup(session.Close)
+
+	// 1. Trigger an active AutoStart error banner in Settings.
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
+	}
+	wantErr := "registry access denied"
+	if got := coord.Settings().AutoStartError(); got != wantErr {
+		t.Fatalf("AutoStartError() = %q, want %q", got, wantErr)
+	}
+
+	// 2. Drag the open summary widget while the AutoStart error banner is active.
+	summaryWin := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryWin == nil {
+		t.Fatal("summary widget window missing")
+	}
+	summaryWin.triggerFrameChange(gfx.Rect{X: 432, Y: 198, Width: theme.SummaryCardWidth, Height: 142})
+	wantPos := config.WidgetPosition{X: 432, Y: 198, HasPosition: true}
+	if got := coord.Config().WidgetPosition; got != wantPos {
+		t.Fatalf("coord.Config().WidgetPosition after drag = %+v, want %+v", got, wantPos)
+	}
+	if got := coord.Settings().Config().WidgetPosition; got != wantPos {
+		t.Fatalf("Settings().Config().WidgetPosition after drag = %+v, want %+v", got, wantPos)
+	}
+	if got := coord.Settings().AutoStartError(); got != wantErr {
+		t.Fatalf("AutoStartError() cleared by widget drag: got %q, want %q", got, wantErr)
+	}
+
+	// 3. Perform an unrelated Settings edit (switch tray style to Concentric Rings).
+	// Because Settings received the dragged WidgetPosition via SetWidgetPosition,
+	// its emitted config must preserve WidgetPosition AND keep AutoStartError active.
+	if err := session.ClickLabel("Concentric Rings"); err != nil {
+		t.Fatalf("ClickLabel(Concentric Rings) failed: %v", err)
+	}
+	rt.drainPosts()
+
+	if coord.Config().TrayStyle != model.StyleRing {
+		t.Fatalf("TrayStyle = %v, want StyleRing", coord.Config().TrayStyle)
+	}
+	if got := coord.Config().WidgetPosition; got != wantPos {
+		t.Fatalf("unrelated Settings edit clobbered WidgetPosition: got %+v, want %+v", got, wantPos)
+	}
+	if got := coord.Settings().AutoStartError(); got != wantErr {
+		t.Fatalf("AutoStartError() after unrelated Settings edit = %q, want %q", got, wantErr)
+	}
 }

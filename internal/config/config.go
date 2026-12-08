@@ -573,8 +573,36 @@ func Load(dir string) (Config, error) {
 	}
 
 	cfg := Default()
-	if err := json.Unmarshal(data, &cfg, json.WithUnmarshalers(loadUnmarshalers)); err != nil {
+	explicitWidgetPosition := false
+	unmarshalers := json.JoinUnmarshalers(
+		loadUnmarshalers,
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPosition) error {
+			explicitWidgetPosition = true
+			if dec.PeekKind() == 'n' {
+				if _, err := dec.ReadToken(); err != nil {
+					return err
+				}
+				*dst = WidgetPosition{}
+				return nil
+			}
+			return errors.ErrUnsupported
+		}),
+	)
+	if err := json.Unmarshal(data, &cfg, json.WithUnmarshalers(unmarshalers)); err != nil {
 		return Default(), fmt.Errorf("%w: parse %s in %q: %w", ErrCorrupt, FileName, dir, err)
+	}
+	if !explicitWidgetPosition && !cfg.WidgetPosition.HasPosition {
+		for _, id := range model.AllWidgetIDs() {
+			p := cfg.Widgets[id]
+			if p.Enabled && p.HasPosition {
+				cfg.WidgetPosition = WidgetPosition{
+					X:           p.X,
+					Y:           p.Y,
+					HasPosition: true,
+				}
+				break
+			}
+		}
 	}
 	cfg.Normalize()
 	return cfg, nil

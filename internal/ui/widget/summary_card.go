@@ -40,7 +40,7 @@ const (
 	summaryCardDotSize   float32 = 6
 	summaryCardLabelW    float32 = 30
 	summaryCardPctW      float32 = 34
-	summaryCardMetaW     float32 = 62
+	summaryCardMetaW     float32 = 68
 	summaryCardInnerGap  float32 = 5
 	summaryProgressH     float32 = 4
 	summaryProgressR     float32 = 2
@@ -719,9 +719,7 @@ func (c *SummaryCard) applyGPU(gpu *collector.GPUMetrics) bool {
 	}
 	if nextMeta != c.gpuMetaText {
 		c.gpuMetaText = nextMeta
-		if c.Layout() == model.WidgetLayoutCard {
-			changed = true
-		}
+		changed = true
 	}
 	return changed
 }
@@ -1138,6 +1136,12 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 								Color(c.pal.VRAMBarColor(c.gpuVRAMLevel)).
 								Shrink(0)
 						})
+				} else if c.gpuAvailable && c.gpuMetaText != "" && c.gpuMetaText != "—" {
+					ui.Text(ctx, c.gpuMetaText).
+						FontSize(summaryMetaFontSize).
+						Mono().
+						Color(c.pal.TextMuted).
+						Shrink(0)
 				}
 			})
 		}

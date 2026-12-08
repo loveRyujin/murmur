@@ -266,15 +266,28 @@ func TestManager_SyncConfigOpenCloseLayoutMetricsAndPositionPreservation(t *test
 		t.Errorf("enabling Disk did not widen Bar: win2=%d win3=%d", win2.cfg.Width, win3.cfg.Width)
 	}
 
-	// Explicit position clear (same layout/metrics, HasPosition=false) discards pending drag
-	// and reopens at DefaultSummaryOrigin.
+	// An unrelated SyncConfig while a drag is still in flight (pendingMove=true)
+	// and cfg.WidgetPosition.HasPosition is still false MUST NOT discard the
+	// user's pending drag or jump the window back to default.
 	win3.triggerMove(900, 400)
 	cfg.WidgetPosition = config.WidgetPosition{}
+	cfg.WidgetsLocked = true
 	if err := mgr.SyncConfig(cfg); err != nil {
-		t.Fatalf("SyncConfig(clear position) failed: %v", err)
+		t.Fatalf("SyncConfig(lock while drag pending) failed: %v", err)
 	}
-	if len(savedPositions) != 1 {
-		t.Fatalf("explicit position clear should discard pending drag, got saved=%+v", savedPositions)
+	if win3.Closed() || len(opener.opened) != 3 {
+		t.Fatalf("SyncConfig during pending drag unexpectedly closed/reopened window: closed=%v opened=%d", win3.Closed(), len(opener.opened))
+	}
+	// Once the drag settles, clearing WidgetPosition with HasPosition=false
+	// reopens at DefaultSummaryOrigin.
+	mgr.FlushPendingPositions()
+	if len(savedPositions) != 2 || savedPositions[1] != (config.WidgetPosition{X: 900, Y: 400, HasPosition: true}) {
+		t.Fatalf("pending drag was lost during unrelated SyncConfig: saved=%+v", savedPositions)
+	}
+	cfg.WidgetsLocked = false
+	cfg.WidgetPosition = config.WidgetPosition{}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig(clear settled position) failed: %v", err)
 	}
 	win4 := opener.latest
 	wantResetOrigin := widget.DefaultSummaryOrigin(model.WidgetLayoutBar, win4.cfg.Width, win4.cfg.Height, area, true)
@@ -291,7 +304,7 @@ func TestManager_SyncConfigOpenCloseLayoutMetricsAndPositionPreservation(t *test
 	if mgr.IsOpen() || mgr.OpenCount() != 0 || mgr.IsGPUVisible() {
 		t.Fatalf("after WidgetVisible=false: open=%v count=%d gpu=%v", mgr.IsOpen(), mgr.OpenCount(), mgr.IsGPUVisible())
 	}
-	if len(savedPositions) != 2 || savedPositions[1] != (config.WidgetPosition{X: 300, Y: 200, HasPosition: true}) {
+	if len(savedPositions) != 3 || savedPositions[2] != (config.WidgetPosition{X: 300, Y: 200, HasPosition: true}) {
 		t.Fatalf("closing on WidgetVisible=false did not flush drag: saved=%+v", savedPositions)
 	}
 
@@ -472,6 +485,26 @@ func TestManager_ApplyVisibilityGatingAndHydration(t *testing.T) {
 	}
 	if mgr.SummaryCard().CPUPercentText() != "73%" {
 		t.Fatalf("updated CPUPercentText() = %q, want 73%%", mgr.SummaryCard().CPUPercentText())
+	}
+
+	// Close widget, prime a newer snapshot while closed, and reopen -> frame 1
+	// must reflect the primed snapshot immediately rather than stale 73%.
+	closedCfg := config.Default()
+	closedCfg.WidgetVisible = false
+	if err := mgr.SyncConfig(closedCfg); err != nil {
+		t.Fatalf("SyncConfig(close) failed: %v", err)
+	}
+	fresh := *snap
+	fresh.CPU.TotalPercent = 88
+	mgr.PrimeSnapshot(fresh)
+	if mgr.SummaryCard().CPUPercentText() != "73%" {
+		t.Fatalf("PrimeSnapshot while closed mutated card prematurely: %q", mgr.SummaryCard().CPUPercentText())
+	}
+	if err := mgr.SyncConfig(config.Default()); err != nil {
+		t.Fatalf("SyncConfig(reopen) failed: %v", err)
+	}
+	if mgr.SummaryCard().CPUPercentText() != "88%" {
+		t.Fatalf("reopened card CPUPercentText() = %q, want 88%% from PrimeSnapshot", mgr.SummaryCard().CPUPercentText())
 	}
 }
 

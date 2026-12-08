@@ -440,10 +440,11 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "partial widget entry preserves CPU default Enabled=true",
+			name: "partial widget entry preserves CPU default Enabled=true and migrates legacy position",
 			raw:  `{"tray_style": "  RING ", "widgets": {"cpu": {"x": 240, "y": 120, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
 				c.TrayStyle = model.StyleRing
+				c.WidgetPosition = config.WidgetPosition{X: 240, Y: 120, HasPosition: true}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           240,
@@ -453,9 +454,10 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "explicitly disabling default-enabled CPU widget persists false",
+			name: "explicitly disabling default-enabled CPU widget persists false and migrates first enabled legacy position",
 			raw:  `{"widgets": {"cpu": {"enabled": false}, "disk": {"enabled": true, "x": 16, "y": 32, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 16, Y: 32, HasPosition: true}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: false}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
@@ -471,27 +473,53 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			want: config.Default(),
 		},
 		{
-			name: "legacy config without widget_visible, widget_layout, or widget_position falls back to defaults while preserving existing per-metric enables",
+			name: "legacy config without widget_position migrates first enabled widget position in canonical order",
 			raw: `{
 				"sample_interval_ms": 1000,
 				"tray_style": "bars",
 				"widgets": {
-					"cpu": {"enabled": true, "x": 100, "y": 200, "has_position": true},
-					"memory": {"enabled": true},
+					"cpu": {"enabled": false, "x": 50, "y": 60, "has_position": true},
+					"memory": {"enabled": true, "x": 100, "y": 200, "has_position": true},
 					"network": {"enabled": false},
-					"disk": {"enabled": true},
+					"disk": {"enabled": true, "x": 300, "y": 400, "has_position": true},
 					"gpu": {"enabled": false}
 				}
 			}`,
 			want: modifyDefault(func(c *config.Config) {
 				c.WidgetVisible = true
 				c.WidgetLayout = model.WidgetLayoutCard
+				c.WidgetPosition = config.WidgetPosition{X: 100, Y: 200, HasPosition: true}
+				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: false, X: 50, Y: 60, HasPosition: true}
+				c.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
+				c.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: true, X: 300, Y: 400, HasPosition: true}
+				c.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+			}),
+		},
+		{
+			name: "explicit empty widget_position is respected and does not migrate from legacy widgets",
+			raw: `{
+				"widget_position": {"x": 0, "y": 0, "has_position": false},
+				"widgets": {
+					"cpu": {"enabled": true, "x": 100, "y": 200, "has_position": true}
+				}
+			}`,
+			want: modifyDefault(func(c *config.Config) {
 				c.WidgetPosition = config.WidgetPosition{}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
-				c.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true}
-				c.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
-				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: true}
-				c.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+			}),
+		},
+		{
+			name: "explicit non-empty widget_position takes precedence over legacy widgets positions",
+			raw: `{
+				"widget_position": {"x": 777, "y": 88, "has_position": true},
+				"widgets": {
+					"cpu": {"enabled": true, "x": 100, "y": 200, "has_position": true}
+				}
+			}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 777, Y: 88, HasPosition: true}
+				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
 			}),
 		},
 		{
@@ -616,6 +644,7 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 				c.TrayStyle = model.StyleBars
 				c.AutoStart = true
 				c.WidgetsLocked = true
+				c.WidgetPosition = config.WidgetPosition{X: 144, Y: 288, HasPosition: true}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           144,
@@ -636,6 +665,7 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			name: "null per-widget entry preserves default placement for that widget",
 			raw:  `{"widgets": {"cpu": null, "disk": {"enabled": true, "x": 40, "y": 80, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 40, Y: 80, HasPosition: true}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           40,
@@ -658,6 +688,11 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			want: modifyDefault(func(c *config.Config) {
 				c.SampleIntervalMS = config.MinSampleIntervalMS
 				c.TrayStyle = model.StyleTextNet
+				c.WidgetPosition = config.WidgetPosition{
+					X:           config.MaxWidgetCoord,
+					Y:           config.MinWidgetCoord,
+					HasPosition: true,
+				}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           config.MaxWidgetCoord,
