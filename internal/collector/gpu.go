@@ -10,10 +10,13 @@ import (
 	"murmur/internal/platform"
 )
 
-// Compile-time check ensuring collector.MaxGPUs matches platform.MaxGPUs.
+// Compile-time checks ensuring collector GPU array caps and engine kind enum
+// values stay aligned with platform.
 const (
 	_ = uint(MaxGPUs - platform.MaxGPUs)
 	_ = uint(platform.MaxGPUs - MaxGPUs)
+	_ = uint(MaxGPUEngines - platform.MaxGPUEngines)
+	_ = uint(platform.MaxGPUEngines - MaxGPUEngines)
 )
 
 // GPUProbe collects multi-GPU utilization and video memory telemetry via
@@ -176,6 +179,16 @@ func fillGPUMetrics(dst *GPUMetrics, raw []platform.GPUAdapterStatus, pinned str
 		if count >= MaxGPUs {
 			break
 		}
+		var (
+			engines     [MaxGPUEngines]GPUEngineUsage
+			engineCount = min(int(src.EngineCount), MaxGPUEngines)
+		)
+		for j := range engineCount {
+			engines[j] = GPUEngineUsage{
+				Kind:        mapPlatformGPUEngineKind(src.Engines[j].Kind),
+				UtilPercent: ClampPercent(src.Engines[j].UtilPercent),
+			}
+		}
 		dst.Adapters[count] = GPUAdapterMetrics{
 			ID:              src.ID,
 			Name:            src.Name,
@@ -183,6 +196,9 @@ func fillGPUMetrics(dst *GPUMetrics, raw []platform.GPUAdapterStatus, pinned str
 			VRAMUsedBytes:   src.VRAMUsedBytes,
 			VRAMTotalBytes:  src.VRAMTotalBytes,
 			SharedUsedBytes: src.SharedUsedBytes,
+			CoreCount:       src.CoreCount,
+			Engines:         engines,
+			EngineCount:     uint8(engineCount),
 			IsDiscrete:      src.IsDiscrete,
 			Valid:           true,
 		}
@@ -245,4 +261,23 @@ func gpuAdapterPreferred(candidate, current GPUAdapterMetrics) bool {
 		return candidate.VRAMUsedBytes > current.VRAMUsedBytes
 	}
 	return false
+}
+
+func mapPlatformGPUEngineKind(k platform.GPUEngineKind) GPUEngineKind {
+	switch k {
+	case platform.GPUEngine3D:
+		return GPUEngine3D
+	case platform.GPUEngineCompute:
+		return GPUEngineCompute
+	case platform.GPUEngineDecode:
+		return GPUEngineDecode
+	case platform.GPUEngineCopy:
+		return GPUEngineCopy
+	case platform.GPUEngineRenderer:
+		return GPUEngineRenderer
+	case platform.GPUEngineTiler:
+		return GPUEngineTiler
+	default:
+		return GPUEngineUnknown
+	}
 }

@@ -21,33 +21,54 @@ const (
 	maxBaselineAge = 10 * time.Second
 )
 
-// ProcessInfo holds lightweight per-process CPU and resident memory telemetry.
+// ProcessInfo holds lightweight per-process CPU, resident memory, and optional
+// dedicated GPU VRAM telemetry.
 type ProcessInfo struct {
 	PID        int32
 	Name       string
 	CPUPercent float32
 	MemBytes   uint64
+	VRAMBytes  uint64
 }
 
-// TopProcessesSnapshot holds a fixed-size top-K process snapshot across both
-// CPU utilization and resident memory dimensions.
+// TopProcessesSnapshot holds a fixed-size top-K process snapshot across CPU
+// utilization, resident memory, and optional dedicated GPU VRAM dimensions.
 //
 // CPUReady reports whether TopCPU reflects measured CPU activity (always true
 // on macOS; on Windows, false on a cold first scan or after a stale baseline
 // pause until a fresh delta is available, while TopMem is already populated).
+// GPUSupported reports whether host OS per-process GPU VRAM attribution is
+// supported (true on Windows WDDM, false on macOS/other).
 type TopProcessesSnapshot struct {
-	Timestamp   time.Time
-	CPUReady    bool
-	TopCPU      [MaxTopProcesses]ProcessInfo
-	TopCPUCount uint8
-	TopMem      [MaxTopProcesses]ProcessInfo
-	TopMemCount uint8
+	Timestamp    time.Time
+	CPUReady     bool
+	GPUSupported bool
+	TopCPU       [MaxTopProcesses]ProcessInfo
+	TopCPUCount  uint8
+	TopMem       [MaxTopProcesses]ProcessInfo
+	TopMemCount  uint8
+	TopGPU       [MaxTopProcesses]ProcessInfo
+	TopGPUCount  uint8
 }
 
 // ProcessSampler collects on-demand top-process snapshots without elevated
 // privileges.
 type ProcessSampler interface {
 	SampleTopProcesses(ctx context.Context) (TopProcessesSnapshot, error)
+}
+
+// GPUProcessFilterSetter is an optional interface implemented by
+// [ProcessSampler] backends that can filter per-process dedicated GPU memory
+// attribution to a specific GPU adapter identifier ("" = all adapters).
+type GPUProcessFilterSetter interface {
+	SetGPUAdapterID(id string)
+}
+
+// SupportsGPUProcessMemory reports whether the host OS supports user-mode
+// per-process dedicated GPU VRAM telemetry (true on Windows, false on
+// macOS/other).
+func SupportsGPUProcessMemory() bool {
+	return platformSupportsGPUProcessMemory()
 }
 
 // NewProcessSampler returns the platform-native user-mode [ProcessSampler].
@@ -60,6 +81,8 @@ type topProcessesSelector struct {
 	topCPUCount uint8
 	topMem      [MaxTopProcesses]ProcessInfo
 	topMemCount uint8
+	topGPU      [MaxTopProcesses]ProcessInfo
+	topGPUCount uint8
 }
 
 func (s *topProcessesSelector) insert(p ProcessInfo) {
@@ -83,16 +106,33 @@ func (s *topProcessesSelector) insertMem(p ProcessInfo) {
 	insertTopK(&s.topMem, &s.topMemCount, p, betterMemProcess)
 }
 
+func (s *topProcessesSelector) insertGPU(p ProcessInfo) {
+	if p.Name == "" || p.VRAMBytes == 0 {
+		return
+	}
+	p.CPUPercent = clampCPUPercent(float64(p.CPUPercent))
+	insertTopK(&s.topGPU, &s.topGPUCount, p, betterGPUProcess)
+}
+
 func (s *topProcessesSelector) snapshot(ts time.Time, cpuReady bool) TopProcessesSnapshot {
+	return s.snapshotWithGPU(ts, cpuReady, false)
+}
+
+func (s *topProcessesSelector) snapshotWithGPU(ts time.Time, cpuReady, gpuSupported bool) TopProcessesSnapshot {
 	snap := TopProcessesSnapshot{
-		Timestamp:   ts,
-		CPUReady:    cpuReady,
-		TopMem:      s.topMem,
-		TopMemCount: s.topMemCount,
+		Timestamp:    ts,
+		CPUReady:     cpuReady,
+		GPUSupported: gpuSupported,
+		TopMem:       s.topMem,
+		TopMemCount:  s.topMemCount,
 	}
 	if cpuReady {
 		snap.TopCPU = s.topCPU
 		snap.TopCPUCount = s.topCPUCount
+	}
+	if gpuSupported {
+		snap.TopGPU = s.topGPU
+		snap.TopGPUCount = s.topGPUCount
 	}
 	return snap
 }
@@ -141,6 +181,63 @@ func betterMemProcess(a, b ProcessInfo) bool {
 		return a.MemBytes > b.MemBytes
 	}
 	return a.PID < b.PID
+}
+
+func betterGPUProcess(a, b ProcessInfo) bool {
+	if a.VRAMBytes != b.VRAMBytes {
+		return a.VRAMBytes > b.VRAMBytes
+	}
+	return a.PID < b.PID
+}
+
+type pdhGPUProcessMemorySample struct {
+	InstanceName string
+	Bytes        uint64
+}
+
+// aggregatePDHGPUProcessMemory sums dedicated VRAM usage per PID from raw PDH
+// `\GPU Process Memory(*)\Dedicated Usage` samples, optionally filtering to
+// targetLUID when non-zero.
+func aggregatePDHGPUProcessMemory(
+	samples []pdhGPUProcessMemorySample,
+	targetLUID uint64,
+	dst map[uint32]uint64,
+) {
+	clear(dst)
+	for _, sample := range samples {
+		if sample.Bytes == 0 {
+			continue
+		}
+		pid, luid, ok := parsePDHGPUProcessInstance(sample.InstanceName)
+		if !ok || pid == 0 || pid > math.MaxInt32 {
+			continue
+		}
+		if targetLUID != 0 && luid != targetLUID {
+			continue
+		}
+		if math.MaxUint64-dst[pid] < sample.Bytes {
+			dst[pid] = math.MaxUint64
+		} else {
+			dst[pid] += sample.Bytes
+		}
+	}
+}
+
+func selectTopGPUProcesses(pidVRAM map[uint32]uint64, pidNames map[uint32]string, sel *topProcessesSelector) {
+	for pid, vram := range pidVRAM {
+		if vram == 0 || pid == 0 || pid > math.MaxInt32 {
+			continue
+		}
+		name := pidNames[pid]
+		if name == "" {
+			continue
+		}
+		sel.insertGPU(ProcessInfo{
+			PID:       int32(pid),
+			Name:      name,
+			VRAMBytes: vram,
+		})
+	}
 }
 
 func clampCPUPercent(v float64) float32 {

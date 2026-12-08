@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -162,6 +164,13 @@ type Sampler struct {
 	initialPrimaryVolume string
 	initialPinnedGPU     string
 
+	gpuFilterMu     sync.Mutex
+	lastGPUFilterID string
+	lastAutoGPUID   string
+
+	procCloseOnce sync.Once
+	procCloseErr  error
+
 	scratch     Snapshot
 	procScratch ProcessSnapshot
 
@@ -249,6 +258,9 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 		if s.process == nil {
 			s.process = platform.NewProcessSampler()
 		}
+		if s.initialPinnedGPU != "" {
+			s.syncGPUProcessFilter(strings.TrimSpace(s.initialPinnedGPU), false, "")
+		}
 	})
 }
 
@@ -315,10 +327,39 @@ func (s *Sampler) SetPrimaryVolume(mount string) {
 
 // SetPinnedGPU updates the pinned GPU adapter identifier ("" = Auto) on the
 // underlying [GPUProbe] in a thread-safe, non-blocking manner without
-// restarting the sampler.
+// restarting the sampler. If the process sampler implements
+// [platform.GPUProcessFilterSetter], the active adapter filter is updated
+// immediately so on-demand VRAM process queries target the selected GPU.
 func (s *Sampler) SetPinnedGPU(id string) {
 	s.ensureInit()
-	s.gpu.SetPinnedGPU(id)
+	trimmed := strings.TrimSpace(id)
+	s.gpu.SetPinnedGPU(trimmed)
+	s.gpuFilterMu.Lock()
+	nextID := trimmed
+	if nextID == "" {
+		nextID = s.lastAutoGPUID
+	}
+	if s.lastGPUFilterID != nextID {
+		s.lastGPUFilterID = nextID
+		if setter, ok := s.process.(platform.GPUProcessFilterSetter); ok {
+			setter.SetGPUAdapterID(nextID)
+		}
+	}
+	s.gpuFilterMu.Unlock()
+}
+
+func (s *Sampler) syncGPUProcessFilter(activeID string, hasAuto bool, autoID string) {
+	s.gpuFilterMu.Lock()
+	if hasAuto {
+		s.lastAutoGPUID = autoID
+	}
+	if s.lastGPUFilterID != activeID {
+		s.lastGPUFilterID = activeID
+		if setter, ok := s.process.(platform.GPUProcessFilterSetter); ok {
+			setter.SetGPUAdapterID(activeID)
+		}
+	}
+	s.gpuFilterMu.Unlock()
 }
 
 // SetGPUActive toggles demand-gated GPU sampling on the underlying [GPUProbe]
@@ -336,10 +377,17 @@ func (s *Sampler) Close() error {
 	s.ensureInit()
 	s.sampleMu.Lock()
 	defer s.sampleMu.Unlock()
+
+	var gpuErr error
 	if s.gpu != nil {
-		return s.gpu.Close()
+		gpuErr = s.gpu.Close()
 	}
-	return nil
+	s.procCloseOnce.Do(func() {
+		if closer, ok := s.process.(io.Closer); ok {
+			s.procCloseErr = closer.Close()
+		}
+	})
+	return errors.Join(gpuErr, s.procCloseErr)
 }
 
 // ProcessMailbox returns the [ProcessMailbox] populated by demand-gated process
@@ -650,6 +698,18 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
 	batErr = s.battery.Collect(ctx, &s.scratch.Battery)
 	gpuErr = s.gpu.Collect(ctx, &s.scratch.GPU)
+
+	var activeGPUID, autoGPUID string
+	if active, ok := s.scratch.GPU.Active(); ok {
+		activeGPUID = active.ID
+	}
+	if s.scratch.GPU.Available && s.scratch.GPU.Count > 0 {
+		autoIdx := selectActiveGPUIndex(&s.scratch.GPU, "")
+		if int(autoIdx) < len(s.scratch.GPU.Adapters) && s.scratch.GPU.Adapters[autoIdx].Valid {
+			autoGPUID = s.scratch.GPU.Adapters[autoIdx].ID
+		}
+	}
+	s.syncGPUProcessFilter(activeGPUID, true, autoGPUID)
 
 	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil && gpuErr == nil {
 		return nil

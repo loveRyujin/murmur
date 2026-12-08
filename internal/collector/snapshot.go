@@ -30,6 +30,11 @@ const MaxNetworkAdapters = 8
 // allocations.
 const MaxGPUs = 4
 
+// MaxGPUEngines caps the inline per-engine GPU utilization array stored in
+// [GPUAdapterMetrics] so [Snapshot] remains a fixed-size value type with zero
+// per-tick slice allocations.
+const MaxGPUEngines = 4
+
 // Snapshot is a point-in-time system status reading produced by the background
 // sampler and consumed on the Viva UI main thread.
 //
@@ -179,19 +184,52 @@ type BatteryMetrics struct {
 	HasPowerRate     bool    // true when PowerMilliwatts holds a valid reading
 }
 
-// GPUAdapterMetrics holds user-mode utilization and memory telemetry for a
-// single hardware GPU adapter.
+// GPUEngineKind identifies a logical GPU execution engine category reported by
+// the host OS (Windows WDDM PDH buckets or macOS IOAccelerator Renderer/Tiler).
+type GPUEngineKind uint8
+
+const (
+	GPUEngineUnknown GPUEngineKind = iota
+	GPUEngine3D
+	GPUEngineCompute
+	GPUEngineDecode
+	GPUEngineCopy
+	GPUEngineRenderer
+	GPUEngineTiler
+)
+
+// GPUEngineUsage holds utilization telemetry for a single GPU execution engine.
+type GPUEngineUsage struct {
+	Kind        GPUEngineKind
+	UtilPercent float32
+}
+
+// GPUAdapterMetrics holds user-mode utilization, engine breakdown, core count,
+// and memory telemetry for a single hardware GPU adapter.
 //
 // ID and Name are immutable Go strings once published.
 type GPUAdapterMetrics struct {
-	ID              string  // stable adapter ID (Windows: LUID hex; macOS: registry ID)
-	Name            string  // adapter display name (e.g. "NVIDIA GeForce RTX 4070", "Apple M5 Pro")
-	UtilPercent     float32 // utilization clamped to [0, 100]
-	VRAMUsedBytes   uint64  // dedicated VRAM in use (or active unified GPU memory on Apple Silicon)
-	VRAMTotalBytes  uint64  // total dedicated VRAM (0 on unified-memory GPUs)
-	SharedUsedBytes uint64  // non-local/shared system memory used by the GPU
-	IsDiscrete      bool    // true for discrete GPUs; false for integrated/unified GPUs
-	Valid           bool    // true when this adapter entry holds valid data
+	ID              string                        // stable adapter ID (Windows: LUID hex; macOS: registry ID)
+	Name            string                        // adapter display name (e.g. "NVIDIA GeForce RTX 4070", "Apple M5 Pro")
+	UtilPercent     float32                       // utilization clamped to [0, 100]
+	VRAMUsedBytes   uint64                        // dedicated VRAM in use (or active unified GPU memory on Apple Silicon)
+	VRAMTotalBytes  uint64                        // total dedicated VRAM (0 on unified-memory GPUs)
+	SharedUsedBytes uint64                        // non-local/shared system memory used by the GPU
+	CoreCount       uint32                        // GPU core / CUDA core count when available (0 when unavailable)
+	Engines         [MaxGPUEngines]GPUEngineUsage // per-engine utilization breakdown
+	EngineCount     uint8                         // populated prefix length in Engines
+	IsDiscrete      bool                          // true for discrete GPUs; false for integrated/unified GPUs
+	Valid           bool                          // true when this adapter entry holds valid data
+}
+
+// ActiveEngines returns a zero-allocation slice view over the populated engine
+// utilization breakdown entries in a, clamped safely to [0, MaxGPUEngines].
+func (a *GPUAdapterMetrics) ActiveEngines() []GPUEngineUsage {
+	if a == nil {
+		return nil
+	}
+	n := min(int(a.EngineCount), len(a.Engines))
+	return a.Engines[:n]
 }
 
 // GPUMetrics holds up to [MaxGPUs] detected hardware GPU adapters together with

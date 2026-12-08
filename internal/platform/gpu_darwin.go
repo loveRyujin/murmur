@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -182,6 +183,10 @@ func parseDarwinIORegGPU(data []byte) []GPUAdapterStatus {
 			if total, ok := parseDarwinIORegUint64(val); ok && total > 0 && cur.vramTotalBytes == 0 {
 				cur.vramTotalBytes = total
 			}
+		case "gpu-core-count":
+			if cores, ok := parseDarwinIORegUint64(val); ok && cores > 0 {
+				cur.coreCount = uint32(min(cores, math.MaxUint32))
+			}
 		case "PerformanceStatistics":
 			parseDarwinPerfStats(val, &cur)
 		}
@@ -197,11 +202,14 @@ type darwinGPUBlock struct {
 	ioClass        string
 	model          string
 	vramTotalBytes uint64
+	coreCount      uint32
 
 	hasDeviceUtil    bool
 	deviceUtil       float32
 	hasRendererUtil  bool
 	rendererUtil     float32
+	hasTilerUtil     bool
+	tilerUtil        float32
 	hasVRAMUsed      bool
 	vramUsedBytes    uint64
 	hasInUseSysMem   bool
@@ -211,7 +219,7 @@ type darwinGPUBlock struct {
 }
 
 func (b *darwinGPUBlock) build() (GPUAdapterStatus, bool) {
-	if !b.hasDeviceUtil && !b.hasRendererUtil && !b.hasVRAMUsed && !b.hasInUseSysMem && b.model == "" {
+	if !b.hasDeviceUtil && !b.hasRendererUtil && !b.hasTilerUtil && !b.hasVRAMUsed && !b.hasInUseSysMem && b.model == "" {
 		return GPUAdapterStatus{}, false
 	}
 
@@ -240,6 +248,8 @@ func (b *darwinGPUBlock) build() (GPUAdapterStatus, bool) {
 		util = b.deviceUtil
 	case b.hasRendererUtil:
 		util = b.rendererUtil
+	case b.hasTilerUtil:
+		util = b.tilerUtil
 	}
 
 	var vramUsed, sharedUsed uint64
@@ -262,6 +272,25 @@ func (b *darwinGPUBlock) build() (GPUAdapterStatus, bool) {
 		}
 	}
 
+	var (
+		engines     [MaxGPUEngines]GPUEngineUsage
+		engineCount uint8
+	)
+	if b.hasRendererUtil {
+		engines[engineCount] = GPUEngineUsage{
+			Kind:        GPUEngineRenderer,
+			UtilPercent: clampGPUPercent(b.rendererUtil),
+		}
+		engineCount++
+	}
+	if b.hasTilerUtil {
+		engines[engineCount] = GPUEngineUsage{
+			Kind:        GPUEngineTiler,
+			UtilPercent: clampGPUPercent(b.tilerUtil),
+		}
+		engineCount++
+	}
+
 	isDiscrete := b.vramTotalBytes >= discreteVRAMThreshold
 
 	return GPUAdapterStatus{
@@ -271,6 +300,9 @@ func (b *darwinGPUBlock) build() (GPUAdapterStatus, bool) {
 		VRAMUsedBytes:   vramUsed,
 		VRAMTotalBytes:  b.vramTotalBytes,
 		SharedUsedBytes: sharedUsed,
+		CoreCount:       b.coreCount,
+		Engines:         engines,
+		EngineCount:     engineCount,
 		IsDiscrete:      isDiscrete,
 		Valid:           true,
 	}, true
@@ -397,6 +429,11 @@ func parseDarwinPerfStats(val []byte, b *darwinGPUBlock) {
 			if f, err := strconv.ParseFloat(string(rawVal), 32); err == nil {
 				b.rendererUtil = float32(f)
 				b.hasRendererUtil = true
+			}
+		case "Tiler Utilization %":
+			if f, err := strconv.ParseFloat(string(rawVal), 32); err == nil {
+				b.tilerUtil = float32(f)
+				b.hasTilerUtil = true
 			}
 		case "vramUsedBytes":
 			if n, ok := parseDarwinIORegUint64(rawVal); ok {

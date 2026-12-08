@@ -32,19 +32,23 @@ type ProcessEntry struct {
 	Name       string
 	CPUPercent float32
 	MemBytes   uint64
+	VRAMBytes  uint64
 }
 
-// ProcessSnapshot is a fixed-size value-type snapshot of the top CPU and top
-// resident-memory processes, suitable for zero-allocation handoff through
-// [ProcessMailbox].
+// ProcessSnapshot is a fixed-size value-type snapshot of the top CPU,
+// resident-memory, and optional dedicated GPU VRAM processes, suitable for
+// zero-allocation handoff through [ProcessMailbox].
 type ProcessSnapshot struct {
-	Timestamp   time.Time
-	CPUReady    bool
-	Unavailable bool
-	TopCPU      [MaxTopProcesses]ProcessEntry
-	TopCPUCount uint8
-	TopMem      [MaxTopProcesses]ProcessEntry
-	TopMemCount uint8
+	Timestamp    time.Time
+	CPUReady     bool
+	Unavailable  bool
+	GPUSupported bool
+	TopCPU       [MaxTopProcesses]ProcessEntry
+	TopCPUCount  uint8
+	TopMem       [MaxTopProcesses]ProcessEntry
+	TopMemCount  uint8
+	TopGPU       [MaxTopProcesses]ProcessEntry
+	TopGPUCount  uint8
 }
 
 // TopCPUSlice returns the populated prefix of TopCPU.
@@ -65,13 +69,24 @@ func (s *ProcessSnapshot) TopMemSlice() []ProcessEntry {
 	return s.TopMem[:n]
 }
 
+// TopGPUSlice returns the populated prefix of TopGPU.
+func (s *ProcessSnapshot) TopGPUSlice() []ProcessEntry {
+	if s == nil {
+		return nil
+	}
+	n := min(int(s.TopGPUCount), MaxTopProcesses)
+	return s.TopGPU[:n]
+}
+
 func fillProcessSnapshot(dst *ProcessSnapshot, src platform.TopProcessesSnapshot) {
 	*dst = ProcessSnapshot{
-		Timestamp:   src.Timestamp,
-		CPUReady:    src.CPUReady,
-		Unavailable: false,
-		TopCPUCount: min(src.TopCPUCount, MaxTopProcesses),
-		TopMemCount: min(src.TopMemCount, MaxTopProcesses),
+		Timestamp:    src.Timestamp,
+		CPUReady:     src.CPUReady,
+		Unavailable:  false,
+		GPUSupported: src.GPUSupported,
+		TopCPUCount:  min(src.TopCPUCount, MaxTopProcesses),
+		TopMemCount:  min(src.TopMemCount, MaxTopProcesses),
+		TopGPUCount:  min(src.TopGPUCount, MaxTopProcesses),
 	}
 	for i := range int(dst.TopCPUCount) {
 		p := src.TopCPU[i]
@@ -80,6 +95,7 @@ func fillProcessSnapshot(dst *ProcessSnapshot, src platform.TopProcessesSnapshot
 			Name:       p.Name,
 			CPUPercent: p.CPUPercent,
 			MemBytes:   p.MemBytes,
+			VRAMBytes:  p.VRAMBytes,
 		}
 	}
 	for i := range int(dst.TopMemCount) {
@@ -89,6 +105,17 @@ func fillProcessSnapshot(dst *ProcessSnapshot, src platform.TopProcessesSnapshot
 			Name:       p.Name,
 			CPUPercent: p.CPUPercent,
 			MemBytes:   p.MemBytes,
+			VRAMBytes:  p.VRAMBytes,
+		}
+	}
+	for i := range int(dst.TopGPUCount) {
+		p := src.TopGPU[i]
+		dst.TopGPU[i] = ProcessEntry{
+			PID:        p.PID,
+			Name:       p.Name,
+			CPUPercent: p.CPUPercent,
+			MemBytes:   p.MemBytes,
+			VRAMBytes:  p.VRAMBytes,
 		}
 	}
 }

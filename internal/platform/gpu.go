@@ -15,6 +15,10 @@ const (
 	// [GPUReader.Sample].
 	MaxGPUs = 4
 
+	// MaxGPUEngines caps the number of per-engine utilization breakdown slots
+	// reported for a single GPU adapter.
+	MaxGPUEngines = 4
+
 	// discreteVRAMThreshold is the dedicated VRAM floor (512 MiB) used to
 	// classify non-software discrete adapters alongside vendor heuristics.
 	discreteVRAMThreshold uint64 = 512 << 20
@@ -26,17 +30,41 @@ const (
 	pciVendorNVIDIA    uint32 = 0x10DE
 )
 
+// GPUEngineKind identifies a logical GPU execution engine category reported by
+// the host OS (WDDM PDH engine buckets on Windows, IOAccelerator Renderer/Tiler
+// on macOS).
+type GPUEngineKind uint8
+
+const (
+	GPUEngineUnknown GPUEngineKind = iota
+	GPUEngine3D
+	GPUEngineCompute
+	GPUEngineDecode
+	GPUEngineCopy
+	GPUEngineRenderer
+	GPUEngineTiler
+)
+
+// GPUEngineUsage holds utilization telemetry for a single GPU engine category.
+type GPUEngineUsage struct {
+	Kind        GPUEngineKind
+	UtilPercent float32
+}
+
 // GPUAdapterStatus holds a normalized, user-mode telemetry sample for a single
 // hardware GPU adapter.
 type GPUAdapterStatus struct {
-	ID              string  // stable adapter identifier (Windows: LUID hex; macOS: registry ID)
-	Name            string  // human-readable adapter model name
-	UtilPercent     float32 // aggregate utilization clamped to [0, 100]
-	VRAMUsedBytes   uint64  // dedicated VRAM in use (or active unified GPU memory on Apple Silicon)
-	VRAMTotalBytes  uint64  // total dedicated VRAM (0 on unified-memory GPUs)
-	SharedUsedBytes uint64  // non-local/shared system memory used by the GPU
-	IsDiscrete      bool    // true for discrete GPUs; false for integrated/unified GPUs
-	Valid           bool    // true when this entry holds a valid reading
+	ID              string                        // stable adapter identifier (Windows: LUID hex; macOS: registry ID)
+	Name            string                        // human-readable adapter model name
+	UtilPercent     float32                       // aggregate utilization clamped to [0, 100]
+	VRAMUsedBytes   uint64                        // dedicated VRAM in use (or active unified GPU memory on Apple Silicon)
+	VRAMTotalBytes  uint64                        // total dedicated VRAM (0 on unified-memory GPUs)
+	SharedUsedBytes uint64                        // non-local/shared system memory used by the GPU
+	CoreCount       uint32                        // GPU core / CUDA core count when available (0 when unavailable)
+	Engines         [MaxGPUEngines]GPUEngineUsage // per-engine utilization breakdown
+	EngineCount     uint8                         // populated prefix length in Engines
+	IsDiscrete      bool                          // true for discrete GPUs; false for integrated/unified GPUs
+	Valid           bool                          // true when this entry holds a valid reading
 }
 
 // GPUReader samples one or more hardware GPU adapters in user mode without
@@ -151,17 +179,210 @@ func parsePDHGPUEngineInstance(instanceName string) (uint64, string, bool) {
 	return luid, extractPDHEngineType(afterLow), true
 }
 
+// parseLUIDString parses a formatted 64-bit Windows LUID string such as
+// `"0x0000000000012345"` without heap allocations.
+func parseLUIDString(id string) (uint64, bool) {
+	s := strings.TrimSpace(id)
+	if len(s) < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') {
+		return 0, false
+	}
+	hexPart := s[2:]
+	if len(hexPart) == 0 || len(hexPart) > 16 {
+		return 0, false
+	}
+	var val uint64
+	for i := range len(hexPart) {
+		c := hexPart[i]
+		var d uint64
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint64(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = uint64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = uint64(c-'A') + 10
+		default:
+			return 0, false
+		}
+		val = (val << 4) | d
+	}
+	return val, true
+}
+
+// classifyPDHEngineType maps a Windows PDH `_engtype_<TYPE>` suffix into one
+// of the canonical [GPUEngineKind] buckets using zero-allocation ASCII scanning.
+func classifyPDHEngineType(engType string) GPUEngineKind {
+	switch {
+	case asciiEqualFold(engType, "3D"),
+		asciiHasPrefixFold(engType, "3D_"),
+		asciiEqualFold(engType, "HighPriority3D"),
+		asciiHasPrefixFold(engType, "HighPriority3D_"),
+		asciiHasPrefixFold(engType, "Graphics"):
+		return GPUEngine3D
+	case asciiHasPrefixFold(engType, "Compute"),
+		asciiHasPrefixFold(engType, "Cuda"):
+		return GPUEngineCompute
+	case asciiHasPrefixFold(engType, "VideoDecode"),
+		asciiHasPrefixFold(engType, "VideoEncode"),
+		asciiHasPrefixFold(engType, "VideoCodec"),
+		asciiHasPrefixFold(engType, "VideoProcessing"):
+		return GPUEngineDecode
+	case asciiHasPrefixFold(engType, "Copy"):
+		return GPUEngineCopy
+	default:
+		return GPUEngineUnknown
+	}
+}
+
+// classifyPDHEngineTypeUTF16 maps a UTF-16 Windows PDH `_engtype_<TYPE>`
+// suffix into a canonical [GPUEngineKind] bucket without allocating.
+func classifyPDHEngineTypeUTF16(u16 []uint16) GPUEngineKind {
+	switch {
+	case utf16EqualFoldASCII(u16, "3D"),
+		utf16HasPrefixFoldASCII(u16, "3D_"),
+		utf16EqualFoldASCII(u16, "HighPriority3D"),
+		utf16HasPrefixFoldASCII(u16, "HighPriority3D_"),
+		utf16HasPrefixFoldASCII(u16, "Graphics"):
+		return GPUEngine3D
+	case utf16HasPrefixFoldASCII(u16, "Compute"),
+		utf16HasPrefixFoldASCII(u16, "Cuda"):
+		return GPUEngineCompute
+	case utf16HasPrefixFoldASCII(u16, "VideoDecode"),
+		utf16HasPrefixFoldASCII(u16, "VideoEncode"),
+		utf16HasPrefixFoldASCII(u16, "VideoCodec"),
+		utf16HasPrefixFoldASCII(u16, "VideoProcessing"):
+		return GPUEngineDecode
+	case utf16HasPrefixFoldASCII(u16, "Copy"):
+		return GPUEngineCopy
+	default:
+		return GPUEngineUnknown
+	}
+}
+
+func asciiLower(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func asciiEqualFold(s, target string) bool {
+	if len(s) != len(target) {
+		return false
+	}
+	for i := range len(s) {
+		if asciiLower(s[i]) != asciiLower(target[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiHasPrefixFold(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := range len(prefix) {
+		if asciiLower(s[i]) != asciiLower(prefix[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func utf16EqualFoldASCII(u16 []uint16, target string) bool {
+	if len(u16) != len(target) {
+		return false
+	}
+	for i := range len(target) {
+		c := u16[i]
+		if c > 0x7F || asciiLower(byte(c)) != asciiLower(target[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func utf16HasPrefixFoldASCII(u16 []uint16, prefix string) bool {
+	if len(u16) < len(prefix) {
+		return false
+	}
+	for i := range len(prefix) {
+		c := u16[i]
+		if c > 0x7F || asciiLower(byte(c)) != asciiLower(prefix[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func windowsGPUEngineSlot(kind GPUEngineKind) (int, bool) {
+	switch kind {
+	case GPUEngine3D:
+		return 0, true
+	case GPUEngineCompute:
+		return 1, true
+	case GPUEngineDecode:
+		return 2, true
+	case GPUEngineCopy:
+		return 3, true
+	default:
+		return 0, false
+	}
+}
+
+// parsePDHGPUProcessInstance parses a Windows PDH `\GPU Process Memory(*)`
+// instance name (e.g. `pid_1234_luid_0x00000000_0x00012345_phys_0`) into its
+// process ID and packed 64-bit adapter LUID with zero heap allocations and
+// zero regexp dependency.
+func parsePDHGPUProcessInstance(instanceName string) (pid uint32, luid uint64, ok bool) {
+	const prefix = "pid_"
+	if !strings.HasPrefix(instanceName, prefix) {
+		return 0, 0, false
+	}
+	pidVal, afterPID, ok := parseUint32DecimalSegment(instanceName[len(prefix):])
+	if !ok || pidVal == 0 || len(afterPID) == 0 || afterPID[0] != '_' {
+		return 0, 0, false
+	}
+	luidVal, _, ok := parsePDHGPULUIDAndRest(afterPID)
+	if !ok {
+		return 0, 0, false
+	}
+	return pidVal, luidVal, true
+}
+
+// parsePDHGPUProcessInstanceUTF16 parses a NUL-trimmed UTF-16 Windows PDH
+// `\GPU Process Memory(*)` instance name directly without allocating a Go
+// string and returns the process ID and packed 64-bit adapter LUID.
+func parsePDHGPUProcessInstanceUTF16(u16 []uint16) (pid uint32, luid uint64, ok bool) {
+	const prefix = "pid_"
+	if len(u16) <= len(prefix) || !utf16EqualsASCII(u16[:len(prefix)], prefix) {
+		return 0, 0, false
+	}
+	pidVal, afterPID, ok := parseUint32DecimalSegmentUTF16(u16[len(prefix):])
+	if !ok || pidVal == 0 || len(afterPID) == 0 || afterPID[0] != '_' {
+		return 0, 0, false
+	}
+	luidVal, _, ok := parsePDHGPULUIDAndRestUTF16(afterPID)
+	if !ok {
+		return 0, 0, false
+	}
+	return pidVal, luidVal, true
+}
+
 // parsePDHGPUEngineKey parses a Windows PDH GPU Engine instance name into a
 // physical engine node key without allocating. When both `_phys_<P>` and
-// `_eng_<E>` are present, it keys by `(luid, phys, eng)` (with empty `engType`)
-// so separate physical queues sharing an `engtype` (e.g. `eng_1_engtype_Copy`
-// and `eng_2_engtype_Copy`) do not sum together. Otherwise it falls back to
-// `(luid, engType)`.
+// `_eng_<E>` are present, it keys by `(luid, phys, eng, kind)` (with empty
+// `engType`) so separate physical queues sharing an `engtype` (e.g.
+// `eng_1_engtype_Copy` and `eng_2_engtype_Copy`) do not sum together. Otherwise
+// it falls back to `(luid, engType, kind)`.
 func parsePDHGPUEngineKey(instanceName string) (pdhEngineKey, bool) {
 	luid, afterLow, ok := parsePDHGPULUIDAndRest(instanceName)
 	if !ok {
 		return pdhEngineKey{}, false
 	}
+	engType := extractPDHEngineType(afterLow)
+	kind := classifyPDHEngineType(engType)
 	phys, hasPhys := parsePDHDecimalTag(afterLow, "_phys_")
 	eng, hasEng := parsePDHDecimalTag(afterLow, "_eng_")
 	if hasPhys && hasEng {
@@ -170,11 +391,13 @@ func parsePDHGPUEngineKey(instanceName string) (pdhEngineKey, bool) {
 			phys:    phys,
 			eng:     eng,
 			hasNode: true,
+			kind:    kind,
 		}, true
 	}
 	return pdhEngineKey{
 		luid:    luid,
-		engType: extractPDHEngineType(afterLow),
+		engType: engType,
+		kind:    kind,
 	}, true
 }
 
@@ -256,14 +479,16 @@ func parsePDHGPUEngineLUIDUTF16(u16 []uint16) (uint64, bool) {
 
 // parsePDHGPUEngineKeyUTF16 parses a NUL-trimmed UTF-16 Windows PDH GPU Engine
 // instance name into a physical engine node key directly without allocating.
-// When both `_phys_<P>` and `_eng_<E>` are present, it keys by `(luid, phys, eng)`
-// with 0 heap allocations. When `_phys_`/`_eng_` are absent and `_engtype_` is
-// present, it falls back cleanly to `(luid, engType)`.
+// When both `_phys_<P>` and `_eng_<E>` are present, it keys by
+// `(luid, phys, eng, kind)` with 0 heap allocations. When `_phys_`/`_eng_` are
+// absent and `_engtype_` is present, it falls back cleanly to `(luid, engType, kind)`.
 func parsePDHGPUEngineKeyUTF16(u16 []uint16) (pdhEngineKey, bool) {
 	luid, afterLow, ok := parsePDHGPULUIDAndRestUTF16(u16)
 	if !ok {
 		return pdhEngineKey{}, false
 	}
+	engTail := extractPDHEngineTypeRawUTF16(afterLow)
+	kind := classifyPDHEngineTypeUTF16(engTail)
 	phys, hasPhys := parsePDHDecimalTagUTF16(afterLow, "_phys_")
 	eng, hasEng := parsePDHDecimalTagUTF16(afterLow, "_eng_")
 	if hasPhys && hasEng {
@@ -272,11 +497,13 @@ func parsePDHGPUEngineKeyUTF16(u16 []uint16) (pdhEngineKey, bool) {
 			phys:    phys,
 			eng:     eng,
 			hasNode: true,
+			kind:    kind,
 		}, true
 	}
 	return pdhEngineKey{
 		luid:    luid,
-		engType: extractPDHEngineTypeUTF16(afterLow),
+		engType: internPDHEngineTypeUTF16(engTail),
+		kind:    kind,
 	}, true
 }
 
@@ -413,13 +640,16 @@ func parseUint32DecimalSegmentUTF16(u16 []uint16) (uint32, []uint16, bool) {
 	return uint32(val), u16[i:], true
 }
 
-func extractPDHEngineTypeUTF16(afterLUID []uint16) string {
+func extractPDHEngineTypeRawUTF16(afterLUID []uint16) []uint16 {
 	const prefix = "_engtype_"
 	idx := indexASCIIInUTF16(afterLUID, prefix)
 	if idx < 0 {
-		return ""
+		return nil
 	}
-	tail := afterLUID[idx+len(prefix):]
+	return afterLUID[idx+len(prefix):]
+}
+
+func internPDHEngineTypeUTF16(tail []uint16) string {
 	if len(tail) == 0 {
 		return ""
 	}
@@ -432,6 +662,7 @@ func extractPDHEngineTypeUTF16(afterLUID []uint16) string {
 		"Compute_1",
 		"VideoDecode",
 		"VideoEncode",
+		"VideoCodec",
 		"VideoProcessing",
 		"HighPriority3D",
 		"LegacyOverlay",
@@ -509,6 +740,7 @@ type pdhEngineKey struct {
 	eng     uint32
 	hasNode bool
 	engType string
+	kind    GPUEngineKind
 }
 
 type pdhGPUEngineSample struct {
@@ -517,18 +749,21 @@ type pdhGPUEngineSample struct {
 }
 
 // aggregatePDHGPUEngineSamples aggregates raw PDH GPU Engine utilization samples
-// into a single utilization percentage per adapter LUID matching Windows Task
-// Manager: sum utilization across PIDs sharing the same physical engine node
-// `(luid, phys, eng)` (falling back to `(luid, engtype)` when node indices are
-// absent), clamp each node to [0, 100], and take the maximum across nodes per
-// adapter LUID.
+// into a single utilization percentage per adapter LUID (and optional per-engine
+// buckets in luidEngines) matching Windows Task Manager: sum utilization across
+// PIDs sharing the same physical engine node `(luid, phys, eng)` (falling back
+// to `(luid, engtype)` when node indices are absent), clamp each node to
+// [0, 100], and take the maximum across nodes per adapter LUID and per canonical
+// engine category.
 func aggregatePDHGPUEngineSamples(
 	samples []pdhGPUEngineSample,
 	engineTotals map[pdhEngineKey]float64,
 	luidMax map[uint64]float32,
+	luidEngines map[uint64][MaxGPUEngines]float32,
 ) {
 	clear(engineTotals)
 	clear(luidMax)
+	clear(luidEngines)
 
 	for _, sample := range samples {
 		if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 {
@@ -545,6 +780,15 @@ func aggregatePDHGPUEngineSamples(
 		pct := clampGPUPercent(float32(sum))
 		if cur, exists := luidMax[key.luid]; !exists || pct > cur {
 			luidMax[key.luid] = pct
+		}
+		if luidEngines != nil {
+			if slot, ok := windowsGPUEngineSlot(key.kind); ok {
+				engines := luidEngines[key.luid]
+				if pct > engines[slot] {
+					engines[slot] = pct
+					luidEngines[key.luid] = engines
+				}
+			}
 		}
 	}
 }

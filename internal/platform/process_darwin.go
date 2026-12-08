@@ -12,6 +12,10 @@ import (
 
 type darwinProcessSampler struct{}
 
+func platformSupportsGPUProcessMemory() bool {
+	return false
+}
+
 func newPlatformProcessSampler() ProcessSampler {
 	return darwinProcessSampler{}
 }

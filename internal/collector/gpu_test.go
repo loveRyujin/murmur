@@ -61,8 +61,16 @@ func TestGPUProbe_AutoSelectPrefersDiscreteAndLargestVRAM(t *testing.T) {
 				VRAMUsedBytes:   4 << 30,
 				VRAMTotalBytes:  12 << 30,
 				SharedUsedBytes: 512 << 20,
-				IsDiscrete:      true,
-				Valid:           true,
+				CoreCount:       5888,
+				Engines: [platform.MaxGPUEngines]platform.GPUEngineUsage{
+					{Kind: platform.GPUEngine3D, UtilPercent: 64.5},
+					{Kind: platform.GPUEngineCompute, UtilPercent: 12.0},
+					{Kind: platform.GPUEngineDecode, UtilPercent: 8.5},
+					{Kind: platform.GPUEngineCopy, UtilPercent: 105.0},
+				},
+				EngineCount: 4,
+				IsDiscrete:  true,
+				Valid:       true,
 			},
 			{
 				ID:             "dgpu-4090",
@@ -70,6 +78,7 @@ func TestGPUProbe_AutoSelectPrefersDiscreteAndLargestVRAM(t *testing.T) {
 				UtilPercent:    38.0,
 				VRAMUsedBytes:  6 << 30,
 				VRAMTotalBytes: 24 << 30,
+				CoreCount:      16384,
 				IsDiscrete:     true,
 				Valid:          true,
 			},
@@ -88,8 +97,17 @@ func TestGPUProbe_AutoSelectPrefersDiscreteAndLargestVRAM(t *testing.T) {
 	if !ok {
 		t.Fatal("Active() = false, want true")
 	}
-	if active.ID != "dgpu-4090" {
-		t.Fatalf("Auto active GPU = %q, want dgpu-4090 (discrete with largest VRAM)", active.ID)
+	if active.ID != "dgpu-4090" || active.CoreCount != 16384 {
+		t.Fatalf("Auto active GPU = (%q, cores=%d), want (dgpu-4090, 16384)", active.ID, active.CoreCount)
+	}
+	rtx4070 := dst.Adapters[1]
+	engines := rtx4070.ActiveEngines()
+	if rtx4070.CoreCount != 5888 || len(engines) != 4 ||
+		engines[0] != (collector.GPUEngineUsage{Kind: collector.GPUEngine3D, UtilPercent: 64.5}) ||
+		engines[1] != (collector.GPUEngineUsage{Kind: collector.GPUEngineCompute, UtilPercent: 12.0}) ||
+		engines[2] != (collector.GPUEngineUsage{Kind: collector.GPUEngineDecode, UtilPercent: 8.5}) ||
+		engines[3] != (collector.GPUEngineUsage{Kind: collector.GPUEngineCopy, UtilPercent: 100}) {
+		t.Fatalf("rtx4070 cores/engines = (%d, %+v), want 5888 and clamped 4 engines", rtx4070.CoreCount, engines)
 	}
 }
 

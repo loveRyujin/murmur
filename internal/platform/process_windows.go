@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -20,6 +22,7 @@ const (
 	th32csSnapProcess              uintptr = 0x00000002 // TH32CS_SNAPPROCESS
 	processQueryLimitedInformation uintptr = 0x1000     // PROCESS_QUERY_LIMITED_INFORMATION
 	maxProcessScanIterations               = 16384
+	pdhGPUProcessDedicatedPath             = `\GPU Process Memory(*)\Dedicated Usage`
 )
 
 var (
@@ -48,15 +51,63 @@ type processMemoryCounters struct {
 
 type windowsProcessSampler struct {
 	mu      sync.Mutex
+	closed  bool
 	tracker processDeltaTracker
 	numCPU  int
+
+	targetLUID atomic.Uint64
+
+	pidNames map[uint32]string
+	pidVRAM  map[uint32]uint64
+
+	pdhQuery      uintptr
+	pdhCounter    uintptr
+	pdhInitFailed bool
+	pdhBuf        []uint64 // 8-byte aligned reusable buffer for PdhGetFormattedCounterArrayW
+}
+
+var (
+	_ GPUProcessFilterSetter = (*windowsProcessSampler)(nil)
+	_ io.Closer              = (*windowsProcessSampler)(nil)
+)
+
+func platformSupportsGPUProcessMemory() bool {
+	return true
 }
 
 func newPlatformProcessSampler() ProcessSampler {
 	return &windowsProcessSampler{
-		tracker: newProcessDeltaTracker(),
-		numCPU:  max(runtime.NumCPU(), 1),
+		tracker:  newProcessDeltaTracker(),
+		numCPU:   max(runtime.NumCPU(), 1),
+		pidNames: make(map[uint32]string, 128),
+		pidVRAM:  make(map[uint32]uint64, 32),
 	}
+}
+
+func (s *windowsProcessSampler) SetGPUAdapterID(id string) {
+	if luid, ok := parseLUIDString(id); ok {
+		s.targetLUID.Store(luid)
+	} else {
+		s.targetLUID.Store(0)
+	}
+}
+
+func (s *windowsProcessSampler) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.closed = true
+	if s.pdhQuery != 0 {
+		if procPdhCloseQuery.Find() == nil {
+			_, _, _ = syscall.SyscallN(procPdhCloseQuery.Addr(), s.pdhQuery)
+		}
+		s.pdhQuery = 0
+	}
+	s.pdhCounter = 0
+	s.pdhBuf = nil
+	clear(s.pidNames)
+	clear(s.pidVRAM)
+	return nil
 }
 
 func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProcessesSnapshot, error) {
@@ -85,8 +136,13 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return TopProcessesSnapshot{}, nil
+	}
+
 	gen := s.tracker.beginScan()
 	now := time.Now()
+	clear(s.pidNames)
 
 	var entry windows.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
@@ -100,7 +156,7 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 	if ok == 0 {
 		if errors.Is(errno, windows.ERROR_NO_MORE_FILES) {
 			s.tracker.reset()
-			return TopProcessesSnapshot{Timestamp: now, CPUReady: false}, nil
+			return TopProcessesSnapshot{Timestamp: now, CPUReady: false, GPUSupported: true}, nil
 		}
 		if errno != 0 {
 			return TopProcessesSnapshot{}, fmt.Errorf("platform: Process32FirstW: %w", errno)
@@ -120,13 +176,20 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 		}
 
 		if entry.ProcessID > 0 && entry.ProcessID <= math.MaxInt32 {
-			info, hasCPU, hasMem := s.inspectProcess(entry.ProcessID, &entry.ExeFile, now, gen)
-			if hasMem {
-				sel.insertMem(info)
-			}
-			if hasCPU {
-				cpuReady = true
-				sel.insertCPU(info)
+			name := cleanProcessName(windows.UTF16ToString(entry.ExeFile[:]))
+			if name != "" {
+				// Record PID -> exe name BEFORE OpenProcess so protected
+				// system processes such as dwm.exe still resolve cleanly for
+				// PDH GPU VRAM attribution without requiring UAC elevation.
+				s.pidNames[entry.ProcessID] = name
+				info, hasCPU, hasMem := s.inspectProcess(entry.ProcessID, name, now, gen)
+				if hasMem {
+					sel.insertMem(info)
+				}
+				if hasCPU {
+					cpuReady = true
+					sel.insertCPU(info)
+				}
 			}
 		}
 
@@ -143,16 +206,16 @@ func (s *windowsProcessSampler) SampleTopProcesses(ctx context.Context) (TopProc
 	}
 
 	s.tracker.prune(gen)
-	return sel.snapshot(now, cpuReady), nil
+	s.sampleGPUProcessVRAMLocked(&sel)
+	return sel.snapshotWithGPU(now, cpuReady, true), nil
 }
 
 func (s *windowsProcessSampler) inspectProcess(
 	pid uint32,
-	exeFile *[windows.MAX_PATH]uint16,
+	name string,
 	now time.Time,
 	gen uint64,
 ) (info ProcessInfo, hasCPU, hasMem bool) {
-	name := cleanProcessName(windows.UTF16ToString(exeFile[:]))
 	if name == "" {
 		return ProcessInfo{}, false, false
 	}
@@ -256,4 +319,100 @@ func closeWinHandle(h uintptr) {
 
 func filetimeToUint64(ft windows.Filetime) uint64 {
 	return uint64(ft.HighDateTime)<<32 | uint64(ft.LowDateTime)
+}
+
+func (s *windowsProcessSampler) ensurePDHLocked() bool {
+	if s.pdhQuery != 0 && s.pdhCounter != 0 {
+		return true
+	}
+	if s.pdhInitFailed {
+		return false
+	}
+	for _, proc := range []*windows.LazyProc{
+		procPdhOpenQueryW,
+		procPdhAddEnglishCounterW,
+		procPdhCollectQueryData,
+		procPdhGetFormattedCounterArrayW,
+		procPdhCloseQuery,
+	} {
+		if err := proc.Find(); err != nil {
+			s.pdhInitFailed = true
+			return false
+		}
+	}
+
+	var query uintptr
+	st, _, _ := syscall.SyscallN(
+		procPdhOpenQueryW.Addr(),
+		0,
+		0,
+		uintptr(unsafe.Pointer(&query)),
+	)
+	if uint32(st) != pdhErrorSuccess || query == 0 {
+		s.pdhInitFailed = true
+		return false
+	}
+
+	counter := addPDHEnglishCounter(query, pdhGPUProcessDedicatedPath)
+	if counter == 0 {
+		_, _, _ = syscall.SyscallN(procPdhCloseQuery.Addr(), query)
+		s.pdhInitFailed = true
+		return false
+	}
+
+	s.pdhQuery = query
+	s.pdhCounter = counter
+	return true
+}
+
+func (s *windowsProcessSampler) sampleGPUProcessVRAMLocked(sel *topProcessesSelector) {
+	clear(s.pidVRAM)
+	if !s.ensurePDHLocked() {
+		return
+	}
+
+	// Dedicated Usage is a point-in-time counter valid on the first collect.
+	st, _, _ := syscall.SyscallN(procPdhCollectQueryData.Addr(), s.pdhQuery)
+	if uint32(st) != pdhErrorSuccess {
+		return
+	}
+
+	itemCount := readPDHCounterArray(s.pdhCounter, pdhFmtLarge, &s.pdhBuf)
+	if itemCount == 0 || len(s.pdhBuf) == 0 {
+		return
+	}
+
+	maxItems := uint32((len(s.pdhBuf) * 8) / int(unsafe.Sizeof(pdhFmtCounterValueItemLargeW{})))
+	count := min(itemCount, maxItems)
+	items := unsafe.Slice((*pdhFmtCounterValueItemLargeW)(unsafe.Pointer(&s.pdhBuf[0])), count)
+
+	targetLUID := s.targetLUID.Load()
+	for i := range items {
+		item := items[i]
+		if item.Name == nil {
+			continue
+		}
+		if item.FmtValue.CStatus != pdhCStatusValidData && item.FmtValue.CStatus != pdhCStatusNewData {
+			continue
+		}
+		if item.FmtValue.LargeValue <= 0 {
+			continue
+		}
+		pid, luid, ok := parsePDHGPUProcessInstanceUTF16(utf16PtrToSlice(item.Name, s.pdhBuf))
+		if !ok || pid == 0 || pid > math.MaxInt32 {
+			continue
+		}
+		if targetLUID != 0 && luid != targetLUID {
+			continue
+		}
+		bytes := uint64(item.FmtValue.LargeValue)
+		if math.MaxUint64-s.pidVRAM[pid] < bytes {
+			s.pidVRAM[pid] = math.MaxUint64
+		} else {
+			s.pidVRAM[pid] += bytes
+		}
+	}
+	runtime.KeepAlive(s.pdhBuf)
+
+	selectTopGPUProcesses(s.pidVRAM, s.pidNames, sel)
 }
