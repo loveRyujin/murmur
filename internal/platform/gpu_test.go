@@ -125,8 +125,19 @@ func TestParsePDHGPUEngineLUID_ZeroAlloc(t *testing.T) {
 			t.Fatal("unexpected LUID parse failure")
 		}
 		key, ok := parsePDHGPUEngineKey(sample)
-		if !ok || key.luid != 0x12345 || !key.hasNode || key.phys != 0 || key.eng != 0 || key.engType != "" {
+		if !ok || key.luid != 0x12345 || !key.hasNode || key.phys != 0 || key.eng != 0 || key.engType != "" || key.kind != GPUEngine3D {
 			t.Fatal("unexpected key parse failure")
+		}
+		if kind := classifyPDHEngineType("VideoDecode_0"); kind != GPUEngineDecode {
+			t.Fatal("unexpected engine kind classification")
+		}
+		pid, pLUID, ok := parsePDHGPUProcessInstance("pid_1234_luid_0x00000000_0x00012345_phys_0")
+		if !ok || pid != 1234 || pLUID != 0x12345 {
+			t.Fatal("unexpected process instance parse failure")
+		}
+		parsedLUID, ok := parseLUIDString("0x0000000000012345")
+		if !ok || parsedLUID != 0x12345 {
+			t.Fatal("unexpected LUID string parse failure")
 		}
 	})
 	if allocs != 0 {
@@ -146,31 +157,31 @@ func TestParsePDHGPUEngineKey(t *testing.T) {
 		{
 			name:     "physical engine node drops engType",
 			instance: "pid_1234_luid_0x00000000_0x00012345_phys_0_eng_2_engtype_Copy",
-			want:     pdhEngineKey{luid: 0x12345, phys: 0, eng: 2, hasNode: true},
+			want:     pdhEngineKey{luid: 0x12345, phys: 0, eng: 2, hasNode: true, kind: GPUEngineCopy},
 			wantOK:   true,
 		},
 		{
 			name:     "multi-digit phys and eng indices",
 			instance: "pid_7_luid_0x00000001_0x0000abcd_phys_1_eng_12_engtype_Compute_0",
-			want:     pdhEngineKey{luid: 0x000000010000abcd, phys: 1, eng: 12, hasNode: true},
+			want:     pdhEngineKey{luid: 0x000000010000abcd, phys: 1, eng: 12, hasNode: true, kind: GPUEngineCompute},
 			wantOK:   true,
 		},
 		{
 			name:     "fallback to engType when phys/eng absent",
 			instance: "pid_99_luid_0x00000000_0x0000beef_engtype_3D",
-			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "3D"},
+			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "3D", kind: GPUEngine3D},
 			wantOK:   true,
 		},
 		{
 			name:     "fallback to engType when only phys present",
 			instance: "pid_99_luid_0x00000000_0x0000beef_phys_0_engtype_Copy",
-			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "Copy"},
+			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "Copy", kind: GPUEngineCopy},
 			wantOK:   true,
 		},
 		{
 			name:     "malformed non-numeric eng falls back",
 			instance: "pid_99_luid_0x00000000_0x0000beef_phys_0_eng_abc_engtype_3D",
-			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "3D"},
+			want:     pdhEngineKey{luid: 0xbeef, hasNode: false, engType: "3D", kind: GPUEngine3D},
 			wantOK:   true,
 		},
 		{
@@ -208,10 +219,12 @@ func TestParsePDHGPUEngineKeyUTF16_ZeroAlloc(t *testing.T) {
 	u16Node := utf16.Encode([]rune("pid_1234_luid_0x00000000_0x00012345_phys_0_eng_2_engtype_Copy"))
 	u16Mem := utf16.Encode([]rune("luid_0x00000000_0x00012345_phys_0"))
 	u16Fallback := utf16.Encode([]rune("pid_99_luid_0x00000000_0x0000beef_engtype_3D"))
+	u16Proc := utf16.Encode([]rune("pid_4321_luid_0x00000000_0x00012345_phys_0"))
+	u16Eng := utf16.Encode([]rune("VideoProcessing_0"))
 
 	allocs := testing.AllocsPerRun(1000, func() {
 		key, ok := parsePDHGPUEngineKeyUTF16(u16Node)
-		if !ok || !key.hasNode || key.luid != 0x12345 || key.phys != 0 || key.eng != 2 || key.engType != "" {
+		if !ok || !key.hasNode || key.luid != 0x12345 || key.phys != 0 || key.eng != 2 || key.engType != "" || key.kind != GPUEngineCopy {
 			t.Fatal("unexpected UTF-16 key parse failure")
 		}
 		luid, ok := parsePDHGPUEngineLUIDUTF16(u16Mem)
@@ -219,12 +232,138 @@ func TestParsePDHGPUEngineKeyUTF16_ZeroAlloc(t *testing.T) {
 			t.Fatal("unexpected UTF-16 LUID parse failure")
 		}
 		fb, ok := parsePDHGPUEngineKeyUTF16(u16Fallback)
-		if !ok || fb.hasNode || fb.luid != 0xbeef || fb.engType != "3D" {
+		if !ok || fb.hasNode || fb.luid != 0xbeef || fb.engType != "3D" || fb.kind != GPUEngine3D {
 			t.Fatal("unexpected UTF-16 fallback parse failure")
+		}
+		pid, pLUID, ok := parsePDHGPUProcessInstanceUTF16(u16Proc)
+		if !ok || pid != 4321 || pLUID != 0x12345 {
+			t.Fatal("unexpected UTF-16 process instance parse failure")
+		}
+		if kind := classifyPDHEngineTypeUTF16(u16Eng); kind != GPUEngineDecode {
+			t.Fatal("unexpected UTF-16 engine kind classification")
 		}
 	})
 	if allocs != 0 {
 		t.Fatalf("UTF-16 PDH parsers allocs = %v, want 0", allocs)
+	}
+}
+
+func TestClassifyPDHEngineType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		engType string
+		want    GPUEngineKind
+	}{
+		{"3D", GPUEngine3D},
+		{"3d", GPUEngine3D},
+		{"3D_0", GPUEngine3D},
+		{"HighPriority3D", GPUEngine3D},
+		{"Graphics_1", GPUEngine3D},
+		{"Compute", GPUEngineCompute},
+		{"Compute_0", GPUEngineCompute},
+		{"CUDA", GPUEngineCompute},
+		{"Cuda_1", GPUEngineCompute},
+		{"VideoDecode", GPUEngineDecode},
+		{"VideoDecode_0", GPUEngineDecode},
+		{"VideoEncode", GPUEngineDecode},
+		{"VideoCodec_1", GPUEngineDecode},
+		{"VideoProcessing", GPUEngineDecode},
+		{"Copy", GPUEngineCopy},
+		{"Copy_2", GPUEngineCopy},
+		{"GDI Render", GPUEngineUnknown},
+		{"LegacyOverlay", GPUEngineUnknown},
+		{"", GPUEngineUnknown},
+	}
+
+	for _, tc := range tests {
+		if got := classifyPDHEngineType(tc.engType); got != tc.want {
+			t.Errorf("classifyPDHEngineType(%q) = %v, want %v", tc.engType, got, tc.want)
+		}
+		u16 := utf16.Encode([]rune(tc.engType))
+		if got := classifyPDHEngineTypeUTF16(u16); got != tc.want {
+			t.Errorf("classifyPDHEngineTypeUTF16(%q) = %v, want %v", tc.engType, got, tc.want)
+		}
+	}
+}
+
+func TestParsePDHGPUProcessInstance(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		instance string
+		wantPID  uint32
+		wantLUID uint64
+		wantOK   bool
+	}{
+		{
+			name:     "standard phys_0 instance",
+			instance: "pid_1234_luid_0x00000000_0x00012345_phys_0",
+			wantPID:  1234,
+			wantLUID: 0x0000000000012345,
+			wantOK:   true,
+		},
+		{
+			name:     "multi-part with extra segments",
+			instance: "pid_99999_extra_luid_0X00000001_0XABCDEF09_phys_0_part_1",
+			wantPID:  99999,
+			wantLUID: 0x00000001abcdef09,
+			wantOK:   true,
+		},
+		{
+			name:     "zero pid rejected",
+			instance: "pid_0_luid_0x00000000_0x00012345_phys_0",
+			wantOK:   false,
+		},
+		{
+			name:     "missing pid prefix rejected",
+			instance: "luid_0x00000000_0x00012345_phys_0",
+			wantOK:   false,
+		},
+		{
+			name:     "non-numeric pid rejected",
+			instance: "pid_abc_luid_0x00000000_0x00012345_phys_0",
+			wantOK:   false,
+		},
+		{
+			name:     "missing luid rejected",
+			instance: "pid_1234_phys_0",
+			wantOK:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotPID, gotLUID, gotOK := parsePDHGPUProcessInstance(tc.instance)
+			if gotOK != tc.wantOK || gotPID != tc.wantPID || gotLUID != tc.wantLUID {
+				t.Fatalf("parsePDHGPUProcessInstance(%q) = (%d, 0x%016x, %v), want (%d, 0x%016x, %v)",
+					tc.instance, gotPID, gotLUID, gotOK, tc.wantPID, tc.wantLUID, tc.wantOK)
+			}
+			u16 := utf16.Encode([]rune(tc.instance))
+			gotPID2, gotLUID2, gotOK2 := parsePDHGPUProcessInstanceUTF16(u16)
+			if gotOK2 != tc.wantOK || gotPID2 != tc.wantPID || gotLUID2 != tc.wantLUID {
+				t.Fatalf("parsePDHGPUProcessInstanceUTF16(%q) = (%d, 0x%016x, %v), want (%d, 0x%016x, %v)",
+					tc.instance, gotPID2, gotLUID2, gotOK2, tc.wantPID, tc.wantLUID, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestParseLUIDString(t *testing.T) {
+	t.Parallel()
+
+	luid := packLUID(1, 0x00012345)
+	formatted := formatLUID(luid)
+	got, ok := parseLUIDString(formatted)
+	if !ok || got != luid {
+		t.Fatalf("parseLUIDString(%q) = (0x%016x, %v), want (0x%016x, true)", formatted, got, ok, luid)
+	}
+	for _, bad := range []string{"", "0x", "12345", "0x1234567890abcdef0", "0xZZZZ"} {
+		if v, ok := parseLUIDString(bad); ok || v != 0 {
+			t.Errorf("parseLUIDString(%q) = (0x%x, %v), want (0, false)", bad, v, ok)
+		}
 	}
 }
 
@@ -256,16 +395,26 @@ func TestAggregatePDHGPUEngineSamples(t *testing.T) {
 
 	engineTotals := make(map[pdhEngineKey]float64)
 	luidMax := make(map[uint64]float32)
-	aggregatePDHGPUEngineSamples(samples, engineTotals, luidMax)
+	luidEngines := make(map[uint64][MaxGPUEngines]float32)
+	aggregatePDHGPUEngineSamples(samples, engineTotals, luidMax, luidEngines)
 
 	if got := luidMax[luidDiscrete]; got != 62.5 {
 		t.Errorf("discrete LUID util = %v, want 62.5", got)
 	}
+	if got := luidEngines[luidDiscrete]; got != [MaxGPUEngines]float32{62.5, 0, 18.0, 0} {
+		t.Errorf("discrete LUID engines = %v, want [62.5 0 18 0]", got)
+	}
 	if got := luidMax[luidCopyQueues]; got != 35 {
 		t.Errorf("separate Copy queues util = %v, want 35 (must not sum eng_1 + eng_2)", got)
 	}
+	if got := luidEngines[luidCopyQueues]; got != [MaxGPUEngines]float32{0, 0, 0, 35} {
+		t.Errorf("separate Copy queues engines = %v, want [0 0 0 35]", got)
+	}
 	if got := luidMax[luidIntegrated]; got != 100 {
 		t.Errorf("integrated LUID util = %v, want 100 (clamped)", got)
+	}
+	if got := luidEngines[luidIntegrated]; got != [MaxGPUEngines]float32{0, 100, 0, 0} {
+		t.Errorf("integrated LUID engines = %v, want [0 100 0 0]", got)
 	}
 	if len(luidMax) != 3 {
 		t.Errorf("len(luidMax) = %d, want 3", len(luidMax))

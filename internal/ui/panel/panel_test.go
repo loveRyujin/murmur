@@ -3,6 +3,7 @@ package panel
 import (
 	"math"
 	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,16 @@ func sampleSnapshot() collector.Snapshot {
 				VRAMUsedBytes:   4 * gib,
 				VRAMTotalBytes:  12 * gib,
 				SharedUsedBytes: 512 * (1 << 20),
-				IsDiscrete:      true,
-				Valid:           true,
+				CoreCount:       5888,
+				Engines: [collector.MaxGPUEngines]collector.GPUEngineUsage{
+					{Kind: collector.GPUEngine3D, UtilPercent: 36.5},
+					{Kind: collector.GPUEngineCompute, UtilPercent: 12.0},
+					{Kind: collector.GPUEngineDecode, UtilPercent: 8.0},
+					{Kind: collector.GPUEngineCopy, UtilPercent: 2.0},
+				},
+				EngineCount: 4,
+				IsDiscrete:  true,
+				Valid:       true,
 			},
 			{
 				ID:             "0x000000000000beef",
@@ -159,6 +168,7 @@ func assertTextsPresent(t *testing.T, session *headless.Session, want ...string)
 func TestTabMethods(t *testing.T) {
 	t.Parallel()
 
+	wantGPUProcs := runtime.GOOS == "windows"
 	cases := []struct {
 		tab   Tab
 		valid bool
@@ -167,7 +177,7 @@ func TestTabMethods(t *testing.T) {
 	}{
 		{TabAll, true, "All", false},
 		{TabCPU, true, "CPU", true},
-		{TabGPU, true, "GPU", false},
+		{TabGPU, true, "GPU", wantGPUProcs},
 		{TabMem, true, "Mem", true},
 		{TabNet, true, "Net", false},
 		{TabDisk, true, "Disk", false},
@@ -277,8 +287,8 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	if p.memOfText != "14.2 of 32.0 GB" {
 		t.Errorf("memOfText = %q, want %q", p.memOfText, "14.2 of 32.0 GB")
 	}
-	if p.swapPercentText != "Swap 12%" {
-		t.Errorf("swapPercentText = %q, want %q", p.swapPercentText, "Swap 12%")
+	if p.memMetaText != "14.2 / 32.0 GB · Swap 12%" {
+		t.Errorf("memMetaText = %q, want %q", p.memMetaText, "14.2 / 32.0 GB · Swap 12%")
 	}
 	if p.netUpText != "↑ 1.5 MB/s" || p.netDownText != "↓ 12.4 MB/s" {
 		t.Errorf("net rates = (%q, %q), want (↑ 1.5 MB/s, ↓ 12.4 MB/s)", p.netUpText, p.netDownText)
@@ -367,8 +377,8 @@ func TestPanelApplyEdgeCases(t *testing.T) {
 	if p.memPercentText != "70%" || p.memLevel != theme.LoadWarning || p.memHeroColor != theme.LoadWarningColor {
 		t.Errorf("69.6%% mem = (%q, %v, %v), want warning", p.memPercentText, p.memLevel, p.memHeroColor)
 	}
-	if p.swapPercentText != "Swap 100%" {
-		t.Errorf("+Inf swapPercentText = %q, want %q", p.swapPercentText, "Swap 100%")
+	if p.memMetaText != "0 / 0 B · Swap 100%" {
+		t.Errorf("+Inf memMetaText = %q, want %q", p.memMetaText, "0 / 0 B · Swap 100%")
 	}
 	if p.netIPText != i18n.EN.Offline || p.netStatusText != i18n.EN.Offline {
 		t.Errorf("offline net = (%q, %q), want Offline", p.netIPText, p.netStatusText)
@@ -516,9 +526,10 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	assertTextsPresent(t, session,
 		"Murmur",
 		"Up 3d 04h 12m",
-		"All", "CPU", "Mem", "Net", "Disk",
+		"All", "CPU", "GPU", "Mem", "Net", "Disk",
 		"8 cores", "42%",
-		"Memory", "44%", "14.2 of 32.0 GB", "Swap 12%",
+		"5888C", "NVIDIA GeForce RTX 4070", "37%", "VRAM 33%", "4.0 / 12.0 GB",
+		"Memory", "44%", "14.2 / 32.0 GB · Swap 12%",
 		"Network", "↓ 12.4 MB/s", "↑ 1.5 MB/s", "192.168.1.42", "en0",
 		"Disk", "75%", "128.0 GB free", "R 45.2 MB/s", "W 840 KB/s",
 	)
@@ -526,6 +537,10 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	memBar, ok := session.AccessByRole(gfx.RoleProgressBar, "Memory Usage")
 	if !ok || !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
 		t.Fatalf("Memory Usage progress bar = (%+v, ok=%v), want ~44.4", memBar, ok)
+	}
+	vramBarAll, ok := session.AccessByRole(gfx.RoleProgressBar, i18n.EN.ProgressVRAMUsage)
+	if !ok || !vramBarAll.Range.Set || math.Abs(vramBarAll.Range.Now-33.33) > 0.5 {
+		t.Fatalf("TabAll VRAM Usage progress bar = (%+v, ok=%v), want ~33.3", vramBarAll, ok)
 	}
 	diskBarAll, ok := session.AccessByRole(gfx.RoleProgressBar, "Disk Usage")
 	if !ok || !diskBarAll.Range.Set || math.Abs(diskBarAll.Range.Now-75.0) > 0.5 {
@@ -773,7 +788,7 @@ func TestPanelHeadlessZeroAndOfflineSnapshot(t *testing.T) {
 		t.Fatalf("Paint(TabAll): %v", err)
 	}
 	assertTextsPresent(t, session,
-		"Murmur", "Up 0m", "0%", "0 of 0 B", "Swap 0%",
+		"Murmur", "Up 0m", "0%", "0 / 0 B · Swap 0%",
 		"↓ 0 B/s", "↑ 0 B/s", "Offline", "0 B free", "R 0 B/s", "W 0 B/s",
 	)
 }
@@ -991,17 +1006,17 @@ func TestPanelCoreBarFillHeight(t *testing.T) {
 		{name: "negative", pct: -10, want: 0},
 		{name: "nan", pct: float32(math.NaN()), want: 0},
 		{name: "tiny non-zero floors to min", pct: 1, want: coreBarMinFill},
-		{name: "half", pct: 50, want: coreBarHeight / 2},
-		{name: "full", pct: 100, want: coreBarHeight},
-		{name: "over 100 clamps", pct: 150, want: coreBarHeight},
+		{name: "half", pct: 50, want: coreBarOverviewHeight / 2},
+		{name: "full", pct: 100, want: coreBarOverviewHeight},
+		{name: "over 100 clamps", pct: 150, want: coreBarOverviewHeight},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := coreBarFillHeight(tt.pct, coreBarHeight)
+			got := coreBarFillHeight(tt.pct, coreBarOverviewHeight)
 			if math.Abs(float64(got-tt.want)) > 1e-4 {
-				t.Errorf("coreBarFillHeight(%v, %v) = %v, want %v", tt.pct, coreBarHeight, got, tt.want)
+				t.Errorf("coreBarFillHeight(%v, %v) = %v, want %v", tt.pct, coreBarOverviewHeight, got, tt.want)
 			}
 		})
 	}
@@ -1602,12 +1617,15 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 	snap := sampleSnapshot()
 	p.ApplyHistories(&snap, hist)
 
-	// Overview GPU tile click jumps to TabGPU.
+	// Overview GPU tile exposes accessible VRAM ProgressBar AND clicking still jumps to TabGPU.
 	if err := session.Frame(); err != nil {
 		t.Fatalf("overview Frame(): %v", err)
 	}
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("overview layout not clean: %v", err)
+	}
+	if vramBar, ok := session.AccessByRole(gfx.RoleProgressBar, i18n.EN.ProgressVRAMUsage); !ok || !vramBar.Range.Set || math.Abs(vramBar.Range.Now-33.33) > 0.5 {
+		t.Fatalf("TabAll VRAM ProgressBar = (%+v, ok=%v), want ~33.3", vramBar, ok)
 	}
 	if err := session.ClickLabel(i18n.EN.OpenGPUTab); err != nil {
 		t.Fatalf("ClickLabel(OpenGPUTab): %v", err)
@@ -1627,6 +1645,9 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 		}
 		if err := session.Expect("named"); err != nil {
 			t.Fatalf("TabGPU multi-GPU %s named check failed: %v", cat.Code, err)
+		}
+		if vramBar, ok := session.AccessByRole(gfx.RoleProgressBar, cat.ProgressVRAMUsage); !ok || !vramBar.Range.Set || math.Abs(vramBar.Range.Now-33.33) > 0.5 {
+			t.Fatalf("TabGPU %s VRAM ProgressBar = (%+v, ok=%v), want ~33.3", cat.Code, vramBar, ok)
 		}
 		assertTextsPresent(t, session, cat.MetricGPU, "36.5%", "NVIDIA GeForce RTX 4070", "4.0 / 12.0 GB", cat.RowSharedMemory)
 	}
@@ -1652,8 +1673,14 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 				VRAMUsedBytes:   765 * (1 << 20),
 				VRAMTotalBytes:  0,
 				SharedUsedBytes: 9 * (1 << 30),
-				IsDiscrete:      false,
-				Valid:           true,
+				CoreCount:       20,
+				Engines: [collector.MaxGPUEngines]collector.GPUEngineUsage{
+					{Kind: collector.GPUEngineRenderer, UtilPercent: 18},
+					{Kind: collector.GPUEngineTiler, UtilPercent: 7},
+				},
+				EngineCount: 2,
+				IsDiscrete:  false,
+				Valid:       true,
 			},
 		},
 		Count:       1,
@@ -1668,7 +1695,27 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("TabGPU unified layout not clean: %v", err)
 	}
-	assertTextsPresent(t, session, "Apple M5 Pro", "18.2%", i18n.EN.RowGPUMemory, i18n.EN.RowSharedMemory)
+	assertTextsPresent(t, session, "Apple M5 Pro", "20 cores", "18.2%", "Render", "Tiler", i18n.EN.RowUnifiedGPUMem)
+	if session.HasText(i18n.EN.RowDedicatedVRAM) {
+		t.Errorf("unified GPU tab unexpectedly rendered %q", i18n.EN.RowDedicatedVRAM)
+	}
+	if session.HasText(i18n.EN.RowSharedMemory) {
+		t.Errorf("unified GPU tab unexpectedly rendered misleading %q row", i18n.EN.RowSharedMemory)
+	}
+	if _, ok := session.AccessByRole(gfx.RoleProgressBar, i18n.EN.ProgressVRAMUsage); ok {
+		t.Errorf("unified GPU tab unexpectedly rendered VRAM ProgressBar")
+	}
+
+	// Switch to TabAll with Apple Silicon unified GPU and verify overview row.
+	p.SetTab(TabAll)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("TabAll unified Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabAll unified layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session, "20C", "Apple M5 Pro", "Render", "Tiler", i18n.EN.RowUnifiedGPUMem)
+	p.SetTab(TabGPU)
 
 	// Unavailable GPU placeholder in EN & ZH.
 	unavailSnap := sampleSnapshot()
@@ -1686,19 +1733,171 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 	}
 }
 
+func sampleGPUProcesses() collector.ProcessSnapshot {
+	const gib = uint64(1) << 30
+	const mib = uint64(1) << 20
+	ps := sampleProcesses()
+	ps.GPUSupported = true
+	ps.TopGPUCount = 5
+	ps.TopGPU = [collector.MaxTopProcesses]collector.ProcessEntry{
+		{PID: 1001, Name: "Cyberpunk2077.exe", VRAMBytes: 6*gib + 400*mib},
+		{PID: 1002, Name: "dwm.exe", VRAMBytes: 720 * mib},
+		{PID: 1003, Name: "chrome.exe", VRAMBytes: 512 * mib},
+		{PID: 1004, Name: "obs64.exe", VRAMBytes: 380 * mib},
+		{PID: 1005, Name: "Code.exe", VRAMBytes: 210 * mib},
+	}
+	return ps
+}
+
+func TestPanelGPUTab_WindowsVRAMProcessesAndOverflow_ENAndZH(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	p.SetOpen(true)
+	hist := sampleHistories()
+	snap := sampleSnapshot()
+	ps := sampleGPUProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.SetTab(TabGPU)
+
+	// First ApplyProcesses on TabGPU reports changed=true, repeat reports false.
+	if !p.ApplyProcesses(&ps) {
+		t.Fatal("first ApplyProcesses on TabGPU = false, want true")
+	}
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("unchanged ApplyProcesses on TabGPU = true, want false")
+	}
+	// Mutating only TopCPU must not trigger TabGPU repaint.
+	cpuOnly := ps
+	cpuOnly.TopCPU[0].CPUPercent = 99.0
+	if p.ApplyProcesses(&cpuOnly) {
+		t.Fatal("TopCPU-only update on TabGPU = true, want false")
+	}
+	// Mutating TopGPU triggers repaint once.
+	gpuUpdated := cpuOnly
+	gpuUpdated.TopGPU[0].VRAMBytes += 256 << 20
+	if !p.ApplyProcesses(&gpuUpdated) {
+		t.Fatal("TopGPU update on TabGPU = false, want true")
+	}
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		p.SetCatalog(cat)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s Frame(): %v", cat.Code, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s layout not clean: %v", cat.Code, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s controls not named: %v", cat.Code, err)
+		}
+		assertTextsPresent(t, session,
+			cat.MetricGPU,
+			cat.GPUEngine3D, cat.GPUEngineCompute, cat.GPUEngineDecode, cat.GPUEngineCopy,
+			cat.RowDedicatedVRAM, "33%",
+			cat.SectionTopVRAMProcesses, cat.ProcessUnitVRAM,
+			"Cyberpunk2077.exe", "dwm.exe", "Code.exe",
+		)
+	}
+
+	// ClearProcesses clears GPU process cache cleanly.
+	p.ClearProcesses()
+	if p.gpuProcSupported || p.gpuProcCount != 0 {
+		t.Fatalf("ClearProcesses left GPU procs: supported=%v count=%d", p.gpuProcSupported, p.gpuProcCount)
+	}
+}
+
+func TestPanelHeadlessWorstCaseOverflow_TabAllBatteryAndTabGPUUnifiedProcs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("TabAll_Battery_32Cores_4Engines_DedicatedVRAM", func(t *testing.T) {
+		t.Parallel()
+		p := New(Actions{})
+		p.SetOpen(true)
+		hist := sampleHistories()
+		snap := sampleSnapshot()
+		cores := make([]float32, 32)
+		for i := range cores {
+			cores[i] = float32((i * 11) % 100)
+		}
+		snap.CPU.SetCores(cores)
+		snap.Battery = collector.BatteryMetrics{
+			Present:          true,
+			Discharging:      true,
+			Percent:          64,
+			RemainingSeconds: 4*3600 + 20*60,
+			PowerMilliwatts:  14200,
+			HasPowerRate:     true,
+		}
+		p.ApplyHistories(&snap, hist)
+
+		session := openHeadlessPanel(t, p, nil, nil, nil)
+		for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+			p.SetCatalog(cat)
+			if err := session.Frame(); err != nil {
+				t.Fatalf("TabAll worst-case %s Frame(): %v", cat.Code, err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("TabAll worst-case %s layout not clean: %v", cat.Code, err)
+			}
+			if err := session.Expect("named"); err != nil {
+				t.Fatalf("TabAll worst-case %s controls not named: %v", cat.Code, err)
+			}
+		}
+	})
+
+	t.Run("TabGPU_ZeroDedicatedVRAM_GPUSupported_5Procs", func(t *testing.T) {
+		t.Parallel()
+		p := New(Actions{})
+		p.SetOpen(true)
+		p.SetTab(TabGPU)
+		hist := sampleHistories()
+		snap := sampleSnapshot()
+		snap.GPU.Adapters[0].VRAMTotalBytes = 0
+		snap.GPU.Adapters[0].VRAMUsedBytes = 2 * (1 << 30)
+		snap.GPU.Adapters[0].IsDiscrete = false
+		ps := sampleGPUProcesses()
+		p.ApplyHistories(&snap, hist)
+		p.ApplyProcesses(&ps)
+
+		session := openHeadlessPanel(t, p, nil, nil, nil)
+		for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+			p.SetCatalog(cat)
+			if err := session.Frame(); err != nil {
+				t.Fatalf("TabGPU zero-VRAM+5procs %s Frame(): %v", cat.Code, err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("TabGPU zero-VRAM+5procs %s layout not clean: %v", cat.Code, err)
+			}
+			if err := session.Expect("named"); err != nil {
+				t.Fatalf("TabGPU zero-VRAM+5procs %s controls not named: %v", cat.Code, err)
+			}
+			if session.HasText(cat.RowSharedMemory) {
+				t.Errorf("TabGPU zero-VRAM %s unexpectedly rendered %q", cat.Code, cat.RowSharedMemory)
+			}
+		}
+	})
+}
+
 func TestPanelGPUTab_SteadyStateZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
 	p.SetTab(TabGPU)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	ps := sampleGPUProcesses()
 	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	applyAllocs := testing.AllocsPerRun(500, func() {
 		p.ApplyHistories(&snap, hist)
+		if p.ApplyProcesses(&ps) {
+			t.Fatal("unchanged ApplyProcesses on TabGPU returned true")
+		}
 	})
 	if applyAllocs != 0 {
-		t.Fatalf("TabGPU ApplyHistories allocated %.2f allocs/op, want 0", applyAllocs)
+		t.Fatalf("TabGPU ApplyHistories+ApplyProcesses allocated %.2f allocs/op, want 0", applyAllocs)
 	}
 
 	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)

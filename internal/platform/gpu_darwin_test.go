@@ -20,6 +20,7 @@ func TestParseDarwinIORegGPU_AppleSilicon(t *testing.T) {
 		`    {`,
 		`      "IOMatchedAtBoot" = Yes`,
 		`      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=10126508032,"Tiler Utilization %"=3,"Renderer Utilization %"=7,"Device Utilization %"=5,"In use system memory"=765558784}`,
+		`      "gpu-core-count" = 20`,
 		`      "model" = "Apple M5 Pro"`,
 		`      "IOClass" = "AGXAcceleratorG17X"`,
 		`      ` + hugeLegend,
@@ -48,6 +49,14 @@ func TestParseDarwinIORegGPU_AppleSilicon(t *testing.T) {
 	}
 	if a.SharedUsedBytes != 10126508032 {
 		t.Errorf("SharedUsedBytes = %d, want 10126508032", a.SharedUsedBytes)
+	}
+	if a.CoreCount != 20 {
+		t.Errorf("CoreCount = %d, want 20", a.CoreCount)
+	}
+	if a.EngineCount != 2 ||
+		a.Engines[0] != (GPUEngineUsage{Kind: GPUEngineRenderer, UtilPercent: 7}) ||
+		a.Engines[1] != (GPUEngineUsage{Kind: GPUEngineTiler, UtilPercent: 3}) {
+		t.Errorf("Engines = (count=%d, %+v), want [(Renderer,7), (Tiler,3)]", a.EngineCount, a.Engines[:a.EngineCount])
 	}
 	if a.IsDiscrete {
 		t.Error("IsDiscrete = true, want false for Apple Silicon unified memory")

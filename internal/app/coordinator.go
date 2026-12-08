@@ -929,7 +929,13 @@ func (c *Coordinator) syncProcessSampling(triggerImmediate bool) {
 	if c.sampler == nil {
 		return
 	}
-	enabled := c.panelView != nil && c.panelView.Open() && c.panelView.Tab().NeedsProcesses()
+	panelOpen := c.panelView != nil && c.panelView.Open()
+	tab := panel.TabAll
+	if panelOpen {
+		tab = c.panelView.Tab()
+	}
+	enabled := panelOpen && tab.NeedsProcesses()
+	c.sampler.SetGPUProcessSampling(enabled && tab == panel.TabGPU)
 	c.sampler.SetProcessSampling(enabled)
 	if enabled && triggerImmediate {
 		c.sampler.TriggerProcessSample()
@@ -1332,6 +1338,9 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 		}
 		if c.sampler != nil {
 			c.sampler.SetPinnedGPU(next.PinnedGPU)
+			if c.panelView != nil && c.panelView.Open() && c.panelView.Tab() == panel.TabGPU {
+				c.sampler.TriggerProcessSample()
+			}
 		}
 	}
 
@@ -1485,6 +1494,9 @@ func (c *Coordinator) onPanelSelectGPU(id string) {
 	}
 	if c.sampler != nil {
 		c.sampler.SetPinnedGPU(c.cfg.PinnedGPU)
+		if c.panelView != nil && c.panelView.Open() && c.panelView.Tab() == panel.TabGPU {
+			c.sampler.TriggerProcessSample()
+		}
 	}
 	if c.settingsView != nil {
 		c.settingsView.SetConfig(c.cfg)

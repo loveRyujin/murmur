@@ -100,16 +100,28 @@ type Catalog struct {
 	BatteryRemainingLabel string
 
 	// GPU detail labels and status text.
-	SectionGPUDetails string
-	RowGPUAdapter     string
-	RowVRAM           string
-	RowGPUMemory      string
-	RowSharedMemory   string
-	GPUUnavailable    string
-	GPUAuto           string
-	GPUDiscrete       string
-	GPUIntegrated     string
-	GPUUnifiedMemory  string
+	SectionGPUDetails       string
+	RowGPUAdapter           string
+	RowVRAM                 string
+	RowDedicatedVRAM        string
+	RowGPUMemory            string
+	RowUnifiedGPUMem        string
+	RowSharedMemory         string
+	VRAMShortLabel          string
+	GPUUnavailable          string
+	GPUAuto                 string
+	GPUDiscrete             string
+	GPUIntegrated           string
+	GPUUnifiedMemory        string
+	GPUUnifiedShort         string
+	GPUEngine3D             string
+	GPUEngineCompute        string
+	GPUEngineDecode         string
+	GPUEngineCopy           string
+	GPUEngineRender         string
+	GPUEngineTiler          string
+	SectionTopVRAMProcesses string
+	ProcessUnitVRAM         string
 
 	// Details panel sections, detail rows, and top-process states.
 	SectionConnection    string
@@ -245,16 +257,28 @@ var enCatalog = Catalog{
 	BatteryFull:           "Full",
 	BatteryRemainingLabel: "left",
 
-	SectionGPUDetails: "Graphics",
-	RowGPUAdapter:     "Adapter",
-	RowVRAM:           "VRAM",
-	RowGPUMemory:      "GPU Memory",
-	RowSharedMemory:   "Shared Memory",
-	GPUUnavailable:    "No supported GPU detected",
-	GPUAuto:           "Auto",
-	GPUDiscrete:       "Discrete",
-	GPUIntegrated:     "Integrated",
-	GPUUnifiedMemory:  "Unified",
+	SectionGPUDetails:       "Graphics",
+	RowGPUAdapter:           "Adapter",
+	RowVRAM:                 "VRAM",
+	RowDedicatedVRAM:        "Dedicated VRAM",
+	RowGPUMemory:            "GPU Memory",
+	RowUnifiedGPUMem:        "Active Unified",
+	RowSharedMemory:         "Shared Memory",
+	VRAMShortLabel:          "VRAM",
+	GPUUnavailable:          "No supported GPU detected",
+	GPUAuto:                 "Auto",
+	GPUDiscrete:             "Discrete",
+	GPUIntegrated:           "Integrated",
+	GPUUnifiedMemory:        "Unified",
+	GPUUnifiedShort:         "Unified",
+	GPUEngine3D:             "3D",
+	GPUEngineCompute:        "Compute",
+	GPUEngineDecode:         "Decode",
+	GPUEngineCopy:           "Copy",
+	GPUEngineRender:         "Render",
+	GPUEngineTiler:          "Tiler",
+	SectionTopVRAMProcesses: "Top VRAM Processes",
+	ProcessUnitVRAM:         "VRAM",
 
 	SectionConnection:    "Connection",
 	RowLANAddress:        "LAN Address",
@@ -388,16 +412,28 @@ var zhCatalog = Catalog{
 	BatteryFull:           "已充满",
 	BatteryRemainingLabel: "剩余",
 
-	SectionGPUDetails: "显卡详情",
-	RowGPUAdapter:     "显卡",
-	RowVRAM:           "显存",
-	RowGPUMemory:      "GPU 内存",
-	RowSharedMemory:   "共享显存",
-	GPUUnavailable:    "未检测到受支持的显卡",
-	GPUAuto:           "自动",
-	GPUDiscrete:       "独显",
-	GPUIntegrated:     "集显",
-	GPUUnifiedMemory:  "统一内存",
+	SectionGPUDetails:       "显卡详情",
+	RowGPUAdapter:           "显卡",
+	RowVRAM:                 "显存",
+	RowDedicatedVRAM:        "专用显存",
+	RowGPUMemory:            "GPU 内存",
+	RowUnifiedGPUMem:        "统一内存活跃",
+	RowSharedMemory:         "共享显存",
+	VRAMShortLabel:          "显存",
+	GPUUnavailable:          "未检测到受支持的显卡",
+	GPUAuto:                 "自动",
+	GPUDiscrete:             "独显",
+	GPUIntegrated:           "集显",
+	GPUUnifiedMemory:        "统一内存",
+	GPUUnifiedShort:         "统一",
+	GPUEngine3D:             "3D",
+	GPUEngineCompute:        "计算",
+	GPUEngineDecode:         "解码",
+	GPUEngineCopy:           "拷贝",
+	GPUEngineRender:         "渲染",
+	GPUEngineTiler:          "几何",
+	SectionTopVRAMProcesses: "显存占用最高",
+	ProcessUnitVRAM:         "VRAM",
 
 	SectionConnection:    "连接信息",
 	RowLANAddress:        "局域网 IP",

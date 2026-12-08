@@ -9,6 +9,10 @@ import (
 
 type stubProcessSampler struct{}
 
+func platformSupportsGPUProcessMemory() bool {
+	return false
+}
+
 func newPlatformProcessSampler() ProcessSampler {
 	return stubProcessSampler{}
 }

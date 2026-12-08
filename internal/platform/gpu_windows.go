@@ -69,6 +69,7 @@ var (
 	procNVMLDeviceGetPciInfoV2        = nvmlDLL.NewProc("nvmlDeviceGetPciInfo_v2")
 	procNVMLDeviceGetPciInfo          = nvmlDLL.NewProc("nvmlDeviceGetPciInfo")
 	procNVMLDeviceGetName             = nvmlDLL.NewProc("nvmlDeviceGetName")
+	procNVMLDeviceGetNumGpuCores      = nvmlDLL.NewProc("nvmlDeviceGetNumGpuCores")
 	procNVMLDeviceGetUtilizationRates = nvmlDLL.NewProc("nvmlDeviceGetUtilizationRates")
 	procNVMLDeviceGetMemoryInfo       = nvmlDLL.NewProc("nvmlDeviceGetMemoryInfo")
 
@@ -392,6 +393,7 @@ type cachedDXGIAdapter struct {
 	deviceID       uint32
 	subSysID       uint32
 	vramTotalBytes uint64
+	coreCount      uint32
 	isDiscrete     bool
 	adapter3       *iDXGIAdapter3
 	nvmlHandle     uintptr
@@ -414,6 +416,7 @@ type windowsGPUReader struct {
 	pdhBuf              []uint64 // 8-byte aligned reusable buffer for PdhGetFormattedCounterArrayW
 	pdhEngineSum        map[pdhEngineKey]float64
 	pdhLUIDUtil         map[uint64]float32
+	pdhLUIDEngines      map[uint64][MaxGPUEngines]float32
 	pdhDedicatedBytes   map[uint64]uint64
 	pdhSharedBytes      map[uint64]uint64
 	pdhHasDedicated     map[uint64]bool
@@ -436,6 +439,7 @@ func newPlatformGPUReader() GPUReader {
 	return &windowsGPUReader{
 		pdhEngineSum:      make(map[pdhEngineKey]float64, 32),
 		pdhLUIDUtil:       make(map[uint64]float32, MaxGPUs),
+		pdhLUIDEngines:    make(map[uint64][MaxGPUEngines]float32, MaxGPUs),
 		pdhDedicatedBytes: make(map[uint64]uint64, MaxGPUs),
 		pdhSharedBytes:    make(map[uint64]uint64, MaxGPUs),
 		pdhHasDedicated:   make(map[uint64]bool, MaxGPUs),
@@ -539,6 +543,21 @@ func (r *windowsGPUReader) Sample(ctx context.Context) ([]GPUAdapterStatus, erro
 			}
 		}
 
+		var (
+			engines     [MaxGPUEngines]GPUEngineUsage
+			engineCount uint8
+		)
+		if r.pdhPrimed && r.pdhCounter != 0 {
+			vals := r.pdhLUIDEngines[a.luid]
+			engines = [MaxGPUEngines]GPUEngineUsage{
+				{Kind: GPUEngine3D, UtilPercent: clampGPUPercent(vals[0])},
+				{Kind: GPUEngineCompute, UtilPercent: clampGPUPercent(vals[1])},
+				{Kind: GPUEngineDecode, UtilPercent: clampGPUPercent(vals[2])},
+				{Kind: GPUEngineCopy, UtilPercent: clampGPUPercent(vals[3])},
+			}
+			engineCount = MaxGPUEngines
+		}
+
 		r.resultScratch = append(r.resultScratch, GPUAdapterStatus{
 			ID:              a.id,
 			Name:            a.name,
@@ -546,6 +565,9 @@ func (r *windowsGPUReader) Sample(ctx context.Context) ([]GPUAdapterStatus, erro
 			VRAMUsedBytes:   vramUsed,
 			VRAMTotalBytes:  vramTotal,
 			SharedUsedBytes: sharedUsed,
+			CoreCount:       a.coreCount,
+			Engines:         engines,
+			EngineCount:     engineCount,
 			IsDiscrete:      a.isDiscrete,
 			Valid:           true,
 		})
@@ -776,6 +798,7 @@ func addPDHEnglishCounter(query uintptr, path string) uintptr {
 
 func (r *windowsGPUReader) samplePDHLocked() {
 	clear(r.pdhLUIDUtil)
+	clear(r.pdhLUIDEngines)
 	clear(r.pdhDedicatedBytes)
 	clear(r.pdhSharedBytes)
 	clear(r.pdhHasDedicated)
@@ -825,24 +848,15 @@ func (r *windowsGPUReader) samplePDHLocked() {
 		if item.FmtValue.CStatus != pdhCStatusValidData && item.FmtValue.CStatus != pdhCStatusNewData {
 			continue
 		}
-		val := item.FmtValue.DoubleValue
-		if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
-			continue
-		}
 		key, ok := parsePDHGPUEngineKeyUTF16(utf16PtrToSlice(item.Name, r.pdhBuf))
 		if !ok {
 			continue
 		}
-		r.pdhEngineSum[key] += val
+		accumulatePDHEngineSample(r.pdhEngineSum, key, item.FmtValue.DoubleValue)
 	}
 	runtime.KeepAlive(r.pdhBuf)
 
-	for key, sum := range r.pdhEngineSum {
-		pct := clampGPUPercent(float32(sum))
-		if cur, exists := r.pdhLUIDUtil[key.luid]; !exists || pct > cur {
-			r.pdhLUIDUtil[key.luid] = pct
-		}
-	}
+	finalizePDHEngineStats(r.pdhEngineSum, r.pdhLUIDUtil, r.pdhLUIDEngines)
 }
 
 func (r *windowsGPUReader) readPDHMemoryCounterLocked(
@@ -917,18 +931,23 @@ func utf16PtrToSlice(p *uint16, buf []uint64) []uint16 {
 }
 
 func (r *windowsGPUReader) readPDHCounterArrayLocked(counter uintptr, format uint32) uint32 {
+	return readPDHCounterArray(counter, format, &r.pdhBuf)
+}
+
+func readPDHCounterArray(counter uintptr, format uint32, pdhBuf *[]uint64) uint32 {
+	buf := *pdhBuf
 	var bufSize uint32
 	var itemCount uint32
 	var st uintptr
-	if len(r.pdhBuf) > 0 {
-		bufSize = uint32(len(r.pdhBuf) * 8)
+	if len(buf) > 0 {
+		bufSize = uint32(len(buf) * 8)
 		st, _, _ = syscall.SyscallN(
 			procPdhGetFormattedCounterArrayW.Addr(),
 			counter,
 			uintptr(format),
 			uintptr(unsafe.Pointer(&bufSize)),
 			uintptr(unsafe.Pointer(&itemCount)),
-			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
+			uintptr(unsafe.Pointer(&buf[0])),
 		)
 	} else {
 		st, _, _ = syscall.SyscallN(
@@ -946,12 +965,13 @@ func (r *windowsGPUReader) readPDHCounterArrayLocked(counter uintptr, format uin
 			return 0
 		}
 		words := (int(bufSize) + 7) / 8
-		if cap(r.pdhBuf) >= words {
-			r.pdhBuf = r.pdhBuf[:words]
+		if cap(buf) >= words {
+			buf = buf[:words]
 		} else {
-			r.pdhBuf = make([]uint64, words)
+			buf = make([]uint64, words)
 		}
-		bufSize = uint32(len(r.pdhBuf) * 8)
+		*pdhBuf = buf
+		bufSize = uint32(len(buf) * 8)
 		itemCount = 0
 		st, _, _ = syscall.SyscallN(
 			procPdhGetFormattedCounterArrayW.Addr(),
@@ -959,7 +979,7 @@ func (r *windowsGPUReader) readPDHCounterArrayLocked(counter uintptr, format uin
 			uintptr(format),
 			uintptr(unsafe.Pointer(&bufSize)),
 			uintptr(unsafe.Pointer(&itemCount)),
-			uintptr(unsafe.Pointer(&r.pdhBuf[0])),
+			uintptr(unsafe.Pointer(&buf[0])),
 		)
 	}
 
@@ -982,6 +1002,7 @@ func (r *windowsGPUReader) releasePDHLocked() {
 	r.pdhPrimed = false
 	r.pdhBuf = nil
 	clear(r.pdhLUIDUtil)
+	clear(r.pdhLUIDEngines)
 	clear(r.pdhDedicatedBytes)
 	clear(r.pdhSharedBytes)
 	clear(r.pdhHasDedicated)
@@ -1125,10 +1146,23 @@ func (r *windowsGPUReader) ensureNVMLLocked() bool {
 		}
 	}
 
+	hasNumGpuCores := procNVMLDeviceGetNumGpuCores.Find() == nil
 	matched := matchNVMLDevices(dxgiIDs, nvmlDevs)
 	for i, nvmlIdx := range matched {
 		if nvmlIdx >= 0 && nvmlIdx < len(handles) {
-			r.adapters[i].nvmlHandle = handles[nvmlIdx]
+			handle := handles[nvmlIdx]
+			r.adapters[i].nvmlHandle = handle
+			if hasNumGpuCores && r.adapters[i].coreCount == 0 {
+				var cores uint32
+				st, _, _ := syscall.SyscallN(
+					procNVMLDeviceGetNumGpuCores.Addr(),
+					handle,
+					uintptr(unsafe.Pointer(&cores)),
+				)
+				if uint32(st) == nvmlSuccess && cores > 0 {
+					r.adapters[i].coreCount = cores
+				}
+			}
 		}
 	}
 	return true

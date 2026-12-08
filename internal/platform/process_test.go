@@ -357,3 +357,82 @@ func TestNewProcessSamplerContextCancelAndSmoke(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportsGPUProcessMemory(t *testing.T) {
+	t.Parallel()
+
+	want := runtime.GOOS == "windows"
+	if got := SupportsGPUProcessMemory(); got != want {
+		t.Fatalf("SupportsGPUProcessMemory() = %v, want %v on %s", got, want, runtime.GOOS)
+	}
+}
+
+func TestAggregatePDHGPUProcessMemoryAndRanking(t *testing.T) {
+	t.Parallel()
+
+	const (
+		luidDiscrete   = uint64(0x0000000000012345)
+		luidIntegrated = uint64(0x000000000000beef)
+		mib            = uint64(1) << 20
+	)
+	samples := []pdhGPUProcessMemorySample{
+		// dwm.exe (PID 100) across two partitions on discrete GPU -> summed 600 MiB.
+		{InstanceName: "pid_100_luid_0x00000000_0x00012345_phys_0_part_0", Bytes: 400 * mib},
+		{InstanceName: "pid_100_luid_0x00000000_0x00012345_phys_0_part_1", Bytes: 200 * mib},
+		// game.exe (PID 200) on discrete GPU -> 2048 MiB.
+		{InstanceName: "pid_200_luid_0x00000000_0x00012345_phys_0", Bytes: 2048 * mib},
+		// browser.exe (PID 300) on integrated GPU -> 1024 MiB.
+		{InstanceName: "pid_300_luid_0x00000000_0x0000beef_phys_0", Bytes: 1024 * mib},
+		// zero-byte reading ignored.
+		{InstanceName: "pid_400_luid_0x00000000_0x00012345_phys_0", Bytes: 0},
+		// exited PID without name ignored by selector.
+		{InstanceName: "pid_999_luid_0x00000000_0x00012345_phys_0", Bytes: 4096 * mib},
+	}
+	pidNames := map[uint32]string{
+		100: "dwm.exe",
+		200: "game.exe",
+		300: "browser.exe",
+		400: "idle.exe",
+	}
+
+	// Filtered to discrete GPU LUID: only game.exe (2048M) and dwm.exe (600M).
+	pidVRAM := make(map[uint32]uint64, 8)
+	aggregatePDHGPUProcessMemory(samples, luidDiscrete, pidVRAM)
+	var sel topProcessesSelector
+	selectTopGPUProcesses(pidVRAM, pidNames, &sel)
+	snap := sel.snapshotWithGPU(time.Unix(100, 0), true, true)
+	if !snap.GPUSupported || snap.TopGPUCount != 2 {
+		t.Fatalf("filtered GPU snapshot = (supported=%v count=%d), want (true, 2)", snap.GPUSupported, snap.TopGPUCount)
+	}
+	if snap.TopGPU[0].Name != "game.exe" || snap.TopGPU[0].VRAMBytes != 2048*mib {
+		t.Errorf("TopGPU[0] = %+v, want game.exe 2048 MiB", snap.TopGPU[0])
+	}
+	if snap.TopGPU[1].Name != "dwm.exe" || snap.TopGPU[1].VRAMBytes != 600*mib {
+		t.Errorf("TopGPU[1] = %+v, want dwm.exe 600 MiB", snap.TopGPU[1])
+	}
+
+	// Unfiltered (targetLUID == 0): includes browser.exe on integrated GPU.
+	aggregatePDHGPUProcessMemory(samples, 0, pidVRAM)
+	var allSel topProcessesSelector
+	selectTopGPUProcesses(pidVRAM, pidNames, &allSel)
+	allSnap := allSel.snapshotWithGPU(time.Unix(100, 0), true, true)
+	if allSnap.TopGPUCount != 3 || allSnap.TopGPU[1].Name != "browser.exe" || allSnap.TopGPU[1].VRAMBytes != 1024*mib {
+		t.Fatalf("unfiltered TopGPU = (count=%d, rows=%+v), want 3 rows with browser.exe #2", allSnap.TopGPUCount, allSnap.TopGPU[:allSnap.TopGPUCount])
+	}
+}
+
+func TestAddPDHGPUProcessVRAM_SaturationAndGuards(t *testing.T) {
+	t.Parallel()
+
+	dst := make(map[uint32]uint64, 4)
+	addPDHGPUProcessVRAM(dst, 0, 0x1, 100, 0)                  // pid 0 ignored
+	addPDHGPUProcessVRAM(dst, math.MaxInt32+1, 0x1, 100, 0)    // pid > MaxInt32 ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x1, 0, 0)                   // 0 bytes ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x2, 500, 0x1)               // mismatched LUID ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x1, math.MaxUint64-10, 0x1) // accepted
+	addPDHGPUProcessVRAM(dst, 42, 0x1, 50, 0x1)                // saturates to MaxUint64
+
+	if len(dst) != 1 || dst[42] != math.MaxUint64 {
+		t.Fatalf("dst = %+v, want {42: MaxUint64}", dst)
+	}
+}

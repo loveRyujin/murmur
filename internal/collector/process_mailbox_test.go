@@ -419,3 +419,133 @@ func TestSampler_SynctestSlowProcessScanDoesNotStall1HzAndCancels(t *testing.T) 
 		wg.Wait()
 	})
 }
+
+type gpuFilterCloserProcessProvider struct {
+	mu         sync.Mutex
+	filterIDs  []string
+	closeCount int
+	snap       platform.TopProcessesSnapshot
+}
+
+func (p *gpuFilterCloserProcessProvider) SampleTopProcesses(ctx context.Context) (platform.TopProcessesSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return platform.TopProcessesSnapshot{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.snap
+	s.Timestamp = time.Now()
+	return s, nil
+}
+
+func (p *gpuFilterCloserProcessProvider) SetGPUAdapterID(id string) {
+	p.mu.Lock()
+	p.filterIDs = append(p.filterIDs, id)
+	p.mu.Unlock()
+}
+
+func (p *gpuFilterCloserProcessProvider) Close() error {
+	p.mu.Lock()
+	p.closeCount++
+	p.mu.Unlock()
+	return nil
+}
+
+func TestSampler_ForwardsGPUFilterAndClosesProcessSampler(t *testing.T) {
+	t.Parallel()
+
+	rig := newMockRig()
+	gpuReader := &stubGPUReader{
+		adapters: []platform.GPUAdapterStatus{
+			{ID: "0x0000000000012345", Name: "RTX 4070", UtilPercent: 30, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+			{ID: "0x000000000000beef", Name: "Intel UHD", UtilPercent: 5, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+		},
+	}
+	proc := &gpuFilterCloserProcessProvider{
+		snap: platform.TopProcessesSnapshot{
+			CPUReady:     true,
+			GPUSupported: true,
+			TopGPUCount:  2,
+			TopGPU: [platform.MaxTopProcesses]platform.ProcessInfo{
+				{PID: 42, Name: "game.exe", VRAMBytes: 3 << 30},
+				{PID: 10, Name: "dwm.exe", VRAMBytes: 512 << 20},
+			},
+		},
+	}
+
+	cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg.GPU = collector.NewGPUProbeWithDemandGating(gpuReader, false)
+	cfg.Process = proc
+	sampler := collector.NewSampler(cfg)
+
+	if _, err := sampler.CollectOnce(t.Context()); err != nil {
+		t.Fatalf("CollectOnce() error = %v", err)
+	}
+	// Active auto GPU (dGPU) forwarded to process sampler.
+	proc.mu.Lock()
+	gotIDs := append([]string(nil), proc.filterIDs...)
+	proc.mu.Unlock()
+	if len(gotIDs) != 1 || gotIDs[0] != "0x0000000000012345" {
+		t.Fatalf("filterIDs after initial CollectOnce = %v, want [0x0000000000012345]", gotIDs)
+	}
+
+	// Pinning integrated GPU immediately updates process filter.
+	sampler.SetPinnedGPU("0x000000000000beef")
+	// Switching back to Auto restores auto dGPU filter immediately.
+	sampler.SetPinnedGPU("")
+
+	proc.mu.Lock()
+	gotIDs = append([]string(nil), proc.filterIDs...)
+	proc.mu.Unlock()
+	wantIDs := []string{"0x0000000000012345", "0x000000000000beef", "0x0000000000012345"}
+	if len(gotIDs) != len(wantIDs) {
+		t.Fatalf("filterIDs = %v, want %v", gotIDs, wantIDs)
+	}
+	for i := range wantIDs {
+		if gotIDs[i] != wantIDs[i] {
+			t.Fatalf("filterIDs = %v, want %v", gotIDs, wantIDs)
+		}
+	}
+
+	// Verify TopGPU propagation through ProcessMailbox.
+	ctx, cancel := context.WithCancel(t.Context())
+	sampler.SetProcessSampling(true)
+	doneCh := make(chan struct{})
+	cfg2 := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg2.GPU = collector.NewGPUProbeWithDemandGating(gpuReader, false)
+	cfg2.Process = proc
+	cfg2.OnProcessSample = func(_ *collector.ProcessSnapshot) {
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	}
+	sampler2 := collector.NewSampler(cfg2)
+	sampler2.SetProcessSampling(true)
+	var wg sync.WaitGroup
+	wg.Go(func() { sampler2.Run(ctx) })
+	<-doneCh
+	var ps collector.ProcessSnapshot
+	if _, ok := sampler2.ProcessMailbox().Consume(&ps); !ok || !ps.GPUSupported || len(ps.TopGPUSlice()) != 2 {
+		t.Fatalf("ProcessMailbox TopGPU = (supported=%v len=%d), want (true, 2)", ps.GPUSupported, len(ps.TopGPUSlice()))
+	}
+	if ps.TopGPUSlice()[0].Name != "game.exe" || ps.TopGPUSlice()[0].VRAMBytes != 3<<30 {
+		t.Fatalf("TopGPU[0] = %+v, want game.exe 3 GiB", ps.TopGPUSlice()[0])
+	}
+	cancel()
+	wg.Wait()
+
+	// Sampler.Close closes process sampler exactly once (idempotent).
+	if err := sampler.Close(); err != nil {
+		t.Fatalf("first Close() error = %v", err)
+	}
+	if err := sampler.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+	proc.mu.Lock()
+	closes := proc.closeCount
+	proc.mu.Unlock()
+	if closes != 1 {
+		t.Fatalf("process sampler closeCount = %d, want 1", closes)
+	}
+}

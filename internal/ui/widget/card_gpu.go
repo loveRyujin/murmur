@@ -1,7 +1,10 @@
 package widget
 
 import (
+	"strconv"
+
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/chart"
 
@@ -12,17 +15,22 @@ import (
 	"murmur/internal/ui/theme"
 )
 
+const gpuWidgetCompactChartH float32 = 34
+
 // GPUCard renders Murmur's frameless GPU desktop widget: localized GPU title,
-// utilization percentage, 60-second [chart.AreaChartView], and compact adapter
-// name + VRAM/memory subtitle.
+// optional core count badge, utilization percentage, 60-second
+// [chart.AreaChartView], and compact adapter name + VRAM/unified memory footer.
 type GPUCard struct {
 	cardBase
 
-	available   bool
-	percentText string
-	nameText    string
-	vramText    string
-	loadLevel   theme.LoadLevel
+	available      bool
+	percentText    string
+	coresText      string
+	nameText       string
+	vramBadgeText  string
+	vramBadgeColor gfx.Color
+	vramText       string
+	loadLevel      theme.LoadLevel
 
 	lastGPU collector.GPUMetrics
 	hasGPU  bool
@@ -33,16 +41,18 @@ type GPUCard struct {
 	zeroSeries [1][]float32
 	ringSync   chartRingSync
 
-	scratch theme.Scratch
+	scratch   theme.Scratch
+	detailBuf [48]byte
 }
 
 // NewGPUCard constructs a ready-to-paint [GPUCard] with pre-bound chart series
 // and initial fallback display strings.
 func NewGPUCard() *GPUCard {
 	c := &GPUCard{
-		percentText: "—",
-		vramText:    "—",
-		loadLevel:   theme.LoadNormal,
+		percentText:    "—",
+		vramText:       "—",
+		vramBadgeColor: theme.AccentVRAM,
+		loadLevel:      theme.LoadNormal,
 	}
 	c.init()
 	cat := c.catalog()
@@ -102,9 +112,21 @@ func (c *GPUCard) PercentText() string {
 	return c.percentText
 }
 
+// CoresText returns the cached compact GPU core count label (e.g. "9728C",
+// "20核"), or "" when core count is unavailable.
+func (c *GPUCard) CoresText() string {
+	return c.coresText
+}
+
 // NameText returns the cached GPU adapter name (or localized unavailable text).
 func (c *GPUCard) NameText() string {
 	return c.nameText
+}
+
+// VRAMBadgeText returns the cached dedicated VRAM percentage badge (e.g.
+// "VRAM 31%" or "显存 31%"), or "" on unified-memory or unavailable GPUs.
+func (c *GPUCard) VRAMBadgeText() string {
+	return c.vramBadgeText
 }
 
 // VRAMText returns the cached VRAM/memory subtitle string.
@@ -148,8 +170,20 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 			c.percentText = "—"
 			changed = true
 		}
+		if c.coresText != "" {
+			c.coresText = ""
+			changed = true
+		}
 		if c.nameText != cat.GPUUnavailable {
 			c.nameText = cat.GPUUnavailable
+			changed = true
+		}
+		if c.vramBadgeText != "" {
+			c.vramBadgeText = ""
+			changed = true
+		}
+		if c.vramBadgeColor != theme.AccentVRAM {
+			c.vramBadgeColor = theme.AccentVRAM
 			changed = true
 		}
 		if c.vramText != "—" {
@@ -182,6 +216,17 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 		changed = true
 	}
 
+	var nextCores string
+	if active.CoreCount > 0 {
+		buf := strconv.AppendUint(c.detailBuf[:0], uint64(active.CoreCount), 10)
+		buf = append(buf, cat.WidgetCoreUnit...)
+		nextCores = theme.StringIfChanged(c.coresText, buf)
+	}
+	if nextCores != c.coresText {
+		c.coresText = nextCores
+		changed = true
+	}
+
 	nextName := active.Name
 	if nextName == "" {
 		nextName = active.ID
@@ -191,14 +236,43 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 		changed = true
 	}
 
-	var nextVRAM string
+	var (
+		nextVRAM       string
+		nextBadge      string
+		nextBadgeColor = theme.AccentVRAM
+	)
 	switch {
 	case active.VRAMTotalBytes > 0:
+		vramPct := collector.ClampPercent(float32((float64(active.VRAMUsedBytes) * 100.0) / float64(active.VRAMTotalBytes)))
+		vramLevel := theme.LevelForDisplayed(vramPct, 0)
+		switch vramLevel {
+		case theme.LoadWarning:
+			nextBadgeColor = theme.LoadWarningColor
+		case theme.LoadCritical:
+			nextBadgeColor = theme.LoadCriticalColor
+		default:
+			nextBadgeColor = theme.AccentVRAM
+		}
+		buf := append(c.detailBuf[:0], cat.VRAMShortLabel...)
+		buf = append(buf, ' ')
+		buf = theme.AppendPercent(buf, vramPct, 0)
+		nextBadge = theme.StringIfChanged(c.vramBadgeText, buf)
 		nextVRAM = theme.StringIfChanged(c.vramText, c.scratch.ByteRatio(active.VRAMUsedBytes, active.VRAMTotalBytes))
 	case active.VRAMUsedBytes > 0:
-		nextVRAM = theme.StringIfChanged(c.vramText, c.scratch.Bytes(active.VRAMUsedBytes))
+		buf := theme.AppendBytes(c.detailBuf[:0], active.VRAMUsedBytes)
+		buf = append(buf, ' ')
+		buf = append(buf, cat.GPUUnifiedShort...)
+		nextVRAM = theme.StringIfChanged(c.vramText, buf)
 	default:
 		nextVRAM = "—"
+	}
+	if nextBadge != c.vramBadgeText {
+		c.vramBadgeText = nextBadge
+		changed = true
+	}
+	if nextBadgeColor != c.vramBadgeColor {
+		c.vramBadgeColor = nextBadgeColor
+		changed = true
 	}
 	if nextVRAM != c.vramText {
 		c.vramText = nextVRAM
@@ -236,13 +310,32 @@ func (c *GPUCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 // View declares the GPU widget card layout for the current Viva paint frame.
 func (c *GPUCard) View(ctx ui.C) {
 	cat := c.catalog()
-	c.rootContainer(ctx).Gap(4).Children(func() {
-		// Header row: GPU label + large utilization percentage.
-		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
+	hasBadge := c.vramBadgeText != ""
+	gap := float32(4)
+	chartH := theme.WidgetChartHeight
+	if hasBadge {
+		gap = 2
+		chartH = gpuWidgetCompactChartH
+	}
+
+	c.rootContainer(ctx).Gap(gap).Children(func() {
+		// Header row: GPU label + optional core count + large utilization percentage.
+		ui.Row(ctx).FillWidth().Items(ui.Baseline).Gap(4).Children(func() {
 			ui.Text(ctx, cat.MetricGPU).
 				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextPrimary)
+				Color(theme.TextPrimary).
+				Shrink(0)
+
+			if c.coresText != "" {
+				ui.Text(ctx, c.coresText).
+					FontSize(theme.CaptionFontSize).
+					Mono().
+					Color(theme.TextMuted).
+					Shrink(0)
+			}
+
+			ui.Spacer(ctx)
 
 			valColor := theme.TextMuted
 			if c.available {
@@ -252,28 +345,57 @@ func (c *GPUCard) View(ctx ui.C) {
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(valColor)
+				Color(valColor).
+				Shrink(0)
 		})
 
 		// Compact 60-second GPU utilization area sparkline.
 		chart.View(ctx, cat.ChartGPUHistory, &c.chart).
 			FillWidth().
-			Height(theme.WidgetChartHeight)
+			Height(chartH)
 
-		// Footer row: truncated adapter name + VRAM/memory usage.
-		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
-			ui.Text(ctx, c.nameText).
-				FontSize(theme.CaptionFontSize).
-				Color(theme.TextSecondary).
-				Grow(1).
-				Shrink(1).
-				Ellipsis()
+		if hasBadge {
+			// Two-line footer for dedicated VRAM GPUs: full adapter name + cyan VRAM badge & capacity.
+			ui.Column(ctx).FillWidth().Gap(2).Children(func() {
+				ui.Text(ctx, c.nameText).
+					FontSize(theme.CaptionFontSize).
+					Color(theme.TextSecondary).
+					Ellipsis()
 
-			ui.Text(ctx, c.vramText).
-				FontSize(theme.CaptionFontSize).
-				Mono().
-				Color(theme.TextMuted).
-				Shrink(0)
-		})
+				ui.Row(ctx).FillWidth().Items(ui.Center).Gap(4).Children(func() {
+					ui.Text(ctx, c.vramBadgeText).
+						FontSize(theme.CaptionFontSize).
+						Bold().
+						Mono().
+						Color(c.vramBadgeColor).
+						Shrink(0)
+
+					ui.Spacer(ctx)
+
+					ui.Text(ctx, c.vramText).
+						FontSize(theme.CaptionFontSize).
+						Mono().
+						Color(theme.TextMuted).
+						Shrink(1).
+						Ellipsis()
+				})
+			})
+		} else {
+			// Single-line footer for unified memory or unavailable GPU.
+			ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
+				ui.Text(ctx, c.nameText).
+					FontSize(theme.CaptionFontSize).
+					Color(theme.TextSecondary).
+					Grow(1).
+					Shrink(1).
+					Ellipsis()
+
+				ui.Text(ctx, c.vramText).
+					FontSize(theme.CaptionFontSize).
+					Mono().
+					Color(theme.TextMuted).
+					Shrink(0)
+			})
+		}
 	})
 }

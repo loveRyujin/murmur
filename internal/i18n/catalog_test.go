@@ -172,6 +172,39 @@ func TestWindowControlLabels(t *testing.T) {
 	}
 }
 
+func TestGPUEngineAndVRAMLabels(t *testing.T) {
+	t.Parallel()
+
+	if i18n.EN.GPUEngine3D != "3D" ||
+		i18n.EN.GPUEngineCompute != "Compute" ||
+		i18n.EN.GPUEngineDecode != "Decode" ||
+		i18n.EN.GPUEngineCopy != "Copy" ||
+		i18n.EN.GPUEngineRender != "Render" ||
+		i18n.EN.GPUEngineTiler != "Tiler" ||
+		i18n.EN.VRAMShortLabel != "VRAM" ||
+		i18n.EN.RowDedicatedVRAM != "Dedicated VRAM" ||
+		i18n.EN.RowUnifiedGPUMem != "Active Unified" ||
+		i18n.EN.GPUUnifiedShort != "Unified" ||
+		i18n.EN.SectionTopVRAMProcesses != "Top VRAM Processes" ||
+		i18n.EN.ProcessUnitVRAM != "VRAM" {
+		t.Fatalf("unexpected EN GPU engine/VRAM labels: %+v", i18n.EN)
+	}
+	if i18n.ZH.GPUEngine3D != "3D" ||
+		i18n.ZH.GPUEngineCompute != "计算" ||
+		i18n.ZH.GPUEngineDecode != "解码" ||
+		i18n.ZH.GPUEngineCopy != "拷贝" ||
+		i18n.ZH.GPUEngineRender != "渲染" ||
+		i18n.ZH.GPUEngineTiler != "几何" ||
+		i18n.ZH.VRAMShortLabel != "显存" ||
+		i18n.ZH.RowDedicatedVRAM != "专用显存" ||
+		i18n.ZH.RowUnifiedGPUMem != "统一内存活跃" ||
+		i18n.ZH.GPUUnifiedShort != "统一" ||
+		i18n.ZH.SectionTopVRAMProcesses != "显存占用最高" ||
+		i18n.ZH.ProcessUnitVRAM != "VRAM" {
+		t.Fatalf("unexpected ZH GPU engine/VRAM labels: %+v", i18n.ZH)
+	}
+}
+
 func TestResolve_ZeroAlloc(t *testing.T) {
 	allocs := testing.AllocsPerRun(1000, func() {
 		cat := i18n.Resolve(model.LangAuto, model.LangZH)

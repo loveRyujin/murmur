@@ -1750,6 +1750,98 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 	}
 }
 
+type gpuFilterFakeProcessProvider struct {
+	mu        sync.Mutex
+	filterIDs []string
+	samples   atomic.Int32
+	sampledCh chan struct{}
+}
+
+func (f *gpuFilterFakeProcessProvider) SampleTopProcesses(ctx context.Context) (platform.TopProcessesSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return platform.TopProcessesSnapshot{}, err
+	}
+	f.samples.Add(1)
+	select {
+	case f.sampledCh <- struct{}{}:
+	default:
+	}
+	return platform.TopProcessesSnapshot{
+		Timestamp:    time.Now(),
+		CPUReady:     true,
+		GPUSupported: true,
+		TopGPUCount:  1,
+		TopGPU: [platform.MaxTopProcesses]platform.ProcessInfo{
+			{PID: 42, Name: "game.exe", VRAMBytes: 2 << 30},
+		},
+	}, nil
+}
+
+func (f *gpuFilterFakeProcessProvider) SetGPUAdapterID(id string) {
+	f.mu.Lock()
+	f.filterIDs = append(f.filterIDs, id)
+	f.mu.Unlock()
+}
+
+func TestCoordinator_OnSelectGPUTriggersProcessSampleOnTabGPU(t *testing.T) {
+	t.Parallel()
+
+	gpuReader := &fakeCoordinatorGPUReader{
+		adapters: []platform.GPUAdapterStatus{
+			{ID: "0x0000000000012345", Name: "RTX 4070", UtilPercent: 40, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+			{ID: "0x000000000000beef", Name: "Intel UHD", UtilPercent: 5, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+		},
+	}
+	proc := &gpuFilterFakeProcessProvider{sampledCh: make(chan struct{}, 8)}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		SaveConfig:           func(config.Config) error { return nil },
+		DisableSampler:       false,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+		SamplerConfig: collector.SamplerConfig{
+			Interval:        10 * time.Second,
+			ProcessInterval: 10 * time.Second,
+			GPU:             collector.NewGPUProbeWithDemandGating(gpuReader, false),
+			Process:         proc,
+		},
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() { _ = coord.Shutdown() }()
+
+	coord.TogglePanel(vivaapp.StatusAnchor{})
+	coord.Panel().SetTab(panel.TabGPU)
+	// Enable process sampling directly (on macOS TabGPU.NeedsProcesses() is false,
+	// whereas on Windows it is true) to verify onPanelSelectGPU triggers a fresh
+	// VRAM process scan promptly when process sampling is active on TabGPU.
+	coord.Sampler().SetProcessSampling(true)
+	before := proc.samples.Load()
+
+	coord.onPanelSelectGPU("0x000000000000beef")
+
+	deadline := time.After(2 * time.Second)
+	for proc.samples.Load() <= before {
+		select {
+		case <-proc.sampledCh:
+		case <-deadline:
+			t.Fatalf("onPanelSelectGPU did not trigger immediate process sample (samples stayed at %d)", before)
+		}
+	}
+
+	proc.mu.Lock()
+	lastFilter := ""
+	if len(proc.filterIDs) > 0 {
+		lastFilter = proc.filterIDs[len(proc.filterIDs)-1]
+	}
+	proc.mu.Unlock()
+	if lastFilter != "0x000000000000beef" {
+		t.Fatalf("last GPU process filter ID = %q, want 0x000000000000beef", lastFilter)
+	}
+}
+
 func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.T) {
 	t.Parallel()
 

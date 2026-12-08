@@ -39,7 +39,7 @@ const (
 // and float32 layout methods (ui.Box / gfx.Rect) without casts.
 const (
 	PanelWidth             = 384
-	PanelHeight            = 522
+	PanelHeight            = 580
 	WidgetWidth            = 232
 	WidgetHeight           = 130
 	SettingsWidth          = 480
@@ -172,13 +172,17 @@ var (
 	// throughput.
 	AccentDiskWrite = gfx.RGB(94, 92, 230)
 
-	// AccentGPU is Apple System Purple (#BF5AF2) for GPU utilization and VRAM
-	// charts under normal load.
+	// AccentGPU is Apple System Purple (#BF5AF2) for GPU utilization charts
+	// under normal load.
 	AccentGPU = gfx.RGB(191, 90, 242)
 
 	// ChartSeriesTeal is Apple System Cyan (#64D2FF) for secondary telemetry
 	// series.
 	ChartSeriesTeal = gfx.RGB(100, 210, 255)
+
+	// AccentVRAM is Apple System Cyan (#64D2FF) for dedicated GPU VRAM usage
+	// bars, badges, and per-process VRAM attribution rows.
+	AccentVRAM = ChartSeriesTeal
 )
 
 // LoadLevel classifies a percentage utilization metric into one of three

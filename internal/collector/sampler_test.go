@@ -1214,3 +1214,220 @@ func TestSampler_GPUSelectionDemandGatingAndClose(t *testing.T) {
 		t.Fatalf("gpuReader.closes = %d, want 1", gpuReader.closes)
 	}
 }
+
+type gpuControlProcessProvider struct {
+	mu           sync.Mutex
+	enabledCalls []bool
+	filterIDs    []string
+	snap         platform.TopProcessesSnapshot
+	err          error
+}
+
+func (p *gpuControlProcessProvider) SampleTopProcesses(ctx context.Context) (platform.TopProcessesSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return platform.TopProcessesSnapshot{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return platform.TopProcessesSnapshot{}, p.err
+	}
+	s := p.snap
+	s.Timestamp = time.Now()
+	return s, nil
+}
+
+func (p *gpuControlProcessProvider) SetGPUProcessEnabled(enabled bool) {
+	p.mu.Lock()
+	p.enabledCalls = append(p.enabledCalls, enabled)
+	p.mu.Unlock()
+}
+
+func (p *gpuControlProcessProvider) SetGPUAdapterID(id string) {
+	p.mu.Lock()
+	p.filterIDs = append(p.filterIDs, id)
+	p.mu.Unlock()
+}
+
+type blockingOnceGPUReader struct {
+	entered  chan struct{}
+	release  chan struct{}
+	adapters []platform.GPUAdapterStatus
+}
+
+func (r *blockingOnceGPUReader) Sample(ctx context.Context) ([]platform.GPUAdapterStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.entered != nil {
+		select {
+		case r.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return r.adapters, nil
+}
+
+func (r *blockingOnceGPUReader) Close() error { return nil }
+
+func TestSampler_GPUProcessEnableGatingAndTransientError(t *testing.T) {
+	t.Parallel()
+
+	rig := newMockRig()
+	proc := &gpuControlProcessProvider{
+		snap: platform.TopProcessesSnapshot{
+			CPUReady:     true,
+			GPUSupported: true,
+			TopGPUCount:  1,
+			TopGPU: [platform.MaxTopProcesses]platform.ProcessInfo{
+				{PID: 42, Name: "game.exe", VRAMBytes: 2 << 30},
+			},
+		},
+	}
+
+	sampled := make(chan struct{}, 8)
+	cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg.Process = proc
+	cfg.ProcessInterval = 10 * time.Second
+	cfg.OnProcessSample = func(_ *collector.ProcessSnapshot) {
+		select {
+		case sampled <- struct{}{}:
+		default:
+		}
+	}
+	sampler := collector.NewSampler(cfg)
+
+	// NewSampler must initialize GPUProcessControl to disabled (false) so CPU/Mem tabs
+	// incur zero GPU PDH overhead until TabGPU activates it.
+	proc.mu.Lock()
+	initCalls := append([]bool(nil), proc.enabledCalls...)
+	proc.mu.Unlock()
+	if len(initCalls) != 1 || initCalls[0] {
+		t.Fatalf("initial SetGPUProcessEnabled calls = %v, want [false]", initCalls)
+	}
+
+	sampler.SetGPUProcessSampling(true)
+	sampler.SetGPUProcessSampling(false)
+	sampler.SetGPUProcessSampling(true)
+
+	proc.mu.Lock()
+	gotCalls := append([]bool(nil), proc.enabledCalls...)
+	proc.mu.Unlock()
+	wantCalls := []bool{false, true, false, true}
+	if len(gotCalls) != len(wantCalls) {
+		t.Fatalf("SetGPUProcessEnabled calls = %v, want %v", gotCalls, wantCalls)
+	}
+	for i := range wantCalls {
+		if gotCalls[i] != wantCalls[i] {
+			t.Fatalf("SetGPUProcessEnabled calls = %v, want %v", gotCalls, wantCalls)
+		}
+	}
+
+	// Run process loop: first tick succeeds with GPUSupported=true; transient error
+	// on second tick MUST preserve GPUSupported=true with Unavailable=true.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sampler.SetProcessSampling(true)
+	var wg sync.WaitGroup
+	wg.Go(func() { sampler.Run(ctx) })
+
+	<-sampled
+	var ps collector.ProcessSnapshot
+	if _, ok := sampler.ProcessMailbox().Consume(&ps); !ok || !ps.GPUSupported || ps.Unavailable {
+		t.Fatalf("initial process snapshot = (ok=%v supported=%v unavail=%v), want (true, true, false)", ok, ps.GPUSupported, ps.Unavailable)
+	}
+
+	proc.mu.Lock()
+	proc.err = errors.New("transient toolhelp failure")
+	proc.mu.Unlock()
+	sampler.TriggerProcessSample()
+	<-sampled
+	if _, ok := sampler.ProcessMailbox().Consume(&ps); !ok || !ps.Unavailable || !ps.GPUSupported {
+		t.Fatalf("transient error snapshot = (ok=%v unavail=%v supported=%v), want (true, true, true)", ok, ps.Unavailable, ps.GPUSupported)
+	}
+
+	// Permanent PDH unavailability (err == nil, GPUSupported == false) clears GPUSupported.
+	proc.mu.Lock()
+	proc.err = nil
+	proc.snap.GPUSupported = false
+	proc.snap.TopGPUCount = 0
+	proc.mu.Unlock()
+	sampler.TriggerProcessSample()
+	<-sampled
+	if _, ok := sampler.ProcessMailbox().Consume(&ps); !ok || ps.Unavailable || ps.GPUSupported {
+		t.Fatalf("pdh-unavailable snapshot = (ok=%v unavail=%v supported=%v), want (true, false, false)", ok, ps.Unavailable, ps.GPUSupported)
+	}
+
+	cancel()
+	wg.Wait()
+}
+
+func TestSampler_SetPinnedGPU_NameResolutionAndPinGenRaceGuard(t *testing.T) {
+	t.Parallel()
+
+	rig := newMockRig()
+	adapters := []platform.GPUAdapterStatus{
+		{ID: "0x0000000000012345", Name: "NVIDIA RTX 4070", UtilPercent: 40, VRAMTotalBytes: 12 << 30, IsDiscrete: true, Valid: true},
+		{ID: "0x000000000000beef", Name: "Intel UHD 770", UtilPercent: 5, VRAMTotalBytes: 128 << 20, IsDiscrete: false, Valid: true},
+	}
+	gpuReader := &stubGPUReader{adapters: adapters}
+	proc := &gpuControlProcessProvider{}
+
+	cfg := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg.GPU = collector.NewGPUProbeWithDemandGating(gpuReader, false)
+	cfg.Process = proc
+	sampler := collector.NewSampler(cfg)
+
+	if _, err := sampler.CollectOnce(t.Context()); err != nil {
+		t.Fatalf("initial CollectOnce() error = %v", err)
+	}
+
+	// Pinning by display Name resolves to its LUID ID immediately.
+	sampler.SetPinnedGPU("Intel UHD 770")
+	// Pinning an unknown non-LUID name must NOT overwrite the valid filter.
+	sampler.SetPinnedGPU("Nonexistent Virtual Display")
+
+	proc.mu.Lock()
+	gotIDs := append([]string(nil), proc.filterIDs...)
+	proc.mu.Unlock()
+	wantIDs := []string{"0x0000000000012345", "0x000000000000beef"}
+	if len(gotIDs) != len(wantIDs) || gotIDs[0] != wantIDs[0] || gotIDs[1] != wantIDs[1] {
+		t.Fatalf("filterIDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// Race guard: an in-flight CollectOnce returning stale active GPU must NOT
+	// overwrite a newer SetPinnedGPU issued while gpu.Collect was blocked.
+	blockingReader := &blockingOnceGPUReader{
+		entered:  make(chan struct{}, 1),
+		release:  make(chan struct{}),
+		adapters: adapters,
+	}
+	proc2 := &gpuControlProcessProvider{}
+	cfg2 := rig.newSamplerConfig(collector.NewSnapshotMailbox())
+	cfg2.GPU = collector.NewGPUProbeWithDemandGating(blockingReader, false)
+	cfg2.Process = proc2
+	sampler2 := collector.NewSampler(cfg2)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, _ = sampler2.CollectOnce(t.Context())
+	})
+
+	<-blockingReader.entered
+	// UI switches GPU while CollectOnce is blocked mid-Sample (with stale Auto pin).
+	sampler2.SetPinnedGPU("0x000000000000beef")
+	close(blockingReader.release)
+	wg.Wait()
+
+	proc2.mu.Lock()
+	raceIDs := append([]string(nil), proc2.filterIDs...)
+	proc2.mu.Unlock()
+	if len(raceIDs) != 1 || raceIDs[0] != "0x000000000000beef" {
+		t.Fatalf("in-flight CollectOnce overwrote newer SetPinnedGPU: filterIDs = %v, want [0x000000000000beef]", raceIDs)
+	}
+}

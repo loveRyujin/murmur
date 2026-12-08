@@ -18,6 +18,7 @@ import (
 	"murmur/internal/collector"
 	"murmur/internal/i18n"
 	"murmur/internal/model"
+	"murmur/internal/platform"
 	"murmur/internal/ui/theme"
 )
 
@@ -78,9 +79,11 @@ func (t Tab) String() string {
 }
 
 // NeedsProcesses reports whether t displays demand-gated Top 5 process rows
-// (true for [TabCPU] and [TabMem], false for [TabAll], [TabGPU], [TabNet], and [TabDisk]).
+// (true for [TabCPU], [TabMem], and [TabGPU] on platforms with user-mode GPU
+// process memory attribution such as Windows; false for [TabAll], [TabNet],
+// and [TabDisk]).
 func (t Tab) NeedsProcesses() bool {
-	return t == TabCPU || t == TabMem
+	return t == TabCPU || t == TabMem || (t == TabGPU && platform.SupportsGPUProcessMemory())
 }
 
 // HistoryViews bundles the UI-thread-owned rolling metric ring buffers
@@ -162,6 +165,13 @@ type volumeRowCache struct {
 type gpuAdapterChoice struct {
 	id   string
 	name string
+}
+
+type gpuEngineCache struct {
+	label   string
+	pctText string
+	percent float32
+	color   ui.Color
 }
 
 // Panel holds the UI-thread-owned presentation state, cached theme, pre-bound
@@ -249,10 +259,16 @@ type Panel struct {
 	gpuPercent1DP       string
 	gpuNameText         string
 	gpuTypeText         string
+	gpuCoresText        string
+	gpuCoresShortText   string
+	gpuEngines          [collector.MaxGPUEngines]gpuEngineCache
+	gpuEngineCount      int
 	gpuVRAMPercent      float32
 	gpuVRAMLevel        theme.LoadLevel
+	gpuVRAMBarColor     ui.Color
+	gpuVRAMPercentText  string
+	gpuVRAMBadgeText    string
 	gpuVRAMText         string
-	gpuVRAMShortText    string
 	gpuSharedText       string
 
 	// Cached Memory display state.
@@ -264,8 +280,8 @@ type Panel struct {
 	memPercentText  string
 	memPercent1DP   string
 	memOfText       string
+	memMetaText     string
 	memFreeSwapText string
-	swapPercentText string
 
 	// Cached Network display state.
 	netUnit               model.NetUnit
@@ -316,13 +332,16 @@ type Panel struct {
 	batteryMetaText    string
 
 	// Demand-gated Top 5 process caches.
-	hasProcesses    bool
-	procUnavailable bool
-	procCPUReady    bool
-	cpuProcs        [collector.MaxTopProcesses]processRowCache
-	cpuProcCount    int
-	memProcs        [collector.MaxTopProcesses]processRowCache
-	memProcCount    int
+	hasProcesses     bool
+	procUnavailable  bool
+	procCPUReady     bool
+	gpuProcSupported bool
+	cpuProcs         [collector.MaxTopProcesses]processRowCache
+	cpuProcCount     int
+	memProcs         [collector.MaxTopProcesses]processRowCache
+	memProcCount     int
+	gpuProcs         [collector.MaxTopProcesses]processRowCache
+	gpuProcCount     int
 }
 
 // New constructs a [Panel] initialized with Murmur's Apple Graphite Vibrancy
@@ -831,16 +850,19 @@ func (p *Panel) ClearProcesses() {
 	p.hasProcesses = false
 	p.procUnavailable = false
 	p.procCPUReady = false
+	p.gpuProcSupported = false
 	p.cpuProcCount = 0
 	p.memProcCount = 0
+	p.gpuProcCount = 0
 	clear(p.cpuProcs[:])
 	clear(p.memProcs[:])
+	clear(p.gpuProcs[:])
 }
 
-// ApplyProcesses updates the cached Top 5 CPU and Memory process rows from ps
-// without allocating on unchanged ticks. It returns true ONLY when the visible
-// state for the currently active tab changed (skipping redundant GPU repaints
-// when closed, on non-process tabs, or when rows are unchanged).
+// ApplyProcesses updates the cached Top 5 CPU, Memory, and GPU VRAM process
+// rows from ps without allocating on unchanged ticks. It returns true ONLY when
+// the visible state for the currently active tab changed (skipping redundant
+// GPU repaints when closed, on non-process tabs, or when rows are unchanged).
 func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 	if !p.open || ps == nil {
 		return false
@@ -848,10 +870,12 @@ func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 
 	cpuChanged := !p.hasProcesses || p.procUnavailable != ps.Unavailable || p.procCPUReady != ps.CPUReady
 	memChanged := !p.hasProcesses || p.procUnavailable != ps.Unavailable
+	gpuChanged := !p.hasProcesses || p.procUnavailable != ps.Unavailable || p.gpuProcSupported != ps.GPUSupported
 
 	p.hasProcesses = true
 	p.procUnavailable = ps.Unavailable
 	p.procCPUReady = ps.CPUReady
+	p.gpuProcSupported = ps.GPUSupported
 
 	if ps.Unavailable {
 		if p.cpuProcCount != 0 {
@@ -864,7 +888,12 @@ func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 			clear(p.memProcs[:])
 			memChanged = true
 		}
-		return p.activeTabChanged(cpuChanged, memChanged)
+		if p.gpuProcCount != 0 {
+			p.gpuProcCount = 0
+			clear(p.gpuProcs[:])
+			gpuChanged = true
+		}
+		return p.activeTabChanged(cpuChanged, memChanged, gpuChanged)
 	}
 
 	var scratch theme.Scratch
@@ -929,15 +958,45 @@ func (p *Panel) ApplyProcesses(ps *collector.ProcessSnapshot) bool {
 		}
 	}
 
-	return p.activeTabChanged(cpuChanged, memChanged)
+	gpuSlice := ps.TopGPUSlice()
+	if p.gpuProcCount != len(gpuSlice) {
+		if len(gpuSlice) < p.gpuProcCount {
+			clear(p.gpuProcs[len(gpuSlice):p.gpuProcCount])
+		}
+		p.gpuProcCount = len(gpuSlice)
+		gpuChanged = true
+	}
+	var maxVRAM uint64
+	for _, e := range gpuSlice {
+		if e.VRAMBytes > maxVRAM {
+			maxVRAM = e.VRAMBytes
+		}
+	}
+	for i, e := range gpuSlice {
+		nextVal := theme.StringIfChanged(p.gpuProcs[i].valText, scratch.Bytes(e.VRAMBytes))
+		var nextBar float32
+		if maxVRAM > 0 {
+			nextBar = computeBarPercent(float32(e.VRAMBytes), float32(maxVRAM))
+		}
+		if p.gpuProcs[i].name != e.Name || p.gpuProcs[i].valText != nextVal || p.gpuProcs[i].barPercent != nextBar {
+			p.gpuProcs[i].name = e.Name
+			p.gpuProcs[i].valText = nextVal
+			p.gpuProcs[i].barPercent = nextBar
+			gpuChanged = true
+		}
+	}
+
+	return p.activeTabChanged(cpuChanged, memChanged, gpuChanged)
 }
 
-func (p *Panel) activeTabChanged(cpuChanged, memChanged bool) bool {
+func (p *Panel) activeTabChanged(cpuChanged, memChanged, gpuChanged bool) bool {
 	switch p.activeTab {
 	case TabCPU:
 		return cpuChanged
 	case TabMem:
 		return memChanged
+	case TabGPU:
+		return gpuChanged
 	default:
 		return false
 	}
@@ -1031,21 +1090,63 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 			p.gpuTypeText = cat.GPUUnifiedMemory
 		}
 
+		if activeGPU.CoreCount > 0 {
+			buf = strconv.AppendUint(detailBuf[:0], uint64(activeGPU.CoreCount), 10)
+			if activeGPU.CoreCount == 1 {
+				buf = append(buf, cat.UnitCoreSuffix...)
+			} else {
+				buf = append(buf, cat.UnitCoresSuffix...)
+			}
+			p.gpuCoresText = theme.StringIfChanged(p.gpuCoresText, buf)
+
+			buf = strconv.AppendUint(detailBuf[:0], uint64(activeGPU.CoreCount), 10)
+			buf = append(buf, cat.WidgetCoreUnit...)
+			p.gpuCoresShortText = theme.StringIfChanged(p.gpuCoresShortText, buf)
+		} else {
+			p.gpuCoresText = ""
+			p.gpuCoresShortText = ""
+		}
+
+		engCount := 0
+		for _, eng := range activeGPU.ActiveEngines() {
+			lbl := gpuEngineLabel(cat, eng.Kind)
+			if lbl == "" || engCount >= len(p.gpuEngines) {
+				continue
+			}
+			pct := collector.ClampPercent(eng.UtilPercent)
+			slot := &p.gpuEngines[engCount]
+			slot.label = lbl
+			slot.percent = pct
+			slot.pctText = theme.StringIfChanged(slot.pctText, scratch.Percent(pct, 0))
+			slot.color = theme.AccentColorForPercent(pct, theme.AccentGPU)
+			engCount++
+		}
+		if engCount < p.gpuEngineCount {
+			clear(p.gpuEngines[engCount:p.gpuEngineCount])
+		}
+		p.gpuEngineCount = engCount
+
 		if p.gpuHasDedicatedVRAM {
 			vramPct := collector.ClampPercent(float32((float64(activeGPU.VRAMUsedBytes) * 100.0) / float64(activeGPU.VRAMTotalBytes)))
 			p.gpuVRAMPercent = vramPct
 			p.gpuVRAMLevel = theme.LevelForDisplayed(vramPct, 0)
+			p.gpuVRAMBarColor = vramBarColor(p.gpuVRAMLevel)
+			p.gpuVRAMPercentText = theme.StringIfChanged(p.gpuVRAMPercentText, scratch.Percent(vramPct, 0))
+			buf = append(detailBuf[:0], cat.VRAMShortLabel...)
+			buf = append(buf, ' ')
+			buf = theme.AppendPercent(buf, vramPct, 0)
+			p.gpuVRAMBadgeText = theme.StringIfChanged(p.gpuVRAMBadgeText, buf)
 			p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.ByteRatio(activeGPU.VRAMUsedBytes, activeGPU.VRAMTotalBytes))
-			p.gpuVRAMShortText = p.gpuVRAMText
 		} else {
 			p.gpuVRAMPercent = 0
 			p.gpuVRAMLevel = theme.LoadNormal
+			p.gpuVRAMBarColor = theme.AccentVRAM
+			p.gpuVRAMPercentText = ""
+			p.gpuVRAMBadgeText = ""
 			if activeGPU.VRAMUsedBytes > 0 {
 				p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.Bytes(activeGPU.VRAMUsedBytes))
-				p.gpuVRAMShortText = p.gpuVRAMText
 			} else {
 				p.gpuVRAMText = dashPlaceholder
-				p.gpuVRAMShortText = dashPlaceholder
 			}
 		}
 
@@ -1067,10 +1168,18 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.gpuPercent1DP = dashPlaceholder
 		p.gpuNameText = cat.GPUUnavailable
 		p.gpuTypeText = ""
+		p.gpuCoresText = ""
+		p.gpuCoresShortText = ""
+		if p.gpuEngineCount > 0 {
+			clear(p.gpuEngines[:p.gpuEngineCount])
+			p.gpuEngineCount = 0
+		}
 		p.gpuVRAMPercent = 0
 		p.gpuVRAMLevel = theme.LoadNormal
+		p.gpuVRAMBarColor = theme.AccentVRAM
+		p.gpuVRAMPercentText = ""
+		p.gpuVRAMBadgeText = ""
 		p.gpuVRAMText = dashPlaceholder
-		p.gpuVRAMShortText = dashPlaceholder
 		p.gpuSharedText = dashPlaceholder
 	}
 
@@ -1095,9 +1204,11 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	buf = appendByteOf(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
 	p.memOfText = theme.StringIfChanged(p.memOfText, buf)
 
-	buf = append(detailBuf[:0], cat.SwapPrefix...)
+	buf = theme.AppendByteRatio(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
+	buf = append(buf, " · "...)
+	buf = append(buf, cat.SwapPrefix...)
 	buf = theme.AppendPercent(buf, snap.Memory.SwapPercent, 0)
-	p.swapPercentText = theme.StringIfChanged(p.swapPercentText, buf)
+	p.memMetaText = theme.StringIfChanged(p.memMetaText, buf)
 
 	buf = theme.AppendBytes(detailBuf[:0], snap.Memory.AvailableBytes)
 	buf = append(buf, cat.FreeSuffix...)
@@ -1400,4 +1511,34 @@ func formatChartRate(dst []byte, v float32) []byte {
 
 func formatChartRateBits(dst []byte, v float32) []byte {
 	return theme.AppendRateWithUnit(dst, float64(v), model.NetUnitBits)
+}
+
+func gpuEngineLabel(cat *i18n.Catalog, kind collector.GPUEngineKind) string {
+	switch kind {
+	case collector.GPUEngine3D:
+		return cat.GPUEngine3D
+	case collector.GPUEngineCompute:
+		return cat.GPUEngineCompute
+	case collector.GPUEngineDecode:
+		return cat.GPUEngineDecode
+	case collector.GPUEngineCopy:
+		return cat.GPUEngineCopy
+	case collector.GPUEngineRenderer:
+		return cat.GPUEngineRender
+	case collector.GPUEngineTiler:
+		return cat.GPUEngineTiler
+	default:
+		return ""
+	}
+}
+
+func vramBarColor(level theme.LoadLevel) ui.Color {
+	switch level {
+	case theme.LoadWarning:
+		return theme.LoadWarningColor
+	case theme.LoadCritical:
+		return theme.LoadCriticalColor
+	default:
+		return theme.AccentVRAM
+	}
 }
