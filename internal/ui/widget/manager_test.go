@@ -199,6 +199,8 @@ func TestManager_SyncConfigOpenCloseAndPlacement(t *testing.T) {
 	defer mgr.CloseAll()
 
 	cfg := config.Default()
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{
 		Enabled:     true,
 		HasPosition: true,
@@ -555,6 +557,8 @@ func TestManager_ApplyUpdatesOnlyOpenWidgets(t *testing.T) {
 	// Enable ONLY CPU widget -> pre-populated with cached snapshot on open.
 	cfg := config.Default()
 	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("SyncConfig failed: %v", err)
 	}
@@ -605,7 +609,11 @@ func TestManager_ErrorHandlingAndStaleCallbacks(t *testing.T) {
 	mgr := widget.NewManager(widget.Options{Opener: opener})
 	defer mgr.CloseAll()
 
-	err := mgr.SyncConfig(config.Default())
+	cpuMemCfg := config.Default()
+	cpuMemCfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cpuMemCfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+
+	err := mgr.SyncConfig(cpuMemCfg)
 	if err == nil {
 		t.Fatal("expected error when CPU window open fails")
 	}
@@ -617,7 +625,7 @@ func TestManager_ErrorHandlingAndStaleCallbacks(t *testing.T) {
 	// Stale OnClosed callback from an older window instance must not clobber a
 	// newly reopened window.
 	opener.failTitle = ""
-	cfg := config.Default()
+	cfg := cpuMemCfg.Clone()
 	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("re-open CPU failed: %v", err)
 	}
@@ -753,7 +761,10 @@ func TestManager_ReattachShellOwners(t *testing.T) {
 	})
 	defer mgr.CloseAll()
 
-	if err := mgr.SyncConfig(config.Default()); err != nil {
+	cfg := config.Default()
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("SyncConfig failed: %v", err)
 	}
 	opener.opened[widget.TitleCPU].triggerWake()
@@ -1039,6 +1050,8 @@ func TestManager_ReattachShellOwnersHealsUnboundWidgets(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 	if err := mgr.SyncConfig(cfg); err != nil {
 		t.Fatalf("SyncConfig failed: %v", err)
 	}
@@ -1216,6 +1229,8 @@ func TestManager_ExternalWindowCloseFlushesStopsTimerAndReopens(t *testing.T) {
 
 		cfg := config.Default()
 		cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: false}
+		cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+		cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 		if err := mgr.SyncConfig(cfg); err != nil {
 			t.Fatalf("SyncConfig failed: %v", err)
 		}
@@ -1271,6 +1286,8 @@ func TestManager_SyncConfigPositionResetAndResetPositions(t *testing.T) {
 
 	// Open CPU without saved position and Memory with explicit saved position.
 	cfg := config.Default()
+	cfg.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	cfg.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 	cfg.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, HasPosition: false}
 	cfg.Widgets[model.WidgetMemory] = config.WidgetPlacement{
 		Enabled:     true,

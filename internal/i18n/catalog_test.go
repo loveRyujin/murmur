@@ -184,6 +184,41 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 		t.Errorf("ThemeAutoLabel must stay distinct from LangAutoLabel: EN=(%q,%q) ZH=(%q,%q)",
 			i18n.EN.ThemeAutoLabel, i18n.EN.LangAutoLabel, i18n.ZH.ThemeAutoLabel, i18n.ZH.LangAutoLabel)
 	}
+
+	for _, layout := range model.AllWidgetLayouts() {
+		if got := i18n.EN.WidgetLayoutLabel(layout); got == "" {
+			t.Errorf("EN.WidgetLayoutLabel(%v) is empty", layout)
+		}
+		if got := i18n.ZH.WidgetLayoutLabel(layout); got == "" {
+			t.Errorf("ZH.WidgetLayoutLabel(%v) is empty", layout)
+		}
+		if got := nilCat.WidgetLayoutLabel(layout); got != i18n.EN.WidgetLayoutLabel(layout) {
+			t.Errorf("nil.WidgetLayoutLabel(%v) = %q, want %q", layout, got, i18n.EN.WidgetLayoutLabel(layout))
+		}
+	}
+	if got := i18n.EN.WidgetLayoutLabel(0); got != "" {
+		t.Errorf("EN.WidgetLayoutLabel(0) = %q, want empty", got)
+	}
+	if i18n.EN.SettingsShowWidget != "Show Desktop Widget" ||
+		i18n.EN.SettingsWidgetLayoutLabel != "Layout" ||
+		i18n.EN.SettingsWidgetMetricsLabel != "Visible Metrics" ||
+		i18n.EN.WidgetLayoutCardLabel != "Compact Card" ||
+		i18n.EN.WidgetLayoutBarLabel != "Slim Bar" ||
+		i18n.EN.WidgetFreeShortSuffix != " free" {
+		t.Errorf("unexpected EN summary widget labels: %q %q %q %q %q %q",
+			i18n.EN.SettingsShowWidget, i18n.EN.SettingsWidgetLayoutLabel, i18n.EN.SettingsWidgetMetricsLabel,
+			i18n.EN.WidgetLayoutCardLabel, i18n.EN.WidgetLayoutBarLabel, i18n.EN.WidgetFreeShortSuffix)
+	}
+	if i18n.ZH.SettingsShowWidget != "显示桌面挂件" ||
+		i18n.ZH.SettingsWidgetLayoutLabel != "挂件形态" ||
+		i18n.ZH.SettingsWidgetMetricsLabel != "显示指标" ||
+		i18n.ZH.WidgetLayoutCardLabel != "紧凑竖卡" ||
+		i18n.ZH.WidgetLayoutBarLabel != "超薄横条" ||
+		i18n.ZH.WidgetFreeShortSuffix != " 余" {
+		t.Errorf("unexpected ZH summary widget labels: %q %q %q %q %q %q",
+			i18n.ZH.SettingsShowWidget, i18n.ZH.SettingsWidgetLayoutLabel, i18n.ZH.SettingsWidgetMetricsLabel,
+			i18n.ZH.WidgetLayoutCardLabel, i18n.ZH.WidgetLayoutBarLabel, i18n.ZH.WidgetFreeShortSuffix)
+	}
 }
 
 func TestWindowControlLabels(t *testing.T) {
@@ -246,6 +281,7 @@ func TestResolve_ZeroAlloc(t *testing.T) {
 		_ = cat.WidgetLabel(model.WidgetGPU)
 		_ = cat.LanguageLabel(model.LangAuto)
 		_ = cat.ThemeModeLabel(model.ThemeAuto)
+		_ = cat.WidgetLayoutLabel(model.WidgetLayoutCard)
 		_ = cat.NetUnitLabel(model.NetUnitBits)
 
 		cat = i18n.Resolve(model.LangEN, model.LangZH)

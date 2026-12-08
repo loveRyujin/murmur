@@ -24,6 +24,9 @@ var ErrInvalidThemeMode = errors.New("model: invalid theme mode")
 // ErrInvalidWidgetID indicates an unrecognized or empty [WidgetID].
 var ErrInvalidWidgetID = errors.New("model: invalid widget ID")
 
+// ErrInvalidWidgetLayout indicates an unrecognized or uninitialized [WidgetLayout].
+var ErrInvalidWidgetLayout = errors.New("model: invalid widget layout")
+
 // TrayStyle selects which compact visualization Murmur renders inside its
 // single 32x32 taskbar status icon.
 //
@@ -511,5 +514,99 @@ func AllWidgetIDs() []WidgetID {
 		WidgetNetwork,
 		WidgetDisk,
 		WidgetGPU,
+	}
+}
+
+// WidgetLayout selects the presentation form factor of Murmur's unified
+// desktop summary widget.
+//
+// The zero value is invalid so uninitialized configuration structs and omitted
+// JSON fields can be distinguished from an explicit user selection.
+type WidgetLayout uint8
+
+const (
+	_ WidgetLayout = iota
+	WidgetLayoutCard
+	WidgetLayoutBar
+)
+
+var (
+	_ encoding.TextMarshaler   = WidgetLayout(0)
+	_ encoding.TextUnmarshaler = (*WidgetLayout)(nil)
+)
+
+// Valid reports whether l is one of the supported desktop widget layouts.
+func (l WidgetLayout) Valid() bool {
+	return l >= WidgetLayoutCard && l <= WidgetLayoutBar
+}
+
+// String returns the canonical configuration token for l ("card" or "bar"), or
+// "unknown" when l is invalid.
+func (l WidgetLayout) String() string {
+	switch l {
+	case WidgetLayoutCard:
+		return "card"
+	case WidgetLayoutBar:
+		return "bar"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseWidgetLayout parses a canonical widget layout token ("card" or "bar"),
+// ignoring surrounding whitespace and ASCII case.
+func ParseWidgetLayout(s string) (WidgetLayout, error) {
+	if layout, ok := matchWidgetLayout(s); ok {
+		return layout, nil
+	}
+	if layout, ok := matchWidgetLayout(strings.ToLower(strings.TrimSpace(s))); ok {
+		return layout, nil
+	}
+	return 0, fmt.Errorf("%w: %q", ErrInvalidWidgetLayout, s)
+}
+
+func matchWidgetLayout(s string) (WidgetLayout, bool) {
+	switch s {
+	case "card":
+		return WidgetLayoutCard, true
+	case "bar":
+		return WidgetLayoutBar, true
+	default:
+		return 0, false
+	}
+}
+
+// MarshalText implements [encoding.TextMarshaler].
+func (l WidgetLayout) MarshalText() ([]byte, error) {
+	switch l {
+	case WidgetLayoutCard:
+		return []byte("card"), nil
+	case WidgetLayoutBar:
+		return []byte("bar"), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrInvalidWidgetLayout, uint8(l))
+	}
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler].
+func (l *WidgetLayout) UnmarshalText(text []byte) error {
+	if l == nil {
+		return fmt.Errorf("%w: nil receiver", ErrInvalidWidgetLayout)
+	}
+	parsed, err := ParseWidgetLayout(string(text))
+	if err != nil {
+		return err
+	}
+	*l = parsed
+	return nil
+}
+
+// AllWidgetLayouts returns all supported desktop widget layouts in canonical
+// display order. A fresh slice is returned on each call so callers cannot
+// mutate shared package state.
+func AllWidgetLayouts() []WidgetLayout {
+	return []WidgetLayout{
+		WidgetLayoutCard,
+		WidgetLayoutBar,
 	}
 }

@@ -779,3 +779,164 @@ func TestAllThemeModes(t *testing.T) {
 		t.Fatalf("AllThemeModes() aliased internal backing slice: got %v", got)
 	}
 }
+
+func TestWidgetLayout_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		layout    model.WidgetLayout
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", layout: 0, wantValid: false, wantStr: "unknown"},
+		{name: "card", layout: model.WidgetLayoutCard, wantValid: true, wantStr: "card"},
+		{name: "bar", layout: model.WidgetLayoutBar, wantValid: true, wantStr: "bar"},
+		{name: "out of range", layout: model.WidgetLayout(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.layout.Valid(); got != tc.wantValid {
+				t.Fatalf("WidgetLayout(%d).Valid() = %v, want %v", tc.layout, got, tc.wantValid)
+			}
+			if got := tc.layout.String(); got != tc.wantStr {
+				t.Fatalf("WidgetLayout(%d).String() = %q, want %q", tc.layout, got, tc.wantStr)
+			}
+		})
+	}
+}
+
+func TestParseWidgetLayout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.WidgetLayout
+		wantErr bool
+	}{
+		{name: "canonical card", input: "card", want: model.WidgetLayoutCard},
+		{name: "canonical bar", input: "bar", want: model.WidgetLayoutBar},
+		{name: "trimmed uppercase card", input: "  CARD\n", want: model.WidgetLayoutCard},
+		{name: "mixed case bar", input: " Bar\t", want: model.WidgetLayoutBar},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "unknown", wantErr: true},
+		{name: "unsupported layout", input: "grid", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseWidgetLayout(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidWidgetLayout) {
+					t.Fatalf("ParseWidgetLayout(%q) error = %v, want ErrInvalidWidgetLayout", tc.input, err)
+				}
+				if got != 0 {
+					t.Fatalf("ParseWidgetLayout(%q) = %v on error, want 0", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseWidgetLayout(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseWidgetLayout(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseWidgetLayout_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseWidgetLayout("card")
+		_, _ = model.ParseWidgetLayout("bar")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseWidgetLayout canonical allocs = %v, want 0", allocs)
+	}
+}
+
+func TestWidgetLayout_TextAndJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	type sampleConfig struct {
+		Layout model.WidgetLayout `json:"widget_layout"`
+	}
+
+	for _, layout := range model.AllWidgetLayouts() {
+		text, err := layout.MarshalText()
+		if err != nil {
+			t.Fatalf("%v.MarshalText() unexpected error: %v", layout, err)
+		}
+
+		var decoded model.WidgetLayout
+		if err := decoded.UnmarshalText(text); err != nil {
+			t.Fatalf("UnmarshalText(%q) unexpected error: %v", text, err)
+		}
+		if decoded != layout {
+			t.Fatalf("round-trip layout = %v, want %v", decoded, layout)
+		}
+
+		rawJSON, err := json.Marshal(sampleConfig{Layout: layout})
+		if err != nil {
+			t.Fatalf("json.Marshal(%v) unexpected error: %v", layout, err)
+		}
+		var parsed sampleConfig
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal(%s) unexpected error: %v", rawJSON, err)
+		}
+		if parsed.Layout != layout {
+			t.Fatalf("JSON round-trip layout = %v, want %v", parsed.Layout, layout)
+		}
+	}
+
+	t.Run("marshal rejects invalid widget layout", func(t *testing.T) {
+		t.Parallel()
+		var zero model.WidgetLayout
+		if _, err := zero.MarshalText(); !errors.Is(err, model.ErrInvalidWidgetLayout) {
+			t.Fatalf("zero.MarshalText() error = %v, want ErrInvalidWidgetLayout", err)
+		}
+	})
+
+	t.Run("unmarshal preserves receiver on error and guards nil", func(t *testing.T) {
+		t.Parallel()
+		existing := model.WidgetLayoutBar
+		if err := existing.UnmarshalText([]byte("bogus")); !errors.Is(err, model.ErrInvalidWidgetLayout) {
+			t.Fatalf("UnmarshalText(bogus) error = %v, want ErrInvalidWidgetLayout", err)
+		}
+		if existing != model.WidgetLayoutBar {
+			t.Fatalf("receiver mutated on error: got %v, want %v", existing, model.WidgetLayoutBar)
+		}
+
+		var nilPtr *model.WidgetLayout
+		if err := nilPtr.UnmarshalText([]byte("card")); !errors.Is(err, model.ErrInvalidWidgetLayout) {
+			t.Fatalf("nilPtr.UnmarshalText error = %v, want ErrInvalidWidgetLayout", err)
+		}
+	})
+}
+
+func TestAllWidgetLayouts(t *testing.T) {
+	t.Parallel()
+
+	all := model.AllWidgetLayouts()
+	want := []model.WidgetLayout{
+		model.WidgetLayoutCard,
+		model.WidgetLayoutBar,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllWidgetLayouts() = %v, want %v", all, want)
+	}
+	for _, l := range all {
+		if !l.Valid() {
+			t.Fatalf("AllWidgetLayouts() element %v is not valid", l)
+		}
+	}
+
+	all[0] = 0
+	if got := model.AllWidgetLayouts(); got[0] != model.WidgetLayoutCard {
+		t.Fatalf("AllWidgetLayouts() aliased internal backing slice: got %v", got)
+	}
+}

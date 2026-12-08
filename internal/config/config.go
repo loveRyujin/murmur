@@ -193,6 +193,33 @@ var loadUnmarshalers = json.JoinUnmarshalers(
 			return errors.ErrUnsupported
 		}
 	}),
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *model.WidgetLayout) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*dst = model.WidgetLayoutCard
+			return nil
+		case '"':
+			var raw string
+			if err := json.UnmarshalDecode(dec, &raw); err != nil {
+				return err
+			}
+			parsed, err := model.ParseWidgetLayout(raw)
+			if err != nil {
+				// Unknown widget_layout token (e.g. downgraded from a newer
+				// Murmur release): fall back to WidgetLayoutCard without
+				// discarding other user settings.
+				*dst = model.WidgetLayoutCard
+				return nil
+			}
+			*dst = parsed
+			return nil
+		default:
+			return errors.ErrUnsupported
+		}
+	}),
 	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPlacement) error {
 		if dec.PeekKind() == 'n' {
 			// Preserve existing default placement when a widget entry is null
@@ -204,11 +231,24 @@ var loadUnmarshalers = json.JoinUnmarshalers(
 	}),
 )
 
-// WidgetPlacement stores the visibility and desktop screen coordinates of a
-// single floating widget.
+// WidgetPosition stores the desktop screen coordinates of Murmur's unified
+// summary desktop widget.
 //
 // When HasPosition is false, X and Y have not been explicitly positioned by the
-// user and the widget manager places the card at its default screen anchor.
+// user and the widget manager places the summary widget at its default screen
+// anchor for the active layout.
+type WidgetPosition struct {
+	X           int  `json:"x"`
+	Y           int  `json:"y"`
+	HasPosition bool `json:"has_position"`
+}
+
+// WidgetPlacement stores the visibility and legacy desktop screen coordinates
+// of a single metric entry.
+//
+// In Murmur's unified summary widget, Enabled controls whether the metric is
+// displayed inside the summary widget, while X/Y/HasPosition remain parsed and
+// normalized for backward compatibility with legacy config files.
 type WidgetPlacement struct {
 	Enabled     bool `json:"enabled"`
 	X           int  `json:"x"`
@@ -226,6 +266,9 @@ type Config struct {
 	PinnedNIC        string                             `json:"pinned_nic"`
 	PrimaryVolume    string                             `json:"primary_volume"`
 	PinnedGPU        string                             `json:"pinned_gpu"`
+	WidgetVisible    bool                               `json:"widget_visible"`
+	WidgetLayout     model.WidgetLayout                 `json:"widget_layout"`
+	WidgetPosition   WidgetPosition                     `json:"widget_position"`
 	WidgetsLocked    bool                               `json:"widgets_locked"`
 	AutoStart        bool                               `json:"auto_start"`
 	Widgets          map[model.WidgetID]WidgetPlacement `json:"widgets"`
@@ -235,8 +278,9 @@ type Config struct {
 // out-of-the-box settings: 1000 ms sampling, [model.StyleBars] tray icon,
 // [model.LangAuto] display language, [model.ThemeAuto] appearance theme,
 // [model.NetUnitBytes] throughput unit, automatic NIC, primary volume, and GPU
-// selection, unlocked widgets, auto-start disabled, and CPU + Memory desktop
-// widgets enabled (Network, Disk, and GPU disabled).
+// selection, visible [model.WidgetLayoutCard] summary desktop widget unlocked,
+// auto-start disabled, and CPU + GPU + Memory + Network metrics enabled (Disk
+// disabled).
 func Default() Config {
 	allIDs := model.AllWidgetIDs()
 	widgets := make(map[model.WidgetID]WidgetPlacement, len(allIDs))
@@ -249,6 +293,8 @@ func Default() Config {
 		Language:         model.LangAuto,
 		Theme:            model.ThemeAuto,
 		NetUnit:          model.NetUnitBytes,
+		WidgetVisible:    true,
+		WidgetLayout:     model.WidgetLayoutCard,
 		WidgetsLocked:    false,
 		AutoStart:        false,
 		Widgets:          widgets,
@@ -257,11 +303,28 @@ func Default() Config {
 
 func defaultWidgetPlacement(id model.WidgetID) WidgetPlacement {
 	switch id {
-	case model.WidgetCPU, model.WidgetMemory:
+	case model.WidgetCPU, model.WidgetGPU, model.WidgetMemory, model.WidgetNetwork:
 		return WidgetPlacement{Enabled: true}
 	default:
 		return WidgetPlacement{Enabled: false}
 	}
+}
+
+// AnyWidgetMetricEnabled reports whether at least one canonical metric is
+// enabled for display in Murmur's unified desktop summary widget.
+func (c Config) AnyWidgetMetricEnabled() bool {
+	return c.Widgets[model.WidgetCPU].Enabled ||
+		c.Widgets[model.WidgetGPU].Enabled ||
+		c.Widgets[model.WidgetMemory].Enabled ||
+		c.Widgets[model.WidgetNetwork].Enabled ||
+		c.Widgets[model.WidgetDisk].Enabled
+}
+
+// SummaryWidgetShouldOpen reports whether Murmur's unified desktop summary
+// widget should be open (master visibility switch enabled and at least one
+// metric selected).
+func (c Config) SummaryWidgetShouldOpen() bool {
+	return c.WidgetVisible && c.AnyWidgetMetricEnabled()
 }
 
 // SampleInterval returns the sampling period as a [time.Duration]. Non-positive
@@ -277,11 +340,12 @@ func (c Config) SampleInterval() time.Duration {
 
 // Normalize defaults non-positive SampleIntervalMS values to
 // [DefaultSampleIntervalMS] and clamps positive values into
-// [[MinSampleIntervalMS], [MaxSampleIntervalMS]], resets an invalid
-// [model.TrayStyle] to [model.StyleBars] and an invalid [model.Language] to
-// [model.LangAuto], prunes unrecognized widget identifiers, ensures all five
-// canonical [model.WidgetID] entries exist in Widgets, and clamps widget
-// coordinates to [[MinWidgetCoord], [MaxWidgetCoord]].
+// [[MinSampleIntervalMS], [MaxSampleIntervalMS]], resets invalid enum fields
+// ([model.TrayStyle], [model.Language], [model.ThemeMode], [model.NetUnit], and
+// [model.WidgetLayout]) to their canonical defaults, clamps [Config.WidgetPosition]
+// coordinates to [[MinWidgetCoord], [MaxWidgetCoord]], prunes unrecognized
+// widget identifiers, ensures all five canonical [model.WidgetID] entries exist
+// in Widgets, and clamps widget coordinates to [[MinWidgetCoord], [MaxWidgetCoord]].
 func (c *Config) Normalize() {
 	if c == nil {
 		return
@@ -300,6 +364,11 @@ func (c *Config) Normalize() {
 	if !c.NetUnit.Valid() {
 		c.NetUnit = model.NetUnitBytes
 	}
+	if !c.WidgetLayout.Valid() {
+		c.WidgetLayout = model.WidgetLayoutCard
+	}
+	c.WidgetPosition.X = clampInt(c.WidgetPosition.X, MinWidgetCoord, MaxWidgetCoord)
+	c.WidgetPosition.Y = clampInt(c.WidgetPosition.Y, MinWidgetCoord, MaxWidgetCoord)
 	c.PinnedNIC = sanitizeSelection(c.PinnedNIC)
 	c.PrimaryVolume = sanitizeSelection(c.PrimaryVolume)
 	c.PinnedGPU = sanitizeSelection(c.PinnedGPU)
@@ -346,6 +415,9 @@ func (c Config) Equal(other Config) bool {
 		c.PinnedNIC == other.PinnedNIC &&
 		c.PrimaryVolume == other.PrimaryVolume &&
 		c.PinnedGPU == other.PinnedGPU &&
+		c.WidgetVisible == other.WidgetVisible &&
+		c.WidgetLayout == other.WidgetLayout &&
+		c.WidgetPosition == other.WidgetPosition &&
 		c.WidgetsLocked == other.WidgetsLocked &&
 		c.AutoStart == other.AutoStart &&
 		maps.Equal(c.Widgets, other.Widgets)
@@ -417,10 +489,11 @@ func DefaultDir() (string, error) {
 // objects, Load unmarshals onto [Default] and calls [Config.Normalize]:
 //   - Omitted or null fields (including per-widget null entries) retain their
 //     [Default] values.
-//   - Unrecognized string tray_style, language, theme, or net_unit values fall
-//     back to their canonical defaults ([model.StyleBars], [model.LangAuto],
-//     [model.ThemeAuto], [model.NetUnitBytes]) so downgrading from a newer
-//     Murmur version preserves other settings.
+//   - Unrecognized string tray_style, language, theme, net_unit, or
+//     widget_layout values fall back to their canonical defaults
+//     ([model.StyleBars], [model.LangAuto], [model.ThemeAuto],
+//     [model.NetUnitBytes], [model.WidgetLayoutCard]) so downgrading from a
+//     newer Murmur version preserves other settings.
 //   - Malformed JSON, non-object root values (such as top-level null or []),
 //     or wrong JSON field types fail with an error wrapping [ErrCorrupt].
 //

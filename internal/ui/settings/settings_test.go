@@ -31,10 +31,12 @@ func openHeadlessSettings(t *testing.T, s *Settings, opts headless.Options) *hea
 func TestNewNormalizesAndIsolatesConfig(t *testing.T) {
 	t.Parallel()
 
-	// Passing an unnormalized zero-value config must yield canonical defaults.
+	// Passing an unnormalized zero-value config must yield canonical defaults
+	// (preserving zero-value bool WidgetVisible=false).
 	s := New(config.Config{}, Callbacks{})
 	got := s.Config()
 	want := config.Default()
+	want.WidgetVisible = false
 	if !got.Equal(want) {
 		t.Fatalf("New(zero).Config() = %+v, want %+v", got, want)
 	}

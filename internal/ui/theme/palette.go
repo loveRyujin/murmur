@@ -40,6 +40,8 @@ const (
 const (
 	PanelWidth             = 384
 	PanelHeight            = 580
+	SummaryCardWidth       = 244
+	SummaryBarHeight       = 34
 	WidgetWidth            = 232
 	WidgetHeight           = 130
 	SettingsWidth          = 480
@@ -52,6 +54,8 @@ const (
 const (
 	PanelPadding        float32 = 12
 	CardRadius          float32 = 13
+	SummaryCardRadius   float32 = 16
+	SummaryBarRadius    float32 = 17
 	WidgetRadius        float32 = 20
 	SettingsGroupRadius float32 = 11
 	ControlHeight       float32 = 28

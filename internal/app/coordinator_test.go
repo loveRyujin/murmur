@@ -1652,6 +1652,7 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 	dir := t.TempDir()
 	initial := config.Default()
 	initial.PinnedGPU = "0x000000000000beef"
+	initial.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
 	if err := config.Save(dir, initial); err != nil {
 		t.Fatalf("seed config.Save: %v", err)
 	}
@@ -1866,10 +1867,15 @@ func TestCoordinator_OnSelectGPUTriggersProcessSampleOnTabGPU(t *testing.T) {
 func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.T) {
 	t.Parallel()
 
+	initial := config.Default()
+	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+	initial.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: false}
+	initial.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+
 	desktop := newFakeDesktopPlatform()
 	rt := &fakeRuntime{}
 	coord := NewCoordinator(Options{
-		LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+		LoadConfig:           func() (config.Config, error) { return initial.Clone(), nil },
 		SaveConfig:           func(config.Config) error { return nil },
 		Platform:             desktop,
 		PositionDebounce:     -1,
