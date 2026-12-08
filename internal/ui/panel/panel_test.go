@@ -203,9 +203,6 @@ func TestNewAndVisibility(t *testing.T) {
 	if p.Open() {
 		t.Fatal("new panel Open() = true, want false")
 	}
-	if p.WidgetsLocked() {
-		t.Fatal("new panel WidgetsLocked() = true, want false")
-	}
 	if p.Tab() != TabAll {
 		t.Fatalf("initial Tab() = %v, want TabAll", p.Tab())
 	}
@@ -219,10 +216,6 @@ func TestNewAndVisibility(t *testing.T) {
 	p.SetOpen(true)
 	if !p.Open() {
 		t.Fatal("after SetOpen(true), Open() = false")
-	}
-	p.SetWidgetsLocked(true)
-	if !p.WidgetsLocked() {
-		t.Fatal("after SetWidgetsLocked(true), WidgetsLocked() = false")
 	}
 	if p.SetTab(Tab(99)) {
 		t.Fatal("SetTab(invalid) returned true, want false")
@@ -854,19 +847,9 @@ func TestPanelHeadlessHighCoreCountAndLongMetadata(t *testing.T) {
 }
 
 func TestPanelHeadlessActionCallbacks(t *testing.T) {
-	var (
-		cycleClicks    int
-		lockClicks     int
-		settingsClicks int
-	)
+	var settingsClicks int
 
-	var p *Panel
-	p = New(Actions{
-		OnCycleTrayStyle: func() { cycleClicks++ },
-		OnToggleWidgetsLock: func() {
-			lockClicks++
-			p.SetWidgetsLocked(!p.WidgetsLocked())
-		},
+	p := New(Actions{
 		OnOpenSettings: func() { settingsClicks++ },
 	})
 	p.SetOpen(true)
@@ -875,25 +858,14 @@ func TestPanelHeadlessActionCallbacks(t *testing.T) {
 
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
-	if err := session.ClickLabel("Style"); err != nil {
-		t.Fatalf("ClickLabel(Style): %v", err)
-	}
-	if cycleClicks != 1 {
-		t.Errorf("cycleClicks = %d, want 1", cycleClicks)
-	}
-
-	if err := session.ClickLabel("Lock"); err != nil {
-		t.Fatalf("ClickLabel(Lock): %v", err)
-	}
-	if lockClicks != 1 || !p.WidgetsLocked() {
-		t.Errorf("after Lock click: lockClicks=%d locked=%v, want 1/true", lockClicks, p.WidgetsLocked())
-	}
-
-	if err := session.ClickLabel("Unlock"); err != nil {
-		t.Fatalf("ClickLabel(Unlock): %v", err)
-	}
-	if lockClicks != 2 || p.WidgetsLocked() {
-		t.Errorf("after Unlock click: lockClicks=%d locked=%v, want 2/false", lockClicks, p.WidgetsLocked())
+	for _, hit := range session.Snapshot().Hits {
+		if hit.Label == "" {
+			continue
+		}
+		switch hit.Label {
+		case "Style", "Lock", "Unlock":
+			t.Errorf("rendered hits unexpectedly contain removed header button %q", hit.Label)
+		}
 	}
 
 	if err := session.ClickLabel("Settings"); err != nil {
@@ -906,10 +878,8 @@ func TestPanelHeadlessActionCallbacks(t *testing.T) {
 	// Nil action callbacks must not panic when clicked.
 	nilPanel := New(Actions{})
 	nilSession := openHeadlessPanel(t, nilPanel, nil, nil, nil)
-	for _, label := range []string{"Style", "Lock", "Settings"} {
-		if err := nilSession.ClickLabel(label); err != nil {
-			t.Fatalf("nil-actions ClickLabel(%q): %v", label, err)
-		}
+	if err := nilSession.ClickLabel("Settings"); err != nil {
+		t.Fatalf("nil-actions ClickLabel(Settings): %v", err)
 	}
 }
 
@@ -1084,9 +1054,14 @@ func TestPanelHeadlessTreeHasDistinctControls(t *testing.T) {
 
 	tree := session.Tree("")
 	joined := strings.Join(tree, "\n")
-	for _, want := range []string{"Style", "Lock", "Settings", "All", "CPU", "Mem", "Net", "Disk", i18n.EN.ChartCPUHistory, "Memory Usage", "Disk Usage"} {
+	for _, want := range []string{"Settings", "All", "CPU", "Mem", "Net", "Disk", i18n.EN.ChartCPUHistory, "Memory Usage", "Disk Usage"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("accessibility tree missing %q:\n%s", want, joined)
+		}
+	}
+	for _, absent := range []string{"Style", "Lock", "Unlock"} {
+		if id, exists := seenLabel[absent]; exists {
+			t.Errorf("accessibility controls unexpectedly contain removed header button %q (id=%v)", absent, id)
 		}
 	}
 }
@@ -1173,7 +1148,7 @@ func TestPanelSetCatalogHotSwitch(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("ZH All tab layout check failed: %v", err)
 	}
-	assertTextsPresent(t, session, "样式", "锁定", "设置", "总览", "CPU", "内存", "网络", "磁盘", "运行 3d 04h 12m", "8 核")
+	assertTextsPresent(t, session, "设置", "总览", "CPU", "内存", "网络", "磁盘", "运行 3d 04h 12m", "8 核")
 
 	p.SetTab(TabCPU)
 	if err := session.Frame(); err != nil {
@@ -1202,7 +1177,7 @@ func TestPanelSetCatalogHotSwitch(t *testing.T) {
 	if err := session.Frame(); err != nil {
 		t.Fatalf("EN restored Frame: %v", err)
 	}
-	assertTextsPresent(t, session, "Style", "Lock", "Settings", "All", "Mem", "Net", "Disk")
+	assertTextsPresent(t, session, "Settings", "All", "Mem", "Net", "Disk")
 }
 
 func TestPanelApplySteadyStateZeroAllocsZH(t *testing.T) {

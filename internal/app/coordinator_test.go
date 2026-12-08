@@ -700,10 +700,10 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 		t.Errorf("Settings TrayStyle = %v, want StyleRing", coord.Settings().Config().TrayStyle)
 	}
 
-	// 2. Tray menu lock toggle syncs to Panel, Widgets, Platform, and Settings.
+	// 2. Tray menu lock toggle syncs to Widgets, Platform, and Settings.
 	selectLock()
-	if !coord.Config().WidgetsLocked || !coord.Panel().WidgetsLocked() || !coord.Widgets().Locked() || !coord.Settings().Config().WidgetsLocked {
-		t.Error("lock toggle did not propagate across all surfaces")
+	if !coord.Config().WidgetsLocked || !coord.Widgets().Locked() || !coord.Settings().Config().WidgetsLocked {
+		t.Error("lock toggle did not propagate across Config, Widgets, and Settings")
 	}
 	if h, ok := coord.Widgets().PlatformHandle(model.WidgetCPU); !ok || !desktop.clickThrough[h] {
 		t.Errorf("platform click-through was not enabled on CPU widget (ok=%v)", ok)
@@ -746,8 +746,8 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	if got := coord.Sampler().Interval(); got != 2*time.Second {
 		t.Errorf("Sampler.Interval() = %v, want 2s", got)
 	}
-	if coord.Widgets().Locked() || coord.Panel().WidgetsLocked() || coord.Tray().WidgetsLocked() {
-		t.Error("unlock from Settings did not sync to Widgets, Panel, and Tray")
+	if coord.Widgets().Locked() || coord.Tray().WidgetsLocked() {
+		t.Error("unlock from Settings did not sync to Widgets and Tray")
 	}
 
 	// 5. Widget drag updates Config & Settings, then Settings Reset Positions reopens once.
@@ -829,7 +829,7 @@ func TestCoordinatorNoopConfigMutationsSkipRedundantSaves(t *testing.T) {
 	t.Cleanup(func() { _ = coord.Shutdown() })
 
 	// No-op lock toggle and no-op Settings OnChange must not persist.
-	coord.applyWidgetsLocked(false, true, false)
+	coord.onTrayToggleLock(false)
 	coord.onSettingsChange(coord.Config())
 	if err := coord.FlushConfig(t.Context()); err != nil {
 		t.Fatalf("FlushConfig() error = %v", err)
@@ -970,7 +970,7 @@ func TestCoordinatorShutdownBackgroundStopsSamplerAndFlushesWithoutUI(t *testing
 	}
 
 	// Queue a config change, then run ShutdownBackground (simulating post-loop teardown).
-	coord.cycleTrayStyle()
+	coord.onTrayStyleChange(model.StyleRing)
 	if err := coord.ShutdownBackground(); err != nil {
 		t.Fatalf("ShutdownBackground() error = %v", err)
 	}
@@ -1020,7 +1020,7 @@ func TestCoordinatorPreviewAutoStartPreservesConfig(t *testing.T) {
 	}
 }
 
-func TestCoordinatorPanelHeaderActionsAndNoStatusAreaQuitOnClose(t *testing.T) {
+func TestCoordinatorPanelSettingsActionAndNoStatusAreaQuitOnClose(t *testing.T) {
 	t.Parallel()
 
 	allDisabled := config.Default()
@@ -1046,21 +1046,7 @@ func TestCoordinatorPanelHeaderActionsAndNoStatusAreaQuitOnClose(t *testing.T) {
 		t.Fatal("expected Preferences window fallback when status area unavailable and 0 widgets open")
 	}
 
-	// Panel header actions: style cycle, lock toggle, deferred open settings.
-	coord.cycleTrayStyle()
-	if coord.Config().TrayStyle != model.StyleRing {
-		t.Errorf("after cycleTrayStyle(): got %v, want StyleRing", coord.Config().TrayStyle)
-	}
-	coord.toggleWidgetsLockFromPanel()
-	if !coord.Config().WidgetsLocked || !coord.Panel().WidgetsLocked() || !coord.Tray().WidgetsLocked() {
-		t.Error("toggleWidgetsLockFromPanel did not sync across Coordinator, Panel, and Tray")
-	}
-	if rt.drainPosts() != 1 {
-		t.Error("toggleWidgetsLockFromPanel did not defer widget lock sync via Runtime.Post")
-	}
-	if !coord.Widgets().Locked() {
-		t.Error("toggleWidgetsLockFromPanel did not lock Widgets after draining posts")
-	}
+	// Panel header action: deferred open settings.
 	coord.postOpenSettings()
 	if rt.drainPosts() != 1 {
 		t.Error("postOpenSettings did not defer OpenSettings via Runtime.Post")
@@ -1842,7 +1828,7 @@ func TestCoordinator_OnSelectGPUTriggersProcessSampleOnTabGPU(t *testing.T) {
 	}
 }
 
-func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.T) {
+func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.T) {
 	t.Parallel()
 
 	desktop := newFakeDesktopPlatform()
@@ -2014,29 +2000,6 @@ func TestCoordinator_SettingsAndPanelCallbacksDeferWidgetWindowOpsOutOfPaint(t *
 	}
 	if p := coord.Config().Widgets[model.WidgetCPU]; p.HasPosition || p.X != 0 || p.Y != 0 {
 		t.Fatalf("CPU saved position after Reset Positions = %+v, want cleared", p)
-	}
-
-	// Rebind reopened CPU handle before testing Panel lock toggle deferral.
-	if reopened := rt.findWindowByTitle(widget.TitleCPU); reopened != nil {
-		reopened.triggerWake()
-	}
-
-	// 5. Panel lock toggle must also defer Platform.SetClickThrough out of paint.
-	beforePanelClickThrough := clickThroughOps
-	inClickPass = true
-	coord.toggleWidgetsLockFromPanel()
-	inClickPass = false
-	if clickThroughOps != beforePanelClickThrough {
-		t.Fatal("toggleWidgetsLockFromPanel invoked SetClickThrough synchronously")
-	}
-	if posts := rt.drainPosts(); posts != 1 {
-		t.Fatalf("toggleWidgetsLockFromPanel drained %d posts, want 1", posts)
-	}
-	if coord.Widgets().Locked() {
-		t.Fatal("Widgets().Locked() = true after deferred Panel unlock toggle")
-	}
-	if clickThroughOps <= beforePanelClickThrough {
-		t.Fatal("deferred toggleWidgetsLockFromPanel did not invoke Platform.SetClickThrough")
 	}
 
 	if len(violations) != 0 {

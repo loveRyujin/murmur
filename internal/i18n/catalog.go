@@ -39,13 +39,8 @@ type Catalog struct {
 	TooltipCPULabel    string
 	TooltipMemoryLabel string
 
-	// Details panel header and action pills.
+	// Details panel header and action pill.
 	UptimePrefix         string
-	PanelStyleButton     string
-	PanelStyleTooltip    string
-	PanelLockButton      string
-	PanelUnlockButton    string
-	PanelLockTooltip     string
 	PanelSettingsButton  string
 	PanelSettingsTooltip string
 
@@ -203,11 +198,6 @@ var enCatalog = Catalog{
 	TooltipMemoryLabel: "MEM",
 
 	UptimePrefix:         "Up ",
-	PanelStyleButton:     "Style",
-	PanelStyleTooltip:    "Cycle tray icon style",
-	PanelLockButton:      "Lock",
-	PanelUnlockButton:    "Unlock",
-	PanelLockTooltip:     "Toggle desktop widget lock",
 	PanelSettingsButton:  "Settings",
 	PanelSettingsTooltip: "Open preferences",
 
@@ -358,11 +348,6 @@ var zhCatalog = Catalog{
 	TooltipMemoryLabel: "内存",
 
 	UptimePrefix:         "运行 ",
-	PanelStyleButton:     "样式",
-	PanelStyleTooltip:    "切换托盘图标样式",
-	PanelLockButton:      "锁定",
-	PanelUnlockButton:    "解锁",
-	PanelLockTooltip:     "切换桌面挂件锁定状态",
 	PanelSettingsButton:  "设置",
 	PanelSettingsTooltip: "打开偏好设置",
 

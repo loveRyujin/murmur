@@ -83,22 +83,6 @@ func (p *Panel) renderHeader(c ui.C) {
 				Ellipsis()
 		})
 
-		if pillGhostButton(c, cat.PanelStyleButton, cat.PanelStyleTooltip).Clicked() {
-			if p.actions.OnCycleTrayStyle != nil {
-				p.actions.OnCycleTrayStyle()
-			}
-		}
-
-		lockLabel := cat.PanelLockButton
-		if p.widgetsLocked {
-			lockLabel = cat.PanelUnlockButton
-		}
-		if pillGhostButton(c, lockLabel, cat.PanelLockTooltip).Clicked() {
-			if p.actions.OnToggleWidgetsLock != nil {
-				p.actions.OnToggleWidgetsLock()
-			}
-		}
-
 		if pillGhostButton(c, cat.PanelSettingsButton, cat.PanelSettingsTooltip).Clicked() {
 			if p.actions.OnOpenSettings != nil {
 				p.actions.OnOpenSettings()
