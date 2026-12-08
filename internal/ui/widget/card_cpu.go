@@ -80,6 +80,7 @@ type HistoryViews struct {
 // accessibility fallback state, and lock-mode drag affordance state common to
 // all four widget cards.
 type cardBase struct {
+	pal              theme.Palette
 	theme            gfx.Theme
 	cat              *i18n.Catalog
 	pageBg           gfx.Color
@@ -89,11 +90,28 @@ type cardBase struct {
 }
 
 func (b *cardBase) init() {
-	b.theme = theme.DarkTheme()
+	b.pal = theme.DarkPalette()
+	b.theme = theme.ThemeFor(b.pal)
 	b.cat = i18n.EN
 	b.transparent = true
 	b.preferOpaqueFill = false
 	b.syncSurface()
+}
+
+// Dark reports whether the widget card is currently using Murmur's dark
+// appearance palette.
+func (b *cardBase) Dark() bool {
+	return b.pal.IsDark
+}
+
+func (b *cardBase) setDark(dark bool) bool {
+	if b.pal.IsDark == dark {
+		return false
+	}
+	b.pal = theme.PaletteFor(dark)
+	b.theme = theme.ThemeFor(b.pal)
+	b.syncSurface()
+	return true
 }
 
 // Catalog returns the active localization catalog, defaulting to [i18n.EN].
@@ -183,8 +201,8 @@ func (b *cardBase) CornerRadius() float32 {
 
 func (b *cardBase) syncSurface() {
 	if !b.transparent {
-		b.pageBg = theme.PanelBackgroundSolid
-		b.theme.Background = theme.PanelBackgroundSolid
+		b.pageBg = b.pal.PanelBackgroundSolid
+		b.theme.Background = b.pal.PanelBackgroundSolid
 	} else {
 		// Transparent page fill paired with a zero-alpha ClearColor keeps the 4
 		// outer corners outside Radius(WidgetRadius) 100% transparent on macOS
@@ -194,24 +212,24 @@ func (b *cardBase) syncSurface() {
 		b.theme.Background = gfx.Color{}
 	}
 	if b.OpaqueFallback() {
-		b.theme.Card = theme.CardBackgroundSolid
+		b.theme.Card = b.pal.CardBackgroundSolid
 	} else {
-		b.theme.Card = theme.CardBackground
+		b.theme.Card = b.pal.CardBackground
 	}
 }
 
 func (b *cardBase) surfaceColor() gfx.Color {
 	if b.OpaqueFallback() {
-		return theme.PanelBackgroundSolid
+		return b.pal.PanelBackgroundSolid
 	}
-	return theme.WidgetBackground
+	return b.pal.WidgetBackground
 }
 
 func (b *cardBase) borderColor() gfx.Color {
 	if b.locked {
-		return theme.BorderSubtle
+		return b.pal.BorderSubtle
 	}
-	return theme.WidgetUnlockedBorder
+	return b.pal.WidgetUnlockedBorder
 }
 
 func (b *cardBase) rootContainer(c ui.C) ui.Box {
@@ -353,7 +371,7 @@ func NewCPUCard() *CPUCard {
 	c.series[0] = chart.Series{
 		Key:   "cpu",
 		Label: cat.MetricCPU,
-		Color: theme.LoadNormalColor,
+		Color: c.pal.LoadNormal,
 	}
 	c.chart.Chart = chart.AreaChart{
 		Label:       cat.ChartCPUHistory,
@@ -379,6 +397,17 @@ func (c *CPUCard) ID() model.WidgetID {
 // Title returns [TitleCPU].
 func (c *CPUCard) Title() string {
 	return TitleCPU
+}
+
+// SetDark switches the card between dark and light palettes and refreshes its
+// cached chart series color without allocating. It reports whether the polarity
+// changed.
+func (c *CPUCard) SetDark(dark bool) bool {
+	if !c.setDark(dark) {
+		return false
+	}
+	c.series[0].Color = c.pal.ColorForLevel(c.loadLevel)
+	return true
 }
 
 // SetCatalog updates the card's localization catalog and refreshes cached core
@@ -437,7 +466,7 @@ func (c *CPUCard) Apply(snap *collector.Snapshot, history HistoryViews) bool {
 	}
 	if c.loadLevel != level {
 		c.loadLevel = level
-		c.series[0].Color = level.Color()
+		c.series[0].Color = c.pal.ColorForLevel(level)
 		changed = true
 	}
 	if c.totalPercent != pct {
@@ -547,12 +576,12 @@ func (c *CPUCard) View(ctx ui.C) {
 			ui.Text(ctx, cat.MetricCPU).
 				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextPrimary)
+				Color(c.pal.TextPrimary)
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(heroColorForLevel(c.loadLevel))
+				Color(c.pal.HeroColorForLevel(c.loadLevel))
 		})
 
 		// Compact 60-second CPU utilization area sparkline.
@@ -573,7 +602,7 @@ func (c *CPUCard) View(ctx ui.C) {
 						Grow(1).
 						FillHeight().
 						Justify(ui.End).
-						Background(theme.TrackBackground).
+						Background(c.pal.TrackBackground).
 						Radius(coreBarRadius).
 						Clip().
 						Children(func() {
@@ -581,7 +610,7 @@ func (c *CPUCard) View(ctx ui.C) {
 								ui.Container(ctx).
 									FillWidth().
 									HeightPercent(pct).
-									Background(theme.ColorForPercent(pct)).
+									Background(c.pal.ColorForPercent(pct)).
 									Radius(coreBarRadius)
 							}
 						})
@@ -591,7 +620,7 @@ func (c *CPUCard) View(ctx ui.C) {
 			ui.Text(ctx, c.coresSummary).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.TextMuted)
+				Color(c.pal.TextMuted)
 		})
 	})
 }

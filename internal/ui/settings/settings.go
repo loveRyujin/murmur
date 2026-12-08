@@ -42,6 +42,7 @@ var (
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
 	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
 	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk, model.WidgetGPU}
+	themeChoices          = []model.ThemeMode{model.ThemeAuto, model.ThemeDark, model.ThemeLight}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
 
@@ -93,6 +94,7 @@ type Settings struct {
 	cfg                config.Config
 	widgetEnabled      [len(widgetChoices)]bool
 	callbacks          Callbacks
+	pal                theme.Palette
 	theme              gfx.Theme
 	cat                *i18n.Catalog
 	inv                *app.Invalidator
@@ -123,10 +125,12 @@ func New(initial config.Config, cb Callbacks) *Settings {
 	cfg := initial.Clone()
 	cfg.Normalize()
 
+	pal := theme.DarkPalette()
 	s := &Settings{
 		cfg:                cfg,
 		callbacks:          cb,
-		theme:              theme.OpaqueDarkTheme(),
+		pal:                pal,
+		theme:              theme.OpaqueThemeFor(pal),
 		cat:                i18n.EN,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
@@ -140,6 +144,25 @@ func New(initial config.Config, cb Callbacks) *Settings {
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
 	return s
+}
+
+// Dark reports whether the Preferences window is currently using Murmur's dark
+// appearance palette.
+func (s *Settings) Dark() bool {
+	return s.pal.IsDark
+}
+
+// SetDark switches the Preferences window between Murmur's dark and light
+// palettes, rebuilding the cached opaque Viva theme and requesting an immediate
+// repaint when open. It reports whether the polarity changed.
+func (s *Settings) SetDark(dark bool) bool {
+	if s.pal.IsDark == dark {
+		return false
+	}
+	s.pal = theme.PaletteFor(dark)
+	s.theme = theme.OpaqueThemeFor(s.pal)
+	s.invalidate()
+	return true
 }
 
 // Catalog returns the active localization catalog, defaulting to [i18n.EN].
@@ -403,7 +426,7 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 		TitlebarHeight:    theme.SettingsTitlebarHeight,
 		WindowBorderColor: s.borderColorFn,
 		WindowControls:    s.windowControlsFn,
-		ClearColor:        appColor(theme.PanelBackgroundSolid),
+		ClearColor:        appColor(s.pal.PanelBackgroundSolid),
 		Invalidator:       inv,
 		OnWake:            onWake,
 		OnClosed:          onClosed,
@@ -431,16 +454,16 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 }
 
 func (s *Settings) windowBorderColor() app.Color {
-	return appColor(theme.WindowBorderSolid)
+	return appColor(s.pal.WindowBorderSolid)
 }
 
 func (s *Settings) windowControlsStyle() app.WindowControlsStyle {
 	cat := s.catalog()
 	return app.WindowControlsStyle{
-		Foreground:      theme.TextSecondary,
-		Hover:           theme.CardHoverBackground,
-		Pressed:         theme.BorderStrong,
-		Close:           theme.LoadCriticalColor,
+		Foreground:      s.pal.TextSecondary,
+		Hover:           s.pal.CardHoverBackground,
+		Pressed:         s.pal.BorderStrong,
+		Close:           s.pal.LoadCritical,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        cat.WindowMinimize,
 		Maximize:        cat.WindowMaximize,
@@ -525,12 +548,10 @@ const (
 	sectionLabelSize   float32 = 12
 )
 
-var settingsHairline = ui.RGBA(255, 255, 255, 0.08)
-
 func (s *Settings) view(c ui.C) {
 	ui.Column(c).Fill().Children(func() {
 		s.renderTitlebar(c)
-		renderSettingsHairline(c)
+		s.renderHairline(c)
 		ui.Scroll(c).FillWidth().Basis(0).Grow(1).Scrollbars().Children(func() {
 			ui.Column(c).FillWidth().PadX(settingsPadX).PadY(settingsPadY).Gap(settingsSectionGap).Children(func() {
 				s.renderTrayStyleSection(c)
@@ -550,7 +571,7 @@ func (s *Settings) renderTitlebar(c ui.C) {
 		FillWidth().
 		Height(theme.SettingsTitlebarHeight).
 		Shrink(0).
-		Background(theme.TitlebarBackgroundSolid).
+		Background(s.pal.TitlebarBackgroundSolid).
 		PadLeft(max(leading, settingsPadX)).
 		PadRight(max(trailing, settingsPadX)).
 		Items(ui.Center).
@@ -566,7 +587,7 @@ func (s *Settings) renderTitlebar(c ui.C) {
 			ui.Text(c, cat.SettingsWindowTitle).
 				FontSize(theme.BodyFontSize).
 				Bold().
-				Color(theme.TextPrimary).
+				Color(s.pal.TextPrimary).
 				Ellipsis()
 		})
 }
@@ -580,7 +601,7 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsNetUnitLabel).
 					FontSize(theme.BodyFontSize).
-					Color(theme.TextPrimary).
+					Color(s.pal.TextPrimary).
 					Shrink(0)
 
 				prevUnit := s.cfg.NetUnit
@@ -590,11 +611,11 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 					s.notifyChange()
 				}
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsNetAdapterLabel).
 					FontSize(theme.BodyFontSize).
-					Color(theme.TextPrimary).
+					Color(s.pal.TextPrimary).
 					Shrink(0)
 
 				prevNIC := s.cfg.PinnedNIC
@@ -607,11 +628,11 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 					s.notifyChange()
 				}
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsPrimaryVolumeLabel).
 					FontSize(theme.BodyFontSize).
-					Color(theme.TextPrimary).
+					Color(s.pal.TextPrimary).
 					Shrink(0)
 
 				prevVol := s.cfg.PrimaryVolume
@@ -624,11 +645,11 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 					s.notifyChange()
 				}
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsGPUAdapterLabel).
 					FontSize(theme.BodyFontSize).
-					Color(theme.TextPrimary).
+					Color(s.pal.TextPrimary).
 					Shrink(0)
 
 				prevGPU := s.cfg.PinnedGPU
@@ -650,7 +671,7 @@ func (s *Settings) renderSectionHeader(c ui.C, title string, trailing func()) {
 		ui.Text(c, title).
 			FontSize(sectionLabelSize).
 			Bold().
-			Color(theme.TextSecondary)
+			Color(s.pal.TextSecondary)
 		if trailing != nil {
 			trailing()
 		}
@@ -663,7 +684,7 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 		s.renderSectionHeader(c, cat.SettingsSectionTray, func() {
 			ui.Text(c, cat.SettingsLiveApplyHint).
 				FontSize(theme.CaptionFontSize).
-				Color(theme.TextMuted)
+				Color(s.pal.TextMuted)
 		})
 
 		s.renderGroup(c, 9, func() {
@@ -698,7 +719,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 			ui.Text(c, s.sampleIntervalCaptionText()).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.TextMuted)
+				Color(s.pal.TextMuted)
 		})
 
 		s.renderGroup(c, 9, func() {
@@ -728,17 +749,17 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 				s.renderWidgetToggle(c, 0)
 				s.renderWidgetToggle(c, 1)
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
 				s.renderWidgetToggle(c, 2)
 				s.renderWidgetToggle(c, 3)
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
 				s.renderWidgetToggle(c, 4)
 				ui.Row(c).Basis(0).Grow(1)
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
 				if ui.Switch(c, &s.cfg.WidgetsLocked, cat.SettingsLockWidgets).Changed() {
 					s.notifyChange()
@@ -767,9 +788,23 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 
 		s.renderGroup(c, 2, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsThemeLabel).
+					FontSize(theme.BodyFontSize).
+					Color(s.pal.TextPrimary).
+					Shrink(0)
+
+				prevTheme := s.cfg.Theme
+				changed := ui.Choice(c.Key("theme"), &s.cfg.Theme, themeChoices, cat.ThemeModeLabel).
+					Changed()
+				if changed || s.cfg.Theme != prevTheme {
+					s.notifyChange()
+				}
+			})
+			s.renderHairline(c)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsLanguageLabel).
 					FontSize(theme.BodyFontSize).
-					Color(theme.TextPrimary).
+					Color(s.pal.TextPrimary).
 					Shrink(0)
 
 				prevLang := s.cfg.Language
@@ -779,7 +814,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					s.notifyChange()
 				}
 			})
-			renderSettingsHairline(c)
+			s.renderHairline(c)
 			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(6).Children(func() {
 				prevAutoStart := s.cfg.AutoStart
 				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Changed() {
@@ -791,17 +826,17 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					ui.Paragraph(c, s.autoStartStatus, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
-						Color(theme.LoadCriticalColor)
+						Color(s.pal.LoadCritical)
 				case !s.autoStartSupported:
 					ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
-						Color(theme.TextSecondary)
+						Color(s.pal.TextSecondary)
 				default:
 					ui.Paragraph(c, cat.SettingsAutoStartSupported, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
-						Color(theme.TextMuted)
+						Color(s.pal.TextMuted)
 				}
 			})
 		})
@@ -811,16 +846,16 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 func (s *Settings) renderGroup(c ui.C, padY float32, body func()) {
 	ui.Column(c).
 		FillWidth().
-		Background(theme.CardBackgroundSolid).
+		Background(s.pal.CardBackgroundSolid).
 		Radius(theme.SettingsGroupRadius).
-		Border(theme.BorderWidth, theme.BorderSubtle).
+		Border(theme.BorderWidth, s.pal.BorderSubtle).
 		PadX(settingsGroupPadX).
 		PadY(padY).
 		Children(body)
 }
 
-func renderSettingsHairline(c ui.C) {
-	ui.Container(c).FillWidth().Height(1).Background(settingsHairline)
+func (s *Settings) renderHairline(c ui.C) {
+	ui.Container(c).FillWidth().Height(1).Background(s.pal.HairlineDivider)
 }
 
 func appColor(c gfx.Color) app.Color {

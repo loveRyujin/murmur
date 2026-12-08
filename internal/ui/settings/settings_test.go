@@ -949,3 +949,126 @@ func TestHeadlessConstrainedHeightScrollLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	if !s.Dark() {
+		t.Fatal("new Settings.Dark() = false, want true")
+	}
+	if s.SetDark(true) {
+		t.Fatal("SetDark(true) when already dark = true, want false")
+	}
+
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("EN CheckStrict failed: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("EN layout check failed: %v", err)
+	}
+	for _, want := range []string{"Theme", "System", "Dark", "Light", "Language", "Follow System"} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("EN missing %q: %v", want, err)
+		}
+	}
+
+	// Click Light, Dark, and System in EN.
+	if err := session.ClickLabel("Light"); err != nil {
+		t.Fatalf("ClickLabel(Light) failed: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Theme != model.ThemeLight || s.Config().Theme != model.ThemeLight {
+		t.Fatalf("after clicking Light: changes=%+v cfg.Theme=%v", changes, s.Config().Theme)
+	}
+	if err := session.ClickLabel("Dark"); err != nil {
+		t.Fatalf("ClickLabel(Dark) failed: %v", err)
+	}
+	if len(changes) != 2 || changes[1].Theme != model.ThemeDark {
+		t.Fatalf("after clicking Dark: changes=%+v", changes)
+	}
+	if err := session.ClickLabel("System"); err != nil {
+		t.Fatalf("ClickLabel(System) failed: %v", err)
+	}
+	if len(changes) != 3 || changes[2].Theme != model.ThemeAuto {
+		t.Fatalf("after clicking System: changes=%+v", changes)
+	}
+
+	// Switch Settings to light mode and verify WindowConfig, border, controls, and paint.
+	if !s.SetDark(false) {
+		t.Fatal("SetDark(false) = false, want true")
+	}
+	if s.Dark() {
+		t.Fatal("Settings.Dark() = true after SetDark(false)")
+	}
+	light := theme.LightPalette()
+	lightCfg := s.WindowConfig(nil, nil, nil)
+	if wantClear := appColor(light.PanelBackgroundSolid); lightCfg.ClearColor != wantClear {
+		t.Errorf("light ClearColor = %+v, want %+v", lightCfg.ClearColor, wantClear)
+	}
+	if gotBorder, wantBorder := lightCfg.WindowBorderColor(), appColor(light.WindowBorderSolid); gotBorder != wantBorder {
+		t.Errorf("light WindowBorderColor() = %+v, want %+v", gotBorder, wantBorder)
+	}
+	gotControls := lightCfg.WindowControls()
+	wantControls := app.WindowControlsStyle{
+		Foreground:      light.TextSecondary,
+		Hover:           light.CardHoverBackground,
+		Pressed:         light.BorderStrong,
+		Close:           light.LoadCritical,
+		CloseForeground: gfx.RGB(255, 255, 255),
+		Minimize:        i18n.EN.WindowMinimize,
+		Maximize:        i18n.EN.WindowMaximize,
+		Restore:         i18n.EN.WindowRestore,
+		CloseName:       i18n.EN.WindowClose,
+	}
+	if gotControls != wantControls {
+		t.Errorf("light WindowControls() = %+v, want %+v", gotControls, wantControls)
+	}
+
+	lightSession, err := headless.Open(lightCfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open light settings failed: %v", err)
+	}
+	t.Cleanup(lightSession.Close)
+	if err := lightSession.CheckStrict(); err != nil {
+		t.Fatalf("light EN CheckStrict failed: %v", err)
+	}
+	if err := lightSession.Expect("layout", "clean"); err != nil {
+		t.Fatalf("light EN layout check failed: %v", err)
+	}
+
+	// Verify ZH localization and Strict uniqueness in light mode too.
+	s.SetCatalog(i18n.ZH)
+	if err := lightSession.Frame(); err != nil {
+		t.Fatalf("light ZH Frame() failed: %v", err)
+	}
+	if err := lightSession.CheckStrict(); err != nil {
+		t.Fatalf("light ZH CheckStrict failed: %v", err)
+	}
+	if err := lightSession.Expect("layout", "clean"); err != nil {
+		t.Fatalf("light ZH layout check failed: %v", err)
+	}
+	for _, want := range []string{
+		i18n.ZH.SettingsThemeLabel,
+		i18n.ZH.ThemeAutoLabel,
+		i18n.ZH.ThemeDarkLabel,
+		i18n.ZH.ThemeLightLabel,
+		i18n.ZH.SettingsLanguageLabel,
+		i18n.ZH.LangAutoLabel,
+	} {
+		if err := lightSession.Expect("text", want); err != nil {
+			t.Fatalf("light ZH missing %q: %v", want, err)
+		}
+	}
+	if err := lightSession.ClickLabel(i18n.ZH.ThemeLightLabel); err != nil {
+		t.Fatalf("ZH ClickLabel(%q) failed: %v", i18n.ZH.ThemeLightLabel, err)
+	}
+	if s.Config().Theme != model.ThemeLight {
+		t.Fatalf("after clicking ZH Light: Theme = %v, want ThemeLight", s.Config().Theme)
+	}
+}

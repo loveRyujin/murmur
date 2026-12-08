@@ -180,9 +180,12 @@ type gpuEngineCache struct {
 type Panel struct {
 	noCopy noCopy
 
-	theme   ui.Theme
-	cat     *i18n.Catalog
-	actions Actions
+	pal            theme.Palette
+	theme          ui.Theme
+	backdropActive bool
+	backdropFn     func() app.BackdropStyle
+	cat            *i18n.Catalog
+	actions        Actions
 
 	lastSnap    collector.Snapshot
 	lastHistory HistoryViews
@@ -320,6 +323,8 @@ type Panel struct {
 
 	// Cached Battery display state (rendered on TabAll only when present).
 	batteryPresent     bool
+	batteryGreen       bool
+	batteryDischarging bool
 	batteryPercent     float32
 	batteryLevel       theme.LoadLevel
 	batteryHeroColor   ui.Color
@@ -346,18 +351,22 @@ type Panel struct {
 // zero-value safe fallback strings. The returned panel starts closed
 // ([Panel.Open] == false) on [TabAll].
 func New(actions Actions) *Panel {
+	pal := theme.DarkPalette()
 	p := &Panel{
-		theme:       theme.DarkTheme(),
-		cat:         i18n.EN,
-		actions:     actions,
-		activeTab:   TabAll,
-		netUnit:     model.NetUnitBytes,
-		cpuVersion:  1,
-		gpuVersion:  1,
-		memVersion:  1,
-		netVersion:  1,
-		diskVersion: 1,
+		pal:            pal,
+		theme:          theme.ThemeFor(pal),
+		backdropActive: true,
+		cat:            i18n.EN,
+		actions:        actions,
+		activeTab:      TabAll,
+		netUnit:        model.NetUnitBytes,
+		cpuVersion:     1,
+		gpuVersion:     1,
+		memVersion:     1,
+		netVersion:     1,
+		diskVersion:    1,
 	}
+	p.backdropFn = p.windowBackdrop
 	p.adapterLabelFn = p.formatAdapterChoice
 	p.netAdapterChoicesBuf[0] = ""
 	p.netAdapterChoiceCount = 1
@@ -375,7 +384,7 @@ func New(actions Actions) *Panel {
 	p.cpuSeries[0] = chart.Series{
 		Key:   "cpu",
 		Label: cat.MetricCPU,
-		Color: theme.LoadNormalColor,
+		Color: p.pal.LoadNormal,
 	}
 	p.cpuChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
@@ -405,7 +414,7 @@ func New(actions Actions) *Panel {
 	p.gpuSeries[0] = chart.Series{
 		Key:   "gpu",
 		Label: cat.MetricGPU,
-		Color: theme.AccentGPU,
+		Color: p.pal.AccentGPU,
 	}
 	p.gpuChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
@@ -435,7 +444,7 @@ func New(actions Actions) *Panel {
 	p.memSeries[0] = chart.Series{
 		Key:   "mem",
 		Label: cat.MetricMemory,
-		Color: theme.AccentMemory,
+		Color: p.pal.AccentMemory,
 	}
 	p.memChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
@@ -465,12 +474,12 @@ func New(actions Actions) *Panel {
 	p.netSeries[0] = chart.Series{
 		Key:   "download",
 		Label: cat.SeriesDownload,
-		Color: theme.AccentDownload,
+		Color: p.pal.AccentDownload,
 	}
 	p.netSeries[1] = chart.Series{
 		Key:   "upload",
 		Label: cat.SeriesUpload,
-		Color: theme.AccentUpload,
+		Color: p.pal.AccentUpload,
 	}
 	p.netChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
@@ -497,12 +506,12 @@ func New(actions Actions) *Panel {
 	p.diskSeries[0] = chart.Series{
 		Key:   "read",
 		Label: cat.SeriesRead,
-		Color: theme.AccentDiskRead,
+		Color: p.pal.AccentDiskRead,
 	}
 	p.diskSeries[1] = chart.Series{
 		Key:   "write",
 		Label: cat.SeriesWrite,
-		Color: theme.AccentDiskWrite,
+		Color: p.pal.AccentDiskWrite,
 	}
 	p.diskChart = &chart.AreaChartView{
 		Chart: chart.AreaChart{
@@ -528,6 +537,101 @@ func New(actions Actions) *Panel {
 
 	p.applySnapshot(&collector.Snapshot{}, HistoryViews{})
 	return p
+}
+
+// Dark reports whether the details panel is currently using Murmur's dark
+// appearance palette.
+func (p *Panel) Dark() bool {
+	return p.pal.IsDark
+}
+
+// SetDark switches the details panel between Murmur's dark and light palettes,
+// rebuilding the cached Viva theme (preserving opaque fallback when the native
+// backdrop is inactive) and recomputing cached telemetry/chart colors in 0
+// allocations. It reports whether the appearance polarity changed.
+func (p *Panel) SetDark(dark bool) bool {
+	if p.pal.IsDark == dark {
+		return false
+	}
+	p.pal = theme.PaletteFor(dark)
+	p.theme = theme.ThemeFor(p.pal)
+	if !p.backdropActive {
+		p.theme.Background = p.pal.PanelBackgroundSolid
+	}
+	p.refreshPaletteColors()
+	return true
+}
+
+func (p *Panel) refreshPaletteColors() {
+	p.cpuHeroColor = p.pal.HeroColorForDisplayed(p.cpuPercent, 0)
+	p.cpuHeroColor1DP = p.pal.HeroColorForDisplayed(p.cpuPercent, 1)
+	p.cpuChartColor = p.pal.ColorForDisplayed(p.cpuPercent, 0)
+	p.cpuSeries[0].Color = p.cpuChartColor
+
+	if p.gpuAvailable {
+		p.gpuHeroColor = p.pal.HeroColorForDisplayed(p.gpuPercent, 0)
+		p.gpuHeroColor1DP = p.pal.HeroColorForDisplayed(p.gpuPercent, 1)
+		p.gpuChartColor = p.pal.AccentColorForPercent(p.gpuPercent, p.pal.AccentGPU)
+		for i := range p.gpuEngineCount {
+			p.gpuEngines[i].color = p.pal.AccentColorForPercent(p.gpuEngines[i].percent, p.pal.AccentGPU)
+		}
+		if p.gpuHasDedicatedVRAM {
+			p.gpuVRAMBarColor = p.pal.VRAMBarColor(p.gpuVRAMLevel)
+		} else {
+			p.gpuVRAMBarColor = p.pal.AccentVRAM
+		}
+	} else {
+		p.gpuHeroColor = p.pal.TextMuted
+		p.gpuHeroColor1DP = p.pal.TextMuted
+		p.gpuChartColor = p.pal.AccentGPU
+		p.gpuVRAMBarColor = p.pal.AccentVRAM
+	}
+	p.gpuSeries[0].Color = p.gpuChartColor
+
+	p.memHeroColor = p.pal.HeroColorForDisplayed(p.memPercent, 0)
+	p.memHeroColor1DP = p.pal.HeroColorForDisplayed(p.memPercent, 1)
+	p.memAccentColor = p.pal.AccentColorForPercent(p.memPercent, p.pal.AccentMemory)
+	p.memSeries[0].Color = p.memAccentColor
+
+	p.netSeries[0].Color = p.pal.AccentDownload
+	p.netSeries[1].Color = p.pal.AccentUpload
+
+	p.diskHeroColor = p.pal.HeroColorForDisplayed(p.diskPercent, 0)
+	p.diskSeries[0].Color = p.pal.AccentDiskRead
+	p.diskSeries[1].Color = p.pal.AccentDiskWrite
+
+	p.syncBatteryColors()
+}
+
+func (p *Panel) syncBatteryColors() {
+	if !p.batteryPresent {
+		p.batteryHeroColor = p.pal.TextPrimary
+		p.batteryStatusColor = p.pal.TextSecondary
+		return
+	}
+	p.batteryHeroColor = p.pal.HeroColorForLevel(p.batteryLevel)
+	switch {
+	case p.batteryGreen:
+		p.batteryStatusColor = p.pal.AccentMemory
+	case p.batteryDischarging:
+		switch p.batteryLevel {
+		case theme.LoadCritical:
+			p.batteryStatusColor = p.pal.LoadCritical
+		case theme.LoadWarning:
+			p.batteryStatusColor = p.pal.LoadWarning
+		default:
+			p.batteryStatusColor = p.pal.TextSecondary
+		}
+	default:
+		p.batteryStatusColor = p.pal.TextSecondary
+	}
+}
+
+func (p *Panel) windowBackdrop() app.BackdropStyle {
+	return app.BackdropStyle{
+		Kind: app.BackdropAcrylic,
+		Dark: p.pal.IsDark,
+	}
 }
 
 // Catalog returns the active localization catalog, defaulting to [i18n.EN].
@@ -1017,9 +1121,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 
 	// CPU aggregate, hero colors, per-core bars & 60s chart binding.
 	p.cpuPercent = collector.ClampPercent(snap.CPU.TotalPercent)
-	p.cpuHeroColor = theme.HeroColorForDisplayed(p.cpuPercent, 0)
-	p.cpuHeroColor1DP = theme.HeroColorForDisplayed(p.cpuPercent, 1)
-	p.cpuChartColor = theme.ColorForDisplayed(p.cpuPercent, 0)
+	p.cpuHeroColor = p.pal.HeroColorForDisplayed(p.cpuPercent, 0)
+	p.cpuHeroColor1DP = p.pal.HeroColorForDisplayed(p.cpuPercent, 1)
+	p.cpuChartColor = p.pal.ColorForDisplayed(p.cpuPercent, 0)
 	p.cpuPercentText = theme.StringIfChanged(p.cpuPercentText, scratch.Percent(p.cpuPercent, 0))
 	p.cpuPercent1DP = theme.StringIfChanged(p.cpuPercent1DP, scratch.Percent(p.cpuPercent, 1))
 
@@ -1056,9 +1160,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	if activeGPU, ok := snap.GPU.Active(); ok {
 		p.gpuAvailable = true
 		p.gpuPercent = collector.ClampPercent(activeGPU.UtilPercent)
-		p.gpuHeroColor = theme.HeroColorForDisplayed(p.gpuPercent, 0)
-		p.gpuHeroColor1DP = theme.HeroColorForDisplayed(p.gpuPercent, 1)
-		p.gpuChartColor = theme.AccentColorForPercent(p.gpuPercent, theme.AccentGPU)
+		p.gpuHeroColor = p.pal.HeroColorForDisplayed(p.gpuPercent, 0)
+		p.gpuHeroColor1DP = p.pal.HeroColorForDisplayed(p.gpuPercent, 1)
+		p.gpuChartColor = p.pal.AccentColorForPercent(p.gpuPercent, p.pal.AccentGPU)
 		p.gpuPercentText = theme.StringIfChanged(p.gpuPercentText, scratch.Percent(p.gpuPercent, 0))
 		p.gpuPercent1DP = theme.StringIfChanged(p.gpuPercent1DP, scratch.Percent(p.gpuPercent, 1))
 		p.gpuNameText = activeGPU.Name
@@ -1104,7 +1208,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 			slot.label = lbl
 			slot.percent = pct
 			slot.pctText = theme.StringIfChanged(slot.pctText, scratch.Percent(pct, 0))
-			slot.color = theme.AccentColorForPercent(pct, theme.AccentGPU)
+			slot.color = p.pal.AccentColorForPercent(pct, p.pal.AccentGPU)
 			engCount++
 		}
 		if engCount < p.gpuEngineCount {
@@ -1116,7 +1220,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 			vramPct := collector.ClampPercent(float32((float64(activeGPU.VRAMUsedBytes) * 100.0) / float64(activeGPU.VRAMTotalBytes)))
 			p.gpuVRAMPercent = vramPct
 			p.gpuVRAMLevel = theme.LevelForDisplayed(vramPct, 0)
-			p.gpuVRAMBarColor = vramBarColor(p.gpuVRAMLevel)
+			p.gpuVRAMBarColor = p.pal.VRAMBarColor(p.gpuVRAMLevel)
 			p.gpuVRAMPercentText = theme.StringIfChanged(p.gpuVRAMPercentText, scratch.Percent(vramPct, 0))
 			buf = append(detailBuf[:0], cat.VRAMShortLabel...)
 			buf = append(buf, ' ')
@@ -1126,7 +1230,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		} else {
 			p.gpuVRAMPercent = 0
 			p.gpuVRAMLevel = theme.LoadNormal
-			p.gpuVRAMBarColor = theme.AccentVRAM
+			p.gpuVRAMBarColor = p.pal.AccentVRAM
 			p.gpuVRAMPercentText = ""
 			p.gpuVRAMBadgeText = ""
 			if activeGPU.VRAMUsedBytes > 0 {
@@ -1147,9 +1251,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.gpuHasDedicatedVRAM = false
 		p.gpuHasShared = false
 		p.gpuPercent = 0
-		p.gpuHeroColor = theme.TextMuted
-		p.gpuHeroColor1DP = theme.TextMuted
-		p.gpuChartColor = theme.AccentGPU
+		p.gpuHeroColor = p.pal.TextMuted
+		p.gpuHeroColor1DP = p.pal.TextMuted
+		p.gpuChartColor = p.pal.AccentGPU
 		p.gpuPercentText = dashPlaceholder
 		p.gpuPercent1DP = dashPlaceholder
 		p.gpuNameText = cat.GPUUnavailable
@@ -1162,7 +1266,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		}
 		p.gpuVRAMPercent = 0
 		p.gpuVRAMLevel = theme.LoadNormal
-		p.gpuVRAMBarColor = theme.AccentVRAM
+		p.gpuVRAMBarColor = p.pal.AccentVRAM
 		p.gpuVRAMPercentText = ""
 		p.gpuVRAMBadgeText = ""
 		p.gpuVRAMText = dashPlaceholder
@@ -1181,9 +1285,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	// Memory & Swap + 60s Memory chart binding.
 	p.memPercent = collector.ClampPercent(snap.Memory.UsedPercent)
 	p.memLevel = theme.LevelForDisplayed(p.memPercent, 0)
-	p.memHeroColor = theme.HeroColorForDisplayed(p.memPercent, 0)
-	p.memHeroColor1DP = theme.HeroColorForDisplayed(p.memPercent, 1)
-	p.memAccentColor = theme.AccentColorForPercent(p.memPercent, theme.AccentMemory)
+	p.memHeroColor = p.pal.HeroColorForDisplayed(p.memPercent, 0)
+	p.memHeroColor1DP = p.pal.HeroColorForDisplayed(p.memPercent, 1)
+	p.memAccentColor = p.pal.AccentColorForPercent(p.memPercent, p.pal.AccentMemory)
 	p.memPercentText = theme.StringIfChanged(p.memPercentText, scratch.Percent(p.memPercent, 0))
 	p.memPercent1DP = theme.StringIfChanged(p.memPercent1DP, scratch.Percent(p.memPercent, 1))
 
@@ -1273,7 +1377,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	// Primary Disk capacity, R/W throughput & 60s dual Read/Write chart.
 	p.diskPercent = collector.ClampPercent(snap.Disk.UsedPercent)
 	p.diskLevel = theme.LevelForDisplayed(p.diskPercent, 0)
-	p.diskHeroColor = theme.HeroColorForDisplayed(p.diskPercent, 0)
+	p.diskHeroColor = p.pal.HeroColorForDisplayed(p.diskPercent, 0)
 	p.diskPercentText = theme.StringIfChanged(p.diskPercentText, scratch.Percent(p.diskPercent, 0))
 
 	p.diskUsedText = theme.StringIfChanged(p.diskUsedText, scratch.Bytes(snap.Disk.UsedBytes))
@@ -1334,36 +1438,25 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.batteryLevel = theme.BatteryLevel(p.batteryPercent, b.Charging)
 		p.batteryPercentText = theme.StringIfChanged(p.batteryPercentText, scratch.Percent(p.batteryPercent, 0))
 
-		switch p.batteryLevel {
-		case theme.LoadCritical:
-			p.batteryHeroColor = theme.LoadCriticalColor
-		case theme.LoadWarning:
-			p.batteryHeroColor = theme.LoadWarningColor
-		default:
-			p.batteryHeroColor = theme.TextPrimary
-		}
-
 		switch {
 		case b.Charging:
 			p.batteryStatusText = cat.BatteryCharging
-			p.batteryStatusColor = theme.AccentMemory
+			p.batteryGreen = true
+			p.batteryDischarging = false
 		case b.ACOnline && !b.Discharging && p.batteryPercentText == "100%":
 			p.batteryStatusText = cat.BatteryFull
-			p.batteryStatusColor = theme.AccentMemory
+			p.batteryGreen = true
+			p.batteryDischarging = false
 		case b.ACOnline && !b.Discharging:
 			p.batteryStatusText = cat.BatteryPluggedIn
-			p.batteryStatusColor = theme.TextSecondary
+			p.batteryGreen = false
+			p.batteryDischarging = false
 		default:
 			p.batteryStatusText = cat.BatteryOnBattery
-			switch p.batteryLevel {
-			case theme.LoadCritical:
-				p.batteryStatusColor = theme.LoadCriticalColor
-			case theme.LoadWarning:
-				p.batteryStatusColor = theme.LoadWarningColor
-			default:
-				p.batteryStatusColor = theme.TextSecondary
-			}
+			p.batteryGreen = false
+			p.batteryDischarging = true
 		}
+		p.syncBatteryColors()
 
 		hasTime := b.RemainingSeconds > 0
 		hasWatts := b.HasPowerRate && b.PowerMilliwatts >= 50
@@ -1389,8 +1482,9 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	} else {
 		p.batteryPercent = 0
 		p.batteryLevel = theme.LoadNormal
-		p.batteryHeroColor = theme.TextPrimary
-		p.batteryStatusColor = theme.TextSecondary
+		p.batteryGreen = false
+		p.batteryDischarging = false
+		p.syncBatteryColors()
 		p.batteryPercentText = ""
 		p.batteryStatusText = ""
 		p.batteryMetaText = ""
@@ -1398,20 +1492,38 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 }
 
 // WindowConfig builds a Viva [app.Config] for opening the tray-anchored detail
-// popup in [app.WindowPanel] mode with Murmur's Apple Graphite backdrop and
-// theme.
+// popup in [app.WindowPanel] mode with Murmur's adaptive backdrop and theme.
 func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWake, onClosed func()) app.Config {
+	p.backdropActive = true
+	p.theme.Background = p.pal.PanelBackground
+	windowActive := true
 	base := app.Config{
 		Title:          "Murmur",
 		Width:          theme.PanelWidth,
 		Height:         theme.PanelHeight,
 		WindowMode:     app.WindowPanel,
 		Anchor:         anchor,
-		ClearColor:     toAppColor(theme.PanelBackgroundSolid),
-		WindowBackdrop: darkGlassBackdrop,
-		Invalidator:    inv,
-		OnWake:         onWake,
+		ClearColor:     toAppColor(p.pal.PanelBackgroundSolid),
+		WindowBackdrop: p.backdropFn,
+		OnBackdropChange: func(active bool) {
+			if !windowActive {
+				return
+			}
+			changed := p.backdropActive != active
+			p.backdropActive = active
+			if active {
+				p.theme.Background = p.pal.PanelBackground
+			} else {
+				p.theme.Background = p.pal.PanelBackgroundSolid
+			}
+			if changed && p.open && inv != nil {
+				inv.Invalidate()
+			}
+		},
+		Invalidator: inv,
+		OnWake:      onWake,
 		OnClosed: func() {
+			windowActive = false
 			p.SetOpen(false)
 			if onClosed != nil {
 				onClosed()
@@ -1480,13 +1592,6 @@ func toAppColor(c ui.Color) app.Color {
 	}
 }
 
-func darkGlassBackdrop() app.BackdropStyle {
-	return app.BackdropStyle{
-		Kind: app.BackdropAcrylic,
-		Dark: true,
-	}
-}
-
 func formatChartPercent(dst []byte, v float32) []byte {
 	return theme.AppendPercent(dst, v, 0)
 }
@@ -1515,16 +1620,5 @@ func gpuEngineLabel(cat *i18n.Catalog, kind collector.GPUEngineKind) string {
 		return cat.GPUEngineTiler
 	default:
 		return ""
-	}
-}
-
-func vramBarColor(level theme.LoadLevel) ui.Color {
-	switch level {
-	case theme.LoadWarning:
-		return theme.LoadWarningColor
-	case theme.LoadCritical:
-		return theme.LoadCriticalColor
-	default:
-		return theme.AccentVRAM
 	}
 }
