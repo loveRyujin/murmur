@@ -65,11 +65,16 @@ xattr -dr com.apple.quarantine Murmur.app
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `make dev-mac` | 在 macOS 本机运行预览 |
-| `make build-win` | 交叉编译 Windows `amd64` 目标 |
+| `make run` | 在本机运行 Murmur |
+| `make build` | 构建当前平台的全部包 |
+| `make build-win` | 构建 Windows `amd64` 目标（`CGO_ENABLED=0`） |
 | `make release-win` | 构建 Windows 单文件发布版 |
-| `make check` | 运行 vet、`go fix`、`viva vet`、测试与双端构建 |
+| `make check` | 运行 vet、`go fix`、`viva vet`、测试以及当前平台和 Windows 构建 |
 | `make lint` | 运行静态检查与 `golangci-lint` |
+
+在 Windows 上，GNU `make` 支持 `cmd.exe` 或 POSIX Shell（如 Git Bash、MSYS2；不支持 `SHELL=pwsh.exe`），其中 `make size-report` 需要 POSIX Shell。若本机已安装 `gcc`，可通过 `make test CGO_ENABLED=1 TEST_FLAGS="-race -v"` 运行竞态检测。
+
+如果没有安装 GNU `make`，可以直接运行 Go 命令，例如 `CGO_ENABLED=0 go test ./...` 和 `go tool viva build --target windows --arch amd64 -o build/murmur.exe`。
 
 工作流与工程规范见 [AGENTS.md](AGENTS.md)。
 
