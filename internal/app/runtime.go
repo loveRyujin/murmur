@@ -54,14 +54,23 @@ type appearanceWatcher interface {
 	WatchSystemAppearance(changed func()) (stop func())
 }
 
+// appearanceProvider is optionally implemented by a [Runtime] capable of
+// querying host OS light/dark appearance and pinning native window/control
+// appearance on the UI thread.
+type appearanceProvider interface {
+	SystemAppearance() vivaapp.Appearance
+	SetNativeAppearance(vivaapp.Appearance)
+}
+
 // VivaRuntime adapts a live [*vivaapp.Application] to [Runtime].
 type VivaRuntime struct {
 	App *vivaapp.Application
 }
 
 var (
-	_ Runtime           = (*VivaRuntime)(nil)
-	_ appearanceWatcher = (*VivaRuntime)(nil)
+	_ Runtime            = (*VivaRuntime)(nil)
+	_ appearanceWatcher  = (*VivaRuntime)(nil)
+	_ appearanceProvider = (*VivaRuntime)(nil)
 )
 
 // NewVivaRuntime wraps a live [*vivaapp.Application] in a [VivaRuntime].
@@ -138,6 +147,25 @@ func (r *VivaRuntime) WatchSystemAppearance(changed func()) (stop func()) {
 		return func() {}
 	}
 	return vivaapp.WatchSystemAppearance(changed)
+}
+
+// SystemAppearance reports the host OS appearance preference (light, dark, or
+// unknown), returning [vivaapp.AppearanceUnknown] when r or r.App is nil.
+func (r *VivaRuntime) SystemAppearance() vivaapp.Appearance {
+	if r == nil || r.App == nil {
+		return vivaapp.AppearanceUnknown
+	}
+	return vivaapp.SystemAppearance()
+}
+
+// SetNativeAppearance pins native OS window buttons, menus, and dialogs to
+// appearance (or restores system-following behavior for
+// [vivaapp.AppearanceUnknown]).
+func (r *VivaRuntime) SetNativeAppearance(appearance vivaapp.Appearance) {
+	if r == nil || r.App == nil {
+		return
+	}
+	vivaapp.SetNativeAppearance(appearance)
 }
 
 type runtimeWidgetOpener struct {

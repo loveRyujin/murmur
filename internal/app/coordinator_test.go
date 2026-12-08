@@ -165,6 +165,8 @@ type fakeRuntime struct {
 	quitCalled             atomic.Int32
 	appearanceFn           func()
 	appearanceWatchStopped atomic.Int32
+	systemAppearance       vivaapp.Appearance
+	nativeAppearances      []vivaapp.Appearance
 	onOpenPageWindow       func(vivaapp.Config)
 	onCloseWindow          func(vivaapp.Config)
 }
@@ -250,6 +252,30 @@ func (r *fakeRuntime) triggerAppearanceChange() {
 	if fn != nil {
 		fn()
 	}
+}
+
+func (r *fakeRuntime) SystemAppearance() vivaapp.Appearance {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.systemAppearance
+}
+
+func (r *fakeRuntime) SetNativeAppearance(a vivaapp.Appearance) {
+	r.mu.Lock()
+	r.nativeAppearances = append(r.nativeAppearances, a)
+	r.mu.Unlock()
+}
+
+func (r *fakeRuntime) setSystemAppearance(a vivaapp.Appearance) {
+	r.mu.Lock()
+	r.systemAppearance = a
+	r.mu.Unlock()
+}
+
+func (r *fakeRuntime) recordedNativeAppearances() []vivaapp.Appearance {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.nativeAppearances)
 }
 
 func (r *fakeRuntime) drainWakes() int {
@@ -2065,4 +2091,227 @@ func TestCoordinator_CoalescedSyncAndResetExecutesBoth(t *testing.T) {
 	if got := rt.countWindowsByTitle(widget.TitleMemory); got != memOpensBefore+1 {
 		t.Fatalf("Memory widget open count = %d, want %d (+1 from ResetPositions)", got, memOpensBefore+1)
 	}
+}
+
+func TestResolveDarkModeAndNativeAppearanceFor(t *testing.T) {
+	t.Parallel()
+
+	darkCases := []struct {
+		mode model.ThemeMode
+		sys  vivaapp.Appearance
+		want bool
+	}{
+		{model.ThemeAuto, vivaapp.AppearanceUnknown, true},
+		{model.ThemeAuto, vivaapp.AppearanceDark, true},
+		{model.ThemeAuto, vivaapp.AppearanceLight, false},
+		{model.ThemeDark, vivaapp.AppearanceLight, true},
+		{model.ThemeDark, vivaapp.AppearanceDark, true},
+		{model.ThemeLight, vivaapp.AppearanceDark, false},
+		{model.ThemeLight, vivaapp.AppearanceUnknown, false},
+	}
+	for _, tc := range darkCases {
+		if got := resolveDarkMode(tc.mode, tc.sys); got != tc.want {
+			t.Errorf("resolveDarkMode(%v, %v) = %v, want %v", tc.mode, tc.sys, got, tc.want)
+		}
+	}
+
+	nativeCases := []struct {
+		mode model.ThemeMode
+		want vivaapp.Appearance
+	}{
+		{model.ThemeAuto, vivaapp.AppearanceUnknown},
+		{model.ThemeDark, vivaapp.AppearanceDark},
+		{model.ThemeLight, vivaapp.AppearanceLight},
+		{0, vivaapp.AppearanceUnknown},
+	}
+	for _, tc := range nativeCases {
+		if got := nativeAppearanceFor(tc.mode); got != tc.want {
+			t.Errorf("nativeAppearanceFor(%v) = %v, want %v", tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestCoordinator_ThemeStartupLiveAppearanceAndSettingsDeferral(t *testing.T) {
+	t.Parallel()
+
+	t.Run("startup Auto follows Light system before widgets open and updates live", func(t *testing.T) {
+		t.Parallel()
+
+		initial := config.Default()
+		initial.Theme = model.ThemeAuto
+		rt := &fakeRuntime{systemAppearance: vivaapp.AppearanceLight}
+		var cpuDarkAtOpen bool
+
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return initial, nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		rt.onOpenPageWindow = func(cfg vivaapp.Config) {
+			if cfg.Title == widget.TitleCPU {
+				// Widgets must already have light palette before initial window opens.
+				cpuDarkAtOpen = coord.Widgets().Dark()
+			}
+		}
+
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		if cpuDarkAtOpen {
+			t.Fatal("CPU widget opened in dark mode when startup Auto + Light system should open light")
+		}
+		if coord.Panel().Dark() || coord.Settings().Dark() || coord.Widgets().Dark() {
+			t.Fatalf("surfaces dark = (panel=%v settings=%v widgets=%v), want all false",
+				coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark())
+		}
+		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceUnknown}) {
+			t.Fatalf("startup Auto native appearances = %v, want [AppearanceUnknown]", got)
+		}
+
+		// Open panel and flip OS appearance to Dark -> all surfaces switch to dark live.
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		rt.setSystemAppearance(vivaapp.AppearanceDark)
+		rt.triggerAppearanceChange()
+		if !coord.Panel().Dark() || !coord.Settings().Dark() || !coord.Widgets().Dark() {
+			t.Fatalf("after OS switch to Dark: surfaces dark = (panel=%v settings=%v widgets=%v), want all true",
+				coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark())
+		}
+
+		// Flip OS appearance back to Light -> all surfaces follow back to light.
+		rt.setSystemAppearance(vivaapp.AppearanceLight)
+		rt.triggerAppearanceChange()
+		if coord.Panel().Dark() || coord.Settings().Dark() || coord.Widgets().Dark() {
+			t.Fatalf("after OS switch to Light: surfaces dark = (panel=%v settings=%v widgets=%v), want all false",
+				coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark())
+		}
+	})
+
+	t.Run("startup pinned Dark and Light ignore live system appearance transitions", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name       string
+			mode       model.ThemeMode
+			initSys    vivaapp.Appearance
+			flipSys    vivaapp.Appearance
+			wantDark   bool
+			wantNative vivaapp.Appearance
+		}{
+			{
+				name:       "pinned Dark ignores Light system",
+				mode:       model.ThemeDark,
+				initSys:    vivaapp.AppearanceLight,
+				flipSys:    vivaapp.AppearanceDark,
+				wantDark:   true,
+				wantNative: vivaapp.AppearanceDark,
+			},
+			{
+				name:       "pinned Light ignores Dark system",
+				mode:       model.ThemeLight,
+				initSys:    vivaapp.AppearanceDark,
+				flipSys:    vivaapp.AppearanceLight,
+				wantDark:   false,
+				wantNative: vivaapp.AppearanceLight,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				initial := config.Default()
+				initial.Theme = tc.mode
+				rt := &fakeRuntime{systemAppearance: tc.initSys}
+				coord := NewCoordinator(Options{
+					LoadConfig:           func() (config.Config, error) { return initial, nil },
+					SaveConfig:           func(config.Config) error { return nil },
+					DisableSampler:       true,
+					DetectSystemLanguage: func() model.Language { return model.LangEN },
+				})
+				if err := coord.Start(rt); err != nil {
+					t.Fatalf("Start() error = %v", err)
+				}
+				t.Cleanup(func() { _ = coord.Shutdown() })
+
+				if coord.Panel().Dark() != tc.wantDark || coord.Settings().Dark() != tc.wantDark || coord.Widgets().Dark() != tc.wantDark {
+					t.Fatalf("startup surfaces dark = (%v,%v,%v), want %v",
+						coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark(), tc.wantDark)
+				}
+				if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{tc.wantNative}) {
+					t.Fatalf("startup native appearances = %v, want [%v]", got, tc.wantNative)
+				}
+
+				rt.setSystemAppearance(tc.flipSys)
+				rt.triggerAppearanceChange()
+				if coord.Panel().Dark() != tc.wantDark || coord.Settings().Dark() != tc.wantDark || coord.Widgets().Dark() != tc.wantDark {
+					t.Fatalf("after OS flip: surfaces dark = (%v,%v,%v), want pinned %v",
+						coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark(), tc.wantDark)
+				}
+				if got := rt.recordedNativeAppearances(); len(got) != 1 {
+					t.Fatalf("pinned mode should not re-call SetNativeAppearance on OS flip: got %v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("Settings OnChange updates surfaces immediately and defers SetNativeAppearance via Post", func(t *testing.T) {
+		t.Parallel()
+
+		initial := config.Default()
+		initial.Theme = model.ThemeDark
+		rt := &fakeRuntime{systemAppearance: vivaapp.AppearanceLight}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return initial, nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		// Startup recorded AppearanceDark synchronously.
+		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceDark}) {
+			t.Fatalf("startup native appearances = %v, want [AppearanceDark]", got)
+		}
+
+		// Rapid settings theme edits: Light then Auto before Post drains.
+		edit1 := coord.Config()
+		edit1.Theme = model.ThemeLight
+		coord.onSettingsChange(edit1)
+
+		// Surfaces switch immediately to light, while SetNativeAppearance is deferred.
+		if coord.Panel().Dark() || coord.Settings().Dark() || coord.Widgets().Dark() {
+			t.Fatal("expected immediate light palette update on Settings change")
+		}
+		if got := rt.recordedNativeAppearances(); len(got) != 1 {
+			t.Fatalf("SetNativeAppearance ran synchronously inside onSettingsChange: %v", got)
+		}
+
+		// Second edit before Post drains coalesces and reads latest c.cfg.Theme at execution.
+		edit2 := coord.Config()
+		edit2.Theme = model.ThemeAuto
+		coord.onSettingsChange(edit2)
+
+		if posts := rt.drainPosts(); posts != 1 {
+			t.Fatalf("coalesced native appearance posts drained = %d, want 1", posts)
+		}
+		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceDark, vivaapp.AppearanceUnknown}) {
+			t.Fatalf("deferred native appearances = %v, want [AppearanceDark AppearanceUnknown]", got)
+		}
+
+		// Deferred post after quitting is a safe no-op.
+		edit3 := coord.Config()
+		edit3.Theme = model.ThemeDark
+		coord.onSettingsChange(edit3)
+		if err := coord.Shutdown(); err != nil {
+			t.Fatalf("Shutdown() error = %v", err)
+		}
+		rt.drainPosts()
+		if got := rt.recordedNativeAppearances(); len(got) != 2 {
+			t.Fatalf("deferred SetNativeAppearance executed after Shutdown: %v", got)
+		}
+	})
 }
