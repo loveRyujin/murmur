@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -274,8 +273,6 @@ func (c *Coordinator) Start(rt Runtime) error {
 	c.saver = c.newConfigSaver()
 
 	c.panelView = panel.New(panel.Actions{
-		OnCycleTrayStyle:      c.cycleTrayStyle,
-		OnToggleWidgetsLock:   c.toggleWidgetsLockFromPanel,
 		OnOpenSettings:        c.postOpenSettings,
 		OnTabChange:           c.onPanelTabChange,
 		OnSelectNIC:           c.onPanelSelectNIC,
@@ -284,7 +281,6 @@ func (c *Coordinator) Start(rt Runtime) error {
 		OnSelectGPU:           c.onPanelSelectGPU,
 	})
 	c.panelView.SetCatalog(c.catalog)
-	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 	c.panelView.SetNetUnit(c.cfg.NetUnit)
 	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
 	c.panelView.SetPinnedGPU(c.cfg.PinnedGPU)
@@ -997,7 +993,6 @@ func (c *Coordinator) quitIfNoVisibleSurfaceWithoutTray() {
 
 func (c *Coordinator) openPanel(anchor vivaapp.StatusAnchor) {
 	c.panelView.SetOpen(true)
-	c.panelView.SetWidgetsLocked(c.cfg.WidgetsLocked)
 	c.panelView.SetNetUnit(c.cfg.NetUnit)
 	c.panelView.SetPinnedNIC(c.cfg.PinnedNIC)
 	c.panelView.SetPinnedGPU(c.cfg.PinnedGPU)
@@ -1194,80 +1189,19 @@ func (c *Coordinator) onTrayStyleChange(style model.TrayStyle) {
 	c.persistConfig()
 }
 
-func (c *Coordinator) cycleTrayStyle() {
-	if c.quitting.Load() {
-		return
-	}
-	next := nextTrayStyle(c.cfg.TrayStyle)
-	c.cfg.TrayStyle = next
-	if c.trayCtrl != nil {
-		if err := c.trayCtrl.SetStyle(next); err != nil {
-			c.logWarn("update tray style failed", slog.Any("err", err))
-		}
-	}
-	if c.settingsView != nil {
-		c.settingsView.SetConfig(c.cfg)
-		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
-		c.settingsView.SetAvailableVolumes(c.lastVolumes[:c.lastVolumeCount])
-		c.settingsView.SetAvailableGPUs(c.lastGPUs[:c.lastGPUCount])
-	}
-	c.persistConfig()
-}
-
-func nextTrayStyle(cur model.TrayStyle) model.TrayStyle {
-	styles := model.AllTrayStyles()
-	if len(styles) == 0 {
-		return model.StyleBars
-	}
-	idx := slices.Index(styles, cur)
-	if idx < 0 {
-		return styles[0]
-	}
-	return styles[(idx+1)%len(styles)]
-}
-
 // onTrayToggleLock handles native status-item MenuItem.OnSelect callbacks,
 // which Viva dispatches after menu dismissal (outside any Page.View paint
 // pass), so click-through state can safely sync to widget windows immediately.
+//
+// It MUST NOT be called from inside a Viva Page.View paint/click pass; any
+// in-paint caller must defer native widget style mutations to the next UI turn
+// via scheduleWidgetOps rather than re-entering paint.
 func (c *Coordinator) onTrayToggleLock(locked bool) {
-	if c.quitting.Load() {
-		return
-	}
-	c.applyWidgetsLocked(locked, false, false)
-}
-
-// toggleWidgetsLockFromPanel runs inside Panel's Viva Page.View paint/click
-// pass, so native widget click-through mutations must be deferred out of paint
-// via scheduleWidgetOps.
-func (c *Coordinator) toggleWidgetsLockFromPanel() {
-	if c.quitting.Load() {
-		return
-	}
-	c.applyWidgetsLocked(!c.cfg.WidgetsLocked, true, true)
-}
-
-// applyWidgetsLocked updates lock state across config, tray, panel, settings,
-// and desktop widgets. Callers invoked inside a Viva Page.View callback
-// (Panel/Settings) MUST pass deferWidgetSync=true so native window style
-// changes run on the next UI turn via scheduleWidgetOps rather than re-entering
-// paint; native tray menu callbacks outside Page.View pass deferWidgetSync=false.
-func (c *Coordinator) applyWidgetsLocked(locked, syncTray, deferWidgetSync bool) {
-	if c.cfg.WidgetsLocked == locked {
+	if c.quitting.Load() || c.cfg.WidgetsLocked == locked {
 		return
 	}
 	c.cfg.WidgetsLocked = locked
-	if syncTray && c.trayCtrl != nil {
-		c.trayCtrl.SetWidgetsLocked(locked)
-	}
-	if c.panelView != nil {
-		c.panelView.SetWidgetsLocked(locked)
-		if c.panelView.Open() && c.panelInv != nil {
-			c.panelInv.Invalidate()
-		}
-	}
-	if deferWidgetSync {
-		c.scheduleWidgetOps(true, false)
-	} else if c.widgetMgr != nil {
+	if c.widgetMgr != nil {
 		if err := c.widgetMgr.SetLocked(locked); err != nil {
 			c.logWarn("update widget click-through lock failed", slog.Any("err", err))
 		}
@@ -1349,16 +1283,8 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 			c.logWarn("update tray style failed", slog.Any("err", err))
 		}
 	}
-	if lockChanged {
-		if c.trayCtrl != nil {
-			c.trayCtrl.SetWidgetsLocked(next.WidgetsLocked)
-		}
-		if c.panelView != nil {
-			c.panelView.SetWidgetsLocked(next.WidgetsLocked)
-			if c.panelView.Open() && c.panelInv != nil {
-				c.panelInv.Invalidate()
-			}
-		}
+	if lockChanged && c.trayCtrl != nil {
+		c.trayCtrl.SetWidgetsLocked(next.WidgetsLocked)
 	}
 	if intervalChanged && c.sampler != nil {
 		c.sampler.SetInterval(next.SampleInterval())

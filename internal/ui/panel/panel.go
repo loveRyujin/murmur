@@ -107,12 +107,10 @@ func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
 // Actions groups UI-thread callbacks invoked by the panel's compact header
-// action buttons, segmented tab switcher, and inline network/disk controls.
+// action button, segmented tab switcher, and inline network/disk controls.
 // Any nil callback is safely ignored.
 type Actions struct {
-	OnCycleTrayStyle      func()
 	OnOpenSettings        func()
-	OnToggleWidgetsLock   func()
 	OnTabChange           func(Tab)
 	OnSelectNIC           func(string)
 	OnSelectNetUnit       func(model.NetUnit)
@@ -190,7 +188,6 @@ type Panel struct {
 	lastHistory HistoryViews
 
 	open            bool
-	widgetsLocked   bool
 	activeTab       Tab
 	tabStripFocused bool
 	hasFocusedTab   bool
@@ -600,17 +597,6 @@ func (p *Panel) Open() bool {
 // SetOpen updates the panel's visibility state on the UI main thread.
 func (p *Panel) SetOpen(open bool) {
 	p.open = open
-}
-
-// WidgetsLocked reports whether desktop widgets are currently marked locked in
-// the panel header action state.
-func (p *Panel) WidgetsLocked() bool {
-	return p.widgetsLocked
-}
-
-// SetWidgetsLocked updates the lock state reflected by the header action button.
-func (p *Panel) SetWidgetsLocked(locked bool) {
-	p.widgetsLocked = locked
 }
 
 // NetUnit returns the active network throughput display unit, defaulting to
