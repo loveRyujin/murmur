@@ -137,17 +137,19 @@ var (
 	TextSecondary = gfx.RGBA(235, 235, 245, 0.68)
 
 	// TextMuted is the Apple tertiary label ink for captions, axis hints, and
-	// section headers.
-	TextMuted = gfx.RGBA(235, 235, 245, 0.50)
+	// section headers, tuned to pass WCAG AA (>= 4.5:1) on dark cards.
+	TextMuted = gfx.RGBA(235, 235, 245, 0.54)
 
-	// LoadNormalColor is Apple System Blue (#0A84FF) for normal load (< 70%).
-	LoadNormalColor = gfx.RGB(10, 132, 255)
+	// LoadNormalColor is Apple System Blue tuned for >= 4.5:1 contrast on dark
+	// card surfaces under normal load (< 70%).
+	LoadNormalColor = gfx.RGB(40, 148, 255)
 
 	// LoadWarningColor is Apple System Orange (#FF9F0A) for warning load [70%, 85%).
 	LoadWarningColor = gfx.RGB(255, 159, 10)
 
-	// LoadCriticalColor is Apple System Red (#FF453A) for critical load >= 85%.
-	LoadCriticalColor = gfx.RGB(255, 69, 58)
+	// LoadCriticalColor is Apple System Red tuned for >= 4.5:1 contrast on dark
+	// card surfaces at critical load >= 85%.
+	LoadCriticalColor = gfx.RGB(255, 84, 74)
 
 	// AccentMemory is Apple System Green (#30D158) for memory utilization bars
 	// and memory history charts under normal load.
@@ -313,7 +315,7 @@ var lightPalette = Palette{
 	CardBackgroundSolid:     gfx.RGB(255, 255, 255),
 	CardHoverBackground:     gfx.RGBA(0, 0, 0, 0.055),
 
-	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.09),
+	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.14),
 	BorderStrong:         gfx.RGBA(0, 0, 0, 0.16),
 	ControlTrackInput:    gfx.RGBA(0, 0, 0, 0.22),
 	WidgetUnlockedBorder: gfx.RGBA(0, 122, 255, 0.65),
@@ -330,15 +332,15 @@ var lightPalette = Palette{
 	ProcBarTrackBg: gfx.RGBA(0, 0, 0, 0.08),
 
 	TextPrimary:   gfx.RGBA(28, 28, 30, 0.96),
-	TextSecondary: gfx.RGBA(60, 60, 67, 0.76),
-	TextMuted:     gfx.RGBA(60, 60, 67, 0.56),
+	TextSecondary: gfx.RGBA(60, 60, 67, 0.84),
+	TextMuted:     gfx.RGBA(60, 60, 67, 0.74),
 
-	LoadNormal:   gfx.RGB(0, 122, 255),
-	LoadWarning:  gfx.RGB(217, 119, 6),
+	LoadNormal:   gfx.RGB(0, 102, 204),
+	LoadWarning:  gfx.RGB(180, 83, 9),
 	LoadCritical: gfx.RGB(215, 0, 21),
 
-	AccentMemory:    gfx.RGB(36, 138, 61),
-	AccentDownload:  gfx.RGB(36, 138, 61),
+	AccentMemory:    gfx.RGB(21, 128, 61),
+	AccentDownload:  gfx.RGB(21, 128, 61),
 	AccentUpload:    gfx.RGB(0, 113, 164),
 	AccentDisk:      gfx.RGB(79, 70, 229),
 	AccentDiskRead:  gfx.RGB(0, 113, 164),
@@ -347,13 +349,13 @@ var lightPalette = Palette{
 	ChartSeriesTeal: gfx.RGB(0, 113, 164),
 	AccentVRAM:      gfx.RGB(0, 113, 164),
 
-	WarnBannerBg:     gfx.RGBA(217, 119, 6, 0.12),
-	WarnBannerBorder: gfx.RGBA(217, 119, 6, 0.38),
+	WarnBannerBg:     gfx.RGBA(180, 83, 9, 0.12),
+	WarnBannerBorder: gfx.RGBA(180, 83, 9, 0.38),
 	PrimaryRowBg:     gfx.RGBA(79, 70, 229, 0.10),
 	PrimaryRowBorder: gfx.RGBA(79, 70, 229, 0.34),
 	PrimaryBadgeBg:   gfx.RGBA(79, 70, 229, 0.16),
 	VRAMBadgeNormal:  gfx.RGBA(0, 113, 164, 0.14),
-	VRAMBadgeWarning: gfx.RGBA(217, 119, 6, 0.15),
+	VRAMBadgeWarning: gfx.RGBA(180, 83, 9, 0.15),
 	VRAMBadgeDanger:  gfx.RGBA(215, 0, 21, 0.16),
 }
 
@@ -512,8 +514,9 @@ func (l LoadLevel) String() string {
 	}
 }
 
-// Color returns the semantic accent color associated with l, falling back to
-// [LoadNormalColor] for out-of-range values.
+// Color returns the dark-palette semantic accent color associated with l,
+// falling back to [LoadNormalColor] for out-of-range values. Theme-aware UI
+// code should use [Palette.ColorForLevel] instead.
 func (l LoadLevel) Color() gfx.Color {
 	switch l {
 	case LoadWarning:
@@ -547,9 +550,10 @@ func LevelForPercent(pct float32) LoadLevel {
 	}
 }
 
-// ColorForPercent returns the semantic load-tier [gfx.Color] for raw unrounded
-// pct after sanitizing NaN, ±Inf, and out-of-range inputs via
-// [collector.ClampPercent].
+// ColorForPercent returns the dark-palette semantic load-tier [gfx.Color] for
+// raw unrounded pct after sanitizing NaN, ±Inf, and out-of-range inputs via
+// [collector.ClampPercent]. Theme-aware UI code should use
+// [Palette.ColorForPercent] instead.
 func ColorForPercent(pct float32) gfx.Color {
 	return LevelForPercent(pct).Color()
 }
@@ -572,16 +576,18 @@ func LevelForDisplayed(pct float32, decimals int) LoadLevel {
 	}
 }
 
-// ColorForDisplayed returns the semantic load-tier [gfx.Color] matching pct
-// rounded half-away at decimals fractional digits (identical to
-// [AppendPercent]).
+// ColorForDisplayed returns the dark-palette semantic load-tier [gfx.Color]
+// matching pct rounded half-away at decimals fractional digits (identical to
+// [AppendPercent]). Theme-aware UI code should use [Palette.ColorForDisplayed]
+// instead.
 func ColorForDisplayed(pct float32, decimals int) gfx.Color {
 	return LevelForDisplayed(pct, decimals).Color()
 }
 
-// HeroColorForDisplayed returns crisp [TextPrimary] under normal load and
-// transitions to [LoadWarningColor] or [LoadCriticalColor] only when the
-// rounded displayed percentage enters warning or critical tiers.
+// HeroColorForDisplayed returns dark-palette [TextPrimary] under normal load
+// and transitions to [LoadWarningColor] or [LoadCriticalColor] only when the
+// rounded displayed percentage enters warning or critical tiers. Theme-aware
+// UI code should use [Palette.HeroColorForDisplayed] instead.
 func HeroColorForDisplayed(pct float32, decimals int) gfx.Color {
 	switch LevelForDisplayed(pct, decimals) {
 	case LoadWarning:
@@ -594,7 +600,9 @@ func HeroColorForDisplayed(pct float32, decimals int) gfx.Color {
 }
 
 // AccentColorForPercent returns normalAccent under normal load and escalates
-// to [LoadWarningColor] or [LoadCriticalColor] at warning/critical thresholds.
+// to dark-palette [LoadWarningColor] or [LoadCriticalColor] at
+// warning/critical thresholds. Theme-aware UI code should use
+// [Palette.AccentColorForPercent] instead.
 func AccentColorForPercent(pct float32, normalAccent gfx.Color) gfx.Color {
 	switch LevelForPercent(pct) {
 	case LoadWarning:
@@ -627,9 +635,11 @@ func BatteryLevel(pct float32, charging bool) LoadLevel {
 	}
 }
 
-// BatteryColor returns the semantic accent [gfx.Color] for a battery reading:
-// [LoadCriticalColor] (< 20% non-charging), [LoadWarningColor] (< 35%
-// non-charging), or [AccentMemory] (Apple System Green) when charging or healthy.
+// BatteryColor returns the dark-palette semantic accent [gfx.Color] for a
+// battery reading: [LoadCriticalColor] (< 20% non-charging),
+// [LoadWarningColor] (< 35% non-charging), or [AccentMemory] (Apple System
+// Green) when charging or healthy. Theme-aware UI code should use
+// [Palette.BatteryColor] instead.
 func BatteryColor(pct float32, charging bool) gfx.Color {
 	switch BatteryLevel(pct, charging) {
 	case LoadCritical:

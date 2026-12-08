@@ -582,3 +582,99 @@ func TestPaletteMethods_ZeroAllocs(t *testing.T) {
 		t.Fatalf("Palette methods allocated %.2f allocs/op, want 0", allocs)
 	}
 }
+
+func TestLightAndDarkPalettes_AllColorFieldsDistinct(t *testing.T) {
+	t.Parallel()
+
+	darkVal := reflect.ValueOf(theme.DarkPalette())
+	lightVal := reflect.ValueOf(theme.LightPalette())
+	typ := darkVal.Type()
+	colorType := reflect.TypeFor[gfx.Color]()
+
+	checked := 0
+	for i := range darkVal.NumField() {
+		field := typ.Field(i)
+		if field.Type != colorType {
+			continue
+		}
+		checked++
+		darkCol := darkVal.Field(i).Interface().(gfx.Color)
+		lightCol := lightVal.Field(i).Interface().(gfx.Color)
+		if darkCol == lightCol {
+			t.Errorf("Palette.%s is identical in DarkPalette and LightPalette: %+v", field.Name, darkCol)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected gfx.Color fields on Palette")
+	}
+}
+
+func wcagLinearChannel(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func wcagRelativeLuminance(r, g, b float64) float64 {
+	return 0.2126*wcagLinearChannel(r) + 0.7152*wcagLinearChannel(g) + 0.0722*wcagLinearChannel(b)
+}
+
+func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+	a := float64(fg.Alpha)
+	compR := float64(fg.Red)*a + float64(bg.Red)*(1-a)
+	compG := float64(fg.Green)*a + float64(bg.Green)*(1-a)
+	compB := float64(fg.Blue)*a + float64(bg.Blue)*(1-a)
+
+	l1 := wcagRelativeLuminance(compR, compG, compB)
+	l2 := wcagRelativeLuminance(float64(bg.Red), float64(bg.Green), float64(bg.Blue))
+	hi := max(l1, l2)
+	lo := min(l1, l2)
+	return (hi + 0.05) / (lo + 0.05)
+}
+
+func TestPalettes_WCAGContrastAA(t *testing.T) {
+	t.Parallel()
+
+	const minRatio = 4.5
+	for _, tc := range []struct {
+		name string
+		pal  theme.Palette
+	}{
+		{name: "DarkPalette", pal: theme.DarkPalette()},
+		{name: "LightPalette", pal: theme.LightPalette()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bgs := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+			}
+			fgs := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "TextPrimary", col: tc.pal.TextPrimary},
+				{name: "TextSecondary", col: tc.pal.TextSecondary},
+				{name: "TextMuted", col: tc.pal.TextMuted},
+				{name: "LoadNormal", col: tc.pal.LoadNormal},
+				{name: "LoadWarning", col: tc.pal.LoadWarning},
+				{name: "LoadCritical", col: tc.pal.LoadCritical},
+				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
+			}
+			for _, bg := range bgs {
+				for _, fg := range fgs {
+					ratio := wcagContrastOverOpaque(fg.col, bg.col)
+					if ratio < minRatio {
+						t.Errorf("%s.%s on %s contrast = %.2f:1, want >= %.1f:1",
+							tc.name, fg.name, bg.name, ratio, minRatio)
+					}
+				}
+			}
+		})
+	}
+}

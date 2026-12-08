@@ -309,6 +309,11 @@ func (c *Coordinator) Start(rt Runtime) error {
 	})
 	c.widgetMgr.SetCatalog(c.catalog)
 	c.widgetMgr.SetNetUnit(c.cfg.NetUnit)
+
+	// Apply initial theme and native appearance BEFORE registering the KVO
+	// appearance observer so startup pinning cannot re-enter the watcher.
+	c.applyThemeMode(c.cfg.Theme, false)
+
 	if watcher, ok := rt.(appearanceWatcher); ok {
 		c.stopAppearanceWatch = watcher.WatchSystemAppearance(func() {
 			if c.quitting.Load() {
@@ -318,7 +323,11 @@ func (c *Coordinator) Start(rt Runtime) error {
 				c.widgetMgr.RefreshAppearance()
 			}
 			if c.cfg.Theme == model.ThemeAuto {
-				c.applyThemeMode(c.cfg.Theme, false)
+				sys := vivaapp.AppearanceUnknown
+				if provider, ok := c.runtime.(appearanceProvider); ok {
+					sys = provider.SystemAppearance()
+				}
+				c.syncSurfaceTheme(resolveDarkMode(c.cfg.Theme, sys))
 			}
 		})
 	}
@@ -342,8 +351,6 @@ func (c *Coordinator) Start(rt Runtime) error {
 		c.trayCtrl.Attach(sink)
 		c.hasStatusItem = true
 	}
-
-	c.applyThemeMode(c.cfg.Theme, false)
 
 	if err := c.widgetMgr.SyncConfig(c.cfg); err != nil {
 		c.logWarn("initial widget sync incomplete", slog.Any("err", err))
@@ -1341,14 +1348,7 @@ func nativeAppearanceFor(mode model.ThemeMode) vivaapp.Appearance {
 	}
 }
 
-func (c *Coordinator) applyThemeMode(mode model.ThemeMode, deferNative bool) {
-	sys := vivaapp.AppearanceUnknown
-	provider, hasProvider := c.runtime.(appearanceProvider)
-	if hasProvider {
-		sys = provider.SystemAppearance()
-	}
-	dark := resolveDarkMode(mode, sys)
-
+func (c *Coordinator) syncSurfaceTheme(dark bool) {
 	if c.panelView != nil {
 		if c.panelView.SetDark(dark) && c.panelView.Open() && c.panelInv != nil {
 			c.panelInv.Invalidate()
@@ -1360,6 +1360,15 @@ func (c *Coordinator) applyThemeMode(mode model.ThemeMode, deferNative bool) {
 	if c.widgetMgr != nil {
 		c.widgetMgr.SetDark(dark)
 	}
+}
+
+func (c *Coordinator) applyThemeMode(mode model.ThemeMode, deferNative bool) {
+	sys := vivaapp.AppearanceUnknown
+	provider, hasProvider := c.runtime.(appearanceProvider)
+	if hasProvider {
+		sys = provider.SystemAppearance()
+	}
+	c.syncSurfaceTheme(resolveDarkMode(mode, sys))
 
 	if !hasProvider {
 		return

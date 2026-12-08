@@ -167,6 +167,7 @@ type fakeRuntime struct {
 	appearanceWatchStopped atomic.Int32
 	systemAppearance       vivaapp.Appearance
 	nativeAppearances      []vivaapp.Appearance
+	appearanceEvents       []string
 	onOpenPageWindow       func(vivaapp.Config)
 	onCloseWindow          func(vivaapp.Config)
 }
@@ -236,6 +237,7 @@ func (r *fakeRuntime) Quit() {
 func (r *fakeRuntime) WatchSystemAppearance(changed func()) (stop func()) {
 	r.mu.Lock()
 	r.appearanceFn = changed
+	r.appearanceEvents = append(r.appearanceEvents, "watch")
 	r.mu.Unlock()
 	return sync.OnceFunc(func() {
 		r.mu.Lock()
@@ -263,7 +265,14 @@ func (r *fakeRuntime) SystemAppearance() vivaapp.Appearance {
 func (r *fakeRuntime) SetNativeAppearance(a vivaapp.Appearance) {
 	r.mu.Lock()
 	r.nativeAppearances = append(r.nativeAppearances, a)
+	r.appearanceEvents = append(r.appearanceEvents, "set_native")
 	r.mu.Unlock()
+}
+
+func (r *fakeRuntime) recordedAppearanceEvents() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.appearanceEvents)
 }
 
 func (r *fakeRuntime) setSystemAppearance(a vivaapp.Appearance) {
@@ -2170,8 +2179,12 @@ func TestCoordinator_ThemeStartupLiveAppearanceAndSettingsDeferral(t *testing.T)
 		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceUnknown}) {
 			t.Fatalf("startup Auto native appearances = %v, want [AppearanceUnknown]", got)
 		}
+		if events := rt.recordedAppearanceEvents(); !slices.Equal(events, []string{"set_native", "watch"}) {
+			t.Fatalf("startup appearance call order = %v, want [set_native watch] (pin before KVO watch)", events)
+		}
 
-		// Open panel and flip OS appearance to Dark -> all surfaces switch to dark live.
+		// Open panel and flip OS appearance to Dark -> all surfaces switch to dark live
+		// WITHOUT making a redundant SetNativeAppearance call inside the observer.
 		coord.TogglePanel(vivaapp.StatusAnchor{})
 		rt.setSystemAppearance(vivaapp.AppearanceDark)
 		rt.triggerAppearanceChange()
@@ -2179,13 +2192,19 @@ func TestCoordinator_ThemeStartupLiveAppearanceAndSettingsDeferral(t *testing.T)
 			t.Fatalf("after OS switch to Dark: surfaces dark = (panel=%v settings=%v widgets=%v), want all true",
 				coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark())
 		}
+		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceUnknown}) {
+			t.Fatalf("WatchSystemAppearance in ThemeAuto made redundant SetNativeAppearance call: %v", got)
+		}
 
-		// Flip OS appearance back to Light -> all surfaces follow back to light.
+		// Flip OS appearance back to Light -> all surfaces follow back to light, still no extra SetNativeAppearance.
 		rt.setSystemAppearance(vivaapp.AppearanceLight)
 		rt.triggerAppearanceChange()
 		if coord.Panel().Dark() || coord.Settings().Dark() || coord.Widgets().Dark() {
 			t.Fatalf("after OS switch to Light: surfaces dark = (panel=%v settings=%v widgets=%v), want all false",
 				coord.Panel().Dark(), coord.Settings().Dark(), coord.Widgets().Dark())
+		}
+		if got := rt.recordedNativeAppearances(); !slices.Equal(got, []vivaapp.Appearance{vivaapp.AppearanceUnknown}) {
+			t.Fatalf("second WatchSystemAppearance in ThemeAuto made redundant SetNativeAppearance call: %v", got)
 		}
 	})
 
