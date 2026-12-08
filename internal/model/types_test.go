@@ -610,3 +610,172 @@ func TestAllNetUnits(t *testing.T) {
 		t.Fatalf("AllNetUnits() aliased internal backing slice: got %v", got)
 	}
 }
+
+func TestThemeMode_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		mode      model.ThemeMode
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", mode: 0, wantValid: false, wantStr: "unknown"},
+		{name: "auto", mode: model.ThemeAuto, wantValid: true, wantStr: "auto"},
+		{name: "dark", mode: model.ThemeDark, wantValid: true, wantStr: "dark"},
+		{name: "light", mode: model.ThemeLight, wantValid: true, wantStr: "light"},
+		{name: "out of range", mode: model.ThemeMode(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.mode.Valid(); got != tc.wantValid {
+				t.Fatalf("ThemeMode(%d).Valid() = %v, want %v", tc.mode, got, tc.wantValid)
+			}
+			if got := tc.mode.String(); got != tc.wantStr {
+				t.Fatalf("ThemeMode(%d).String() = %q, want %q", tc.mode, got, tc.wantStr)
+			}
+		})
+	}
+}
+
+func TestParseThemeMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    model.ThemeMode
+		wantErr bool
+	}{
+		{name: "canonical auto", input: "auto", want: model.ThemeAuto},
+		{name: "canonical system alias", input: "system", want: model.ThemeAuto},
+		{name: "canonical dark", input: "dark", want: model.ThemeDark},
+		{name: "canonical light", input: "light", want: model.ThemeLight},
+		{name: "trimmed uppercase auto", input: "  AUTO\n", want: model.ThemeAuto},
+		{name: "trimmed mixed case system", input: " System ", want: model.ThemeAuto},
+		{name: "uppercase dark", input: "DARK", want: model.ThemeDark},
+		{name: "mixed case light", input: " Light\t", want: model.ThemeLight},
+		{name: "empty string", input: "", wantErr: true},
+		{name: "unknown token", input: "unknown", wantErr: true},
+		{name: "unsupported mode", input: "sepia", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := model.ParseThemeMode(tc.input)
+			if tc.wantErr {
+				if !errors.Is(err, model.ErrInvalidThemeMode) {
+					t.Fatalf("ParseThemeMode(%q) error = %v, want ErrInvalidThemeMode", tc.input, err)
+				}
+				if got != 0 {
+					t.Fatalf("ParseThemeMode(%q) = %v on error, want 0", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseThemeMode(%q) unexpected error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ParseThemeMode(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseThemeMode_CanonicalZeroAllocs(t *testing.T) {
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, _ = model.ParseThemeMode("auto")
+		_, _ = model.ParseThemeMode("system")
+		_, _ = model.ParseThemeMode("dark")
+		_, _ = model.ParseThemeMode("light")
+	})
+	if allocs != 0 {
+		t.Fatalf("ParseThemeMode canonical allocs = %v, want 0", allocs)
+	}
+}
+
+func TestThemeMode_TextAndJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	type sampleConfig struct {
+		Theme model.ThemeMode `json:"theme"`
+	}
+
+	for _, mode := range model.AllThemeModes() {
+		text, err := mode.MarshalText()
+		if err != nil {
+			t.Fatalf("%v.MarshalText() unexpected error: %v", mode, err)
+		}
+
+		var decoded model.ThemeMode
+		if err := decoded.UnmarshalText(text); err != nil {
+			t.Fatalf("UnmarshalText(%q) unexpected error: %v", text, err)
+		}
+		if decoded != mode {
+			t.Fatalf("round-trip theme mode = %v, want %v", decoded, mode)
+		}
+
+		rawJSON, err := json.Marshal(sampleConfig{Theme: mode})
+		if err != nil {
+			t.Fatalf("json.Marshal(%v) unexpected error: %v", mode, err)
+		}
+		var parsed sampleConfig
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("json.Unmarshal(%s) unexpected error: %v", rawJSON, err)
+		}
+		if parsed.Theme != mode {
+			t.Fatalf("JSON round-trip theme mode = %v, want %v", parsed.Theme, mode)
+		}
+	}
+
+	t.Run("marshal rejects invalid theme mode", func(t *testing.T) {
+		t.Parallel()
+		var zero model.ThemeMode
+		if _, err := zero.MarshalText(); !errors.Is(err, model.ErrInvalidThemeMode) {
+			t.Fatalf("zero.MarshalText() error = %v, want ErrInvalidThemeMode", err)
+		}
+	})
+
+	t.Run("unmarshal preserves receiver on error and guards nil", func(t *testing.T) {
+		t.Parallel()
+		existing := model.ThemeDark
+		if err := existing.UnmarshalText([]byte("bogus")); !errors.Is(err, model.ErrInvalidThemeMode) {
+			t.Fatalf("UnmarshalText(bogus) error = %v, want ErrInvalidThemeMode", err)
+		}
+		if existing != model.ThemeDark {
+			t.Fatalf("receiver mutated on error: got %v, want %v", existing, model.ThemeDark)
+		}
+
+		var nilPtr *model.ThemeMode
+		if err := nilPtr.UnmarshalText([]byte("light")); !errors.Is(err, model.ErrInvalidThemeMode) {
+			t.Fatalf("nilPtr.UnmarshalText error = %v, want ErrInvalidThemeMode", err)
+		}
+	})
+}
+
+func TestAllThemeModes(t *testing.T) {
+	t.Parallel()
+
+	all := model.AllThemeModes()
+	want := []model.ThemeMode{
+		model.ThemeAuto,
+		model.ThemeDark,
+		model.ThemeLight,
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("AllThemeModes() = %v, want %v", all, want)
+	}
+	for _, m := range all {
+		if !m.Valid() {
+			t.Fatalf("AllThemeModes() element %v is not valid", m)
+		}
+	}
+
+	all[0] = 0
+	if got := model.AllThemeModes(); got[0] != model.ThemeAuto {
+		t.Fatalf("AllThemeModes() aliased internal backing slice: got %v", got)
+	}
+}

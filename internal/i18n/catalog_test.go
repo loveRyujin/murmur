@@ -151,6 +151,39 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 	if got := i18n.EN.NetUnitLabel(0); got != "" {
 		t.Errorf("EN.NetUnitLabel(0) = %q, want empty", got)
 	}
+
+	for _, mode := range model.AllThemeModes() {
+		if got := i18n.EN.ThemeModeLabel(mode); got == "" {
+			t.Errorf("EN.ThemeModeLabel(%v) is empty", mode)
+		}
+		if got := i18n.ZH.ThemeModeLabel(mode); got == "" {
+			t.Errorf("ZH.ThemeModeLabel(%v) is empty", mode)
+		}
+		if got := nilCat.ThemeModeLabel(mode); got != i18n.EN.ThemeModeLabel(mode) {
+			t.Errorf("nil.ThemeModeLabel(%v) = %q, want %q", mode, got, i18n.EN.ThemeModeLabel(mode))
+		}
+	}
+	if got := i18n.EN.ThemeModeLabel(0); got != "" {
+		t.Errorf("EN.ThemeModeLabel(0) = %q, want empty", got)
+	}
+	if i18n.EN.SettingsThemeLabel != "Theme" ||
+		i18n.EN.ThemeAutoLabel != "System" ||
+		i18n.EN.ThemeDarkLabel != "Dark" ||
+		i18n.EN.ThemeLightLabel != "Light" {
+		t.Errorf("unexpected EN theme labels: %q %q %q %q",
+			i18n.EN.SettingsThemeLabel, i18n.EN.ThemeAutoLabel, i18n.EN.ThemeDarkLabel, i18n.EN.ThemeLightLabel)
+	}
+	if i18n.ZH.SettingsThemeLabel != "主题" ||
+		i18n.ZH.ThemeAutoLabel != "自动" ||
+		i18n.ZH.ThemeDarkLabel != "深色" ||
+		i18n.ZH.ThemeLightLabel != "浅色" {
+		t.Errorf("unexpected ZH theme labels: %q %q %q %q",
+			i18n.ZH.SettingsThemeLabel, i18n.ZH.ThemeAutoLabel, i18n.ZH.ThemeDarkLabel, i18n.ZH.ThemeLightLabel)
+	}
+	if i18n.EN.ThemeAutoLabel == i18n.EN.LangAutoLabel || i18n.ZH.ThemeAutoLabel == i18n.ZH.LangAutoLabel {
+		t.Errorf("ThemeAutoLabel must stay distinct from LangAutoLabel: EN=(%q,%q) ZH=(%q,%q)",
+			i18n.EN.ThemeAutoLabel, i18n.EN.LangAutoLabel, i18n.ZH.ThemeAutoLabel, i18n.ZH.LangAutoLabel)
+	}
 }
 
 func TestWindowControlLabels(t *testing.T) {
@@ -212,6 +245,7 @@ func TestResolve_ZeroAlloc(t *testing.T) {
 		_ = cat.WidgetLabel(model.WidgetCPU)
 		_ = cat.WidgetLabel(model.WidgetGPU)
 		_ = cat.LanguageLabel(model.LangAuto)
+		_ = cat.ThemeModeLabel(model.ThemeAuto)
 		_ = cat.NetUnitLabel(model.NetUnitBits)
 
 		cat = i18n.Resolve(model.LangEN, model.LangZH)

@@ -163,6 +163,10 @@ type Catalog struct {
 	SettingsResetPositions     string
 	SettingsLockWidgets        string
 	SettingsSectionGeneral     string
+	SettingsThemeLabel         string
+	ThemeAutoLabel             string
+	ThemeDarkLabel             string
+	ThemeLightLabel            string
 	SettingsLanguageLabel      string
 	LangAutoLabel              string
 	LangZHLabel                string
@@ -313,6 +317,10 @@ var enCatalog = Catalog{
 	SettingsResetPositions:     "Reset Positions",
 	SettingsLockWidgets:        "Lock Desktop Widgets (Click-Through)",
 	SettingsSectionGeneral:     "General",
+	SettingsThemeLabel:         "Theme",
+	ThemeAutoLabel:             "System",
+	ThemeDarkLabel:             "Dark",
+	ThemeLightLabel:            "Light",
 	SettingsLanguageLabel:      "Language",
 	LangAutoLabel:              "Follow System",
 	LangZHLabel:                "简体中文",
@@ -463,6 +471,10 @@ var zhCatalog = Catalog{
 	SettingsResetPositions:     "重置位置",
 	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
 	SettingsSectionGeneral:     "通用",
+	SettingsThemeLabel:         "主题",
+	ThemeAutoLabel:             "自动",
+	ThemeDarkLabel:             "深色",
+	ThemeLightLabel:            "浅色",
 	SettingsLanguageLabel:      "界面语言",
 	LangAutoLabel:              "跟随系统",
 	LangZHLabel:                "简体中文",
@@ -574,6 +586,24 @@ func (c *Catalog) NetUnitLabel(unit model.NetUnit) string {
 		return c.NetUnitBytes
 	case model.NetUnitBits:
 		return c.NetUnitBits
+	default:
+		return ""
+	}
+}
+
+// ThemeModeLabel returns the localized selector label for mode, or "" when mode
+// is not a supported [model.ThemeMode]. A nil receiver falls back to [EN].
+func (c *Catalog) ThemeModeLabel(mode model.ThemeMode) string {
+	if c == nil {
+		c = EN
+	}
+	switch mode {
+	case model.ThemeAuto:
+		return c.ThemeAutoLabel
+	case model.ThemeDark:
+		return c.ThemeDarkLabel
+	case model.ThemeLight:
+		return c.ThemeLightLabel
 	default:
 		return ""
 	}

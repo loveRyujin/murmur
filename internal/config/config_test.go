@@ -32,6 +32,9 @@ func TestDefault(t *testing.T) {
 	if cfg.Language != model.LangAuto {
 		t.Fatalf("Language = %v, want %v", cfg.Language, model.LangAuto)
 	}
+	if cfg.Theme != model.ThemeAuto {
+		t.Fatalf("Theme = %v, want %v", cfg.Theme, model.ThemeAuto)
+	}
 	if cfg.NetUnit != model.NetUnitBytes {
 		t.Fatalf("NetUnit = %v, want %v", cfg.NetUnit, model.NetUnitBytes)
 	}
@@ -150,11 +153,12 @@ func TestConfig_Normalize(t *testing.T) {
 			}(),
 		},
 		{
-			name: "clamps high interval and resets out-of-range TrayStyle, Language, and NetUnit",
+			name: "clamps high interval and resets out-of-range TrayStyle, Language, Theme, and NetUnit",
 			in: config.Config{
 				SampleIntervalMS: 99999,
 				TrayStyle:        model.TrayStyle(250),
 				Language:         model.Language(250),
+				Theme:            model.ThemeMode(250),
 				NetUnit:          model.NetUnit(250),
 				PinnedNIC:        " \x00en0\t\x7f\n ",
 				PrimaryVolume:    " \x1f/Volumes/Media\x07 ",
@@ -167,6 +171,7 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: config.MaxSampleIntervalMS,
 				TrayStyle:        model.StyleBars,
 				Language:         model.LangAuto,
+				Theme:            model.ThemeAuto,
 				NetUnit:          model.NetUnitBytes,
 				PinnedNIC:        "en0",
 				PrimaryVolume:    "/Volumes/Media",
@@ -182,6 +187,7 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 1000,
 				TrayStyle:        model.StyleBars,
 				Language:         model.LangAuto,
+				Theme:            model.ThemeLight,
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "  " + strings.Repeat("a", 200) + "  ",
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", 50),
@@ -192,6 +198,7 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 1000,
 				TrayStyle:        model.StyleBars,
 				Language:         model.LangAuto,
+				Theme:            model.ThemeLight,
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        strings.Repeat("a", config.MaxSelectionBytes),
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", (config.MaxSelectionBytes-len("/Volumes/"))/3),
@@ -205,6 +212,7 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
 				Language:         model.LangZH,
+				Theme:            model.ThemeDark,
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
@@ -222,6 +230,7 @@ func TestConfig_Normalize(t *testing.T) {
 				SampleIntervalMS: 500,
 				TrayStyle:        model.StyleTextNet,
 				Language:         model.LangZH,
+				Theme:            model.ThemeDark,
 				NetUnit:          model.NetUnitBits,
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
@@ -264,6 +273,12 @@ func TestConfig_CloneAndEqual(t *testing.T) {
 	}
 	if orig.Widgets[model.WidgetDisk].Enabled {
 		t.Fatal("mutating Clone().Widgets aliased original Widgets map")
+	}
+
+	themeDiff := orig.Clone()
+	themeDiff.Theme = model.ThemeLight
+	if orig.Equal(themeDiff) {
+		t.Fatal("Equal() returned true after mutating Theme")
 	}
 }
 
@@ -365,9 +380,43 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "null widgets, null sample_interval_ms, null tray_style, null language, and null net_unit restore canonical defaults",
-			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "pinned_gpu": null, "widgets": null}`,
+			name: "null widgets, null sample_interval_ms, null tray_style, null language, null theme, and null net_unit restore canonical defaults",
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "theme": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "pinned_gpu": null, "widgets": null}`,
 			want: config.Default(),
+		},
+		{
+			name: "explicit theme tokens parse case-insensitively including system alias",
+			raw:  `{"theme": "  LIGHT ", "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Theme = model.ThemeLight
+				c.AutoStart = true
+			}),
+		},
+		{
+			name: "system alias theme parses as ThemeAuto",
+			raw:  `{"theme": "System", "widgets_locked": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Theme = model.ThemeAuto
+				c.WidgetsLocked = true
+			}),
+		},
+		{
+			name: "unknown string theme downgrades to ThemeAuto while preserving other fields",
+			raw:  `{"sample_interval_ms": 2000, "theme": "solarized", "tray_style": "ring", "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.SampleIntervalMS = 2000
+				c.Theme = model.ThemeAuto
+				c.TrayStyle = model.StyleRing
+				c.AutoStart = true
+			}),
+		},
+		{
+			name: "empty string theme downgrades to ThemeAuto",
+			raw:  `{"theme": "", "widgets_locked": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.Theme = model.ThemeAuto
+				c.WidgetsLocked = true
+			}),
 		},
 		{
 			name: "explicit net_unit, pinned_nic, primary_volume, and pinned_gpu parse and sanitize",
@@ -531,6 +580,10 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		{name: "array language rejected", payload: []byte(`{"language": []}`), wantErrIs: config.ErrCorrupt},
 		{name: "object language rejected", payload: []byte(`{"language": {}}`), wantErrIs: config.ErrCorrupt},
 		{name: "boolean language rejected", payload: []byte(`{"language": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric theme rejected", payload: []byte(`{"theme": 1}`), wantErrIs: config.ErrCorrupt},
+		{name: "array theme rejected", payload: []byte(`{"theme": []}`), wantErrIs: config.ErrCorrupt},
+		{name: "object theme rejected", payload: []byte(`{"theme": {}}`), wantErrIs: config.ErrCorrupt},
+		{name: "boolean theme rejected", payload: []byte(`{"theme": true}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric net_unit rejected", payload: []byte(`{"net_unit": 1}`), wantErrIs: config.ErrCorrupt},
 		{name: "array net_unit rejected", payload: []byte(`{"net_unit": []}`), wantErrIs: config.ErrCorrupt},
 		{name: "object net_unit rejected", payload: []byte(`{"net_unit": {}}`), wantErrIs: config.ErrCorrupt},
@@ -749,6 +802,7 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	updated.SampleIntervalMS = 500
 	updated.TrayStyle = model.StyleTextLoad
 	updated.Language = model.LangZH
+	updated.Theme = model.ThemeLight
 	updated.NetUnit = model.NetUnitBits
 	updated.PinnedNIC = "en0"
 	updated.PrimaryVolume = "/Volumes/Work"
