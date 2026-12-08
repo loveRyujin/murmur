@@ -65,11 +65,14 @@ Install Go 1.27 or later (`go.mod` specifies `1.27.3`).
 
 | Command | Action |
 | :--- | :--- |
-| `make dev-mac` | Run the macOS preview locally |
-| `make build-win` | Cross-compile for Windows `amd64` |
+| `make run` | Run Murmur on the current platform |
+| `make build` | Build all packages for the current platform |
+| `make build-win` | Build for Windows `amd64` (`CGO_ENABLED=0`) |
 | `make release-win` | Build the single-file Windows release binary |
-| `make check` | Run vet, `go fix`, `viva vet`, tests, and macOS and Windows builds |
+| `make check` | Run vet, `go fix`, `viva vet`, tests, and host and Windows builds |
 | `make lint` | Run static checks and `golangci-lint` |
+
+On Windows without GNU `make`, run Go commands directly, such as `go test ./...` and `go tool viva build --target windows --arch amd64 -o build/murmur.exe`.
 
 Read [AGENTS.md](AGENTS.md) for workflow rules and engineering standards.
 
