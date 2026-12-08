@@ -14,7 +14,7 @@ Murmur is a lightweight system monitor. The taskbar icon shows CPU, memory, or n
 
 GPU views show core count, engine load, dedicated VRAM percentage (or active unified memory), and on-demand top VRAM processes on Windows.
 
-Murmur lets you switch between Simplified Chinese and English live and choose `B/s` or `bps` rate units. You can also select from multiple GPUs and disk volumes, or lock a network adapter manually. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
+Murmur supports System, Dark, and Light themes across the detail panel, desktop widgets, and **Preferences**. You can switch between Simplified Chinese and English live and choose `B/s` or `bps` rate units. You can also select from multiple GPUs and disk volumes, or lock a network adapter manually. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
 
 ## Download and install
 
