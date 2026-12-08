@@ -1,7 +1,7 @@
-// Package theme defines Murmur's shared dark-glass visual palette, three-tier
-// load severity colors, layout and typography tokens, and zero-allocation
-// metric formatters used across the tray panel, desktop widgets, and settings
-// UI.
+// Package theme defines Murmur's shared dark and light visual palettes,
+// three-tier load severity colors, layout and typography tokens, and
+// zero-allocation metric formatters used across the tray panel, desktop
+// widgets, and settings UI.
 //
 // Package theme imports only pure-Go [github.com/vivaui/viva/gfx] types (which
 // [github.com/vivaui/viva/ui] re-exports via type aliases) and
@@ -185,6 +185,295 @@ var (
 	AccentVRAM = ChartSeriesTeal
 )
 
+// Palette is an immutable pure-value color table for one appearance polarity
+// (dark or light), covering translucent glass surfaces, opaque fallbacks,
+// borders, text hierarchy, semantic load tiers, telemetry accents, and subtle
+// badge/banner fills.
+type Palette struct {
+	IsDark bool
+
+	PanelBackground         gfx.Color
+	PanelBackgroundSolid    gfx.Color
+	TitlebarBackgroundSolid gfx.Color
+	WindowBorderSolid       gfx.Color
+	WidgetBackground        gfx.Color
+	CardBackground          gfx.Color
+	CardBackgroundSolid     gfx.Color
+	CardHoverBackground     gfx.Color
+
+	BorderSubtle         gfx.Color
+	BorderStrong         gfx.Color
+	ControlTrackInput    gfx.Color
+	WidgetUnlockedBorder gfx.Color
+	TrackBackground      gfx.Color
+	HairlineDivider      gfx.Color
+
+	PillButtonBg   gfx.Color
+	SegTrackBg     gfx.Color
+	SegTrackBorder gfx.Color
+	SegActiveBg    gfx.Color
+	SegHoverBg     gfx.Color
+	SegActiveText  gfx.Color
+	RowHoverBg     gfx.Color
+	ProcBarTrackBg gfx.Color
+
+	TextPrimary   gfx.Color
+	TextSecondary gfx.Color
+	TextMuted     gfx.Color
+
+	LoadNormal   gfx.Color
+	LoadWarning  gfx.Color
+	LoadCritical gfx.Color
+
+	AccentMemory    gfx.Color
+	AccentDownload  gfx.Color
+	AccentUpload    gfx.Color
+	AccentDisk      gfx.Color
+	AccentDiskRead  gfx.Color
+	AccentDiskWrite gfx.Color
+	AccentGPU       gfx.Color
+	ChartSeriesTeal gfx.Color
+	AccentVRAM      gfx.Color
+
+	WarnBannerBg     gfx.Color
+	WarnBannerBorder gfx.Color
+	PrimaryRowBg     gfx.Color
+	PrimaryRowBorder gfx.Color
+	PrimaryBadgeBg   gfx.Color
+	VRAMBadgeNormal  gfx.Color
+	VRAMBadgeWarning gfx.Color
+	VRAMBadgeDanger  gfx.Color
+}
+
+var darkPalette = Palette{
+	IsDark: true,
+
+	PanelBackground:         PanelBackground,
+	PanelBackgroundSolid:    PanelBackgroundSolid,
+	TitlebarBackgroundSolid: TitlebarBackgroundSolid,
+	WindowBorderSolid:       WindowBorderSolid,
+	WidgetBackground:        WidgetBackground,
+	CardBackground:          CardBackground,
+	CardBackgroundSolid:     CardBackgroundSolid,
+	CardHoverBackground:     CardHoverBackground,
+
+	BorderSubtle:         BorderSubtle,
+	BorderStrong:         BorderStrong,
+	ControlTrackInput:    ControlTrackInput,
+	WidgetUnlockedBorder: WidgetUnlockedBorder,
+	TrackBackground:      TrackBackground,
+	HairlineDivider:      gfx.RGBA(255, 255, 255, 0.08),
+
+	PillButtonBg:   gfx.RGBA(255, 255, 255, 0.08),
+	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.24),
+	SegTrackBorder: gfx.RGBA(255, 255, 255, 0.06),
+	SegActiveBg:    gfx.RGBA(255, 255, 255, 0.17),
+	SegHoverBg:     gfx.RGBA(255, 255, 255, 0.06),
+	SegActiveText:  gfx.RGB(255, 255, 255),
+	RowHoverBg:     gfx.RGBA(255, 255, 255, 0.045),
+	ProcBarTrackBg: gfx.RGBA(255, 255, 255, 0.08),
+
+	TextPrimary:   TextPrimary,
+	TextSecondary: TextSecondary,
+	TextMuted:     TextMuted,
+
+	LoadNormal:   LoadNormalColor,
+	LoadWarning:  LoadWarningColor,
+	LoadCritical: LoadCriticalColor,
+
+	AccentMemory:    AccentMemory,
+	AccentDownload:  AccentDownload,
+	AccentUpload:    AccentUpload,
+	AccentDisk:      AccentDisk,
+	AccentDiskRead:  AccentDiskRead,
+	AccentDiskWrite: AccentDiskWrite,
+	AccentGPU:       AccentGPU,
+	ChartSeriesTeal: ChartSeriesTeal,
+	AccentVRAM:      AccentVRAM,
+
+	WarnBannerBg:     gfx.RGBA(255, 159, 10, 0.14),
+	WarnBannerBorder: gfx.RGBA(255, 159, 10, 0.36),
+	PrimaryRowBg:     gfx.RGBA(94, 92, 230, 0.16),
+	PrimaryRowBorder: gfx.RGBA(94, 92, 230, 0.42),
+	PrimaryBadgeBg:   gfx.RGBA(94, 92, 230, 0.28),
+	VRAMBadgeNormal:  gfx.RGBA(100, 210, 255, 0.16),
+	VRAMBadgeWarning: gfx.RGBA(255, 159, 10, 0.18),
+	VRAMBadgeDanger:  gfx.RGBA(255, 69, 58, 0.20),
+}
+
+var lightPalette = Palette{
+	IsDark: false,
+
+	PanelBackground:         gfx.RGBA(244, 244, 247, 0.90),
+	PanelBackgroundSolid:    gfx.RGB(243, 243, 246),
+	TitlebarBackgroundSolid: gfx.RGB(235, 235, 240),
+	WindowBorderSolid:       gfx.RGB(214, 214, 220),
+	WidgetBackground:        gfx.RGBA(248, 248, 250, 0.86),
+	CardBackground:          gfx.RGBA(255, 255, 255, 0.72),
+	CardBackgroundSolid:     gfx.RGB(255, 255, 255),
+	CardHoverBackground:     gfx.RGBA(0, 0, 0, 0.055),
+
+	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.09),
+	BorderStrong:         gfx.RGBA(0, 0, 0, 0.16),
+	ControlTrackInput:    gfx.RGBA(0, 0, 0, 0.22),
+	WidgetUnlockedBorder: gfx.RGBA(0, 122, 255, 0.65),
+	TrackBackground:      gfx.RGBA(0, 0, 0, 0.09),
+	HairlineDivider:      gfx.RGBA(0, 0, 0, 0.08),
+
+	PillButtonBg:   gfx.RGBA(0, 0, 0, 0.055),
+	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.075),
+	SegTrackBorder: gfx.RGBA(0, 0, 0, 0.06),
+	SegActiveBg:    gfx.RGB(255, 255, 255),
+	SegHoverBg:     gfx.RGBA(0, 0, 0, 0.045),
+	SegActiveText:  gfx.RGBA(0, 0, 0, 0.90),
+	RowHoverBg:     gfx.RGBA(0, 0, 0, 0.04),
+	ProcBarTrackBg: gfx.RGBA(0, 0, 0, 0.08),
+
+	TextPrimary:   gfx.RGBA(28, 28, 30, 0.96),
+	TextSecondary: gfx.RGBA(60, 60, 67, 0.76),
+	TextMuted:     gfx.RGBA(60, 60, 67, 0.56),
+
+	LoadNormal:   gfx.RGB(0, 122, 255),
+	LoadWarning:  gfx.RGB(217, 119, 6),
+	LoadCritical: gfx.RGB(215, 0, 21),
+
+	AccentMemory:    gfx.RGB(36, 138, 61),
+	AccentDownload:  gfx.RGB(36, 138, 61),
+	AccentUpload:    gfx.RGB(0, 113, 164),
+	AccentDisk:      gfx.RGB(79, 70, 229),
+	AccentDiskRead:  gfx.RGB(0, 113, 164),
+	AccentDiskWrite: gfx.RGB(79, 70, 229),
+	AccentGPU:       gfx.RGB(137, 68, 171),
+	ChartSeriesTeal: gfx.RGB(0, 113, 164),
+	AccentVRAM:      gfx.RGB(0, 113, 164),
+
+	WarnBannerBg:     gfx.RGBA(217, 119, 6, 0.12),
+	WarnBannerBorder: gfx.RGBA(217, 119, 6, 0.38),
+	PrimaryRowBg:     gfx.RGBA(79, 70, 229, 0.10),
+	PrimaryRowBorder: gfx.RGBA(79, 70, 229, 0.34),
+	PrimaryBadgeBg:   gfx.RGBA(79, 70, 229, 0.16),
+	VRAMBadgeNormal:  gfx.RGBA(0, 113, 164, 0.14),
+	VRAMBadgeWarning: gfx.RGBA(217, 119, 6, 0.15),
+	VRAMBadgeDanger:  gfx.RGBA(215, 0, 21, 0.16),
+}
+
+// DarkPalette returns Murmur's dark-mode [Palette] by value.
+func DarkPalette() Palette {
+	return darkPalette
+}
+
+// LightPalette returns Murmur's light-mode [Palette] by value.
+func LightPalette() Palette {
+	return lightPalette
+}
+
+// PaletteFor returns [DarkPalette] when dark is true and [LightPalette]
+// otherwise.
+func PaletteFor(dark bool) Palette {
+	if dark {
+		return darkPalette
+	}
+	return lightPalette
+}
+
+// ColorForLevel returns the semantic load-tier color for level in p, falling
+// back to p.LoadNormal for out-of-range values.
+func (p Palette) ColorForLevel(level LoadLevel) gfx.Color {
+	switch level {
+	case LoadWarning:
+		return p.LoadWarning
+	case LoadCritical:
+		return p.LoadCritical
+	default:
+		return p.LoadNormal
+	}
+}
+
+// ColorForPercent returns the semantic load-tier color for raw unrounded pct in
+// p after sanitizing NaN, ±Inf, and out-of-range values.
+func (p Palette) ColorForPercent(pct float32) gfx.Color {
+	return p.ColorForLevel(LevelForPercent(pct))
+}
+
+// ColorForDisplayed returns the semantic load-tier color matching pct rounded
+// half-away at decimals fractional digits (identical to [AppendPercent]).
+func (p Palette) ColorForDisplayed(pct float32, decimals int) gfx.Color {
+	return p.ColorForLevel(LevelForDisplayed(pct, decimals))
+}
+
+// HeroColorForLevel returns p.TextPrimary under normal load and escalates to
+// p.LoadWarning or p.LoadCritical for elevated severity tiers.
+func (p Palette) HeroColorForLevel(level LoadLevel) gfx.Color {
+	switch level {
+	case LoadWarning:
+		return p.LoadWarning
+	case LoadCritical:
+		return p.LoadCritical
+	default:
+		return p.TextPrimary
+	}
+}
+
+// HeroColorForDisplayed returns p.TextPrimary under normal load and transitions
+// to p.LoadWarning or p.LoadCritical when the rounded displayed percentage
+// enters warning or critical tiers.
+func (p Palette) HeroColorForDisplayed(pct float32, decimals int) gfx.Color {
+	return p.HeroColorForLevel(LevelForDisplayed(pct, decimals))
+}
+
+// AccentColorForPercent returns normalAccent under normal load and escalates to
+// p.LoadWarning or p.LoadCritical at warning/critical thresholds.
+func (p Palette) AccentColorForPercent(pct float32, normalAccent gfx.Color) gfx.Color {
+	switch LevelForPercent(pct) {
+	case LoadWarning:
+		return p.LoadWarning
+	case LoadCritical:
+		return p.LoadCritical
+	default:
+		return normalAccent
+	}
+}
+
+// BatteryColor returns the semantic accent color in p for a battery reading:
+// p.LoadCritical (< 20% non-charging), p.LoadWarning (< 35% non-charging), or
+// p.AccentMemory when charging or healthy.
+func (p Palette) BatteryColor(pct float32, charging bool) gfx.Color {
+	switch BatteryLevel(pct, charging) {
+	case LoadCritical:
+		return p.LoadCritical
+	case LoadWarning:
+		return p.LoadWarning
+	default:
+		return p.AccentMemory
+	}
+}
+
+// VRAMBarColor returns the dedicated VRAM progress bar / badge ink color for
+// level in p.
+func (p Palette) VRAMBarColor(level LoadLevel) gfx.Color {
+	switch level {
+	case LoadWarning:
+		return p.LoadWarning
+	case LoadCritical:
+		return p.LoadCritical
+	default:
+		return p.AccentVRAM
+	}
+}
+
+// VRAMBadgeBg returns the subtle VRAM pill badge background color for level in
+// p.
+func (p Palette) VRAMBadgeBg(level LoadLevel) gfx.Color {
+	switch level {
+	case LoadWarning:
+		return p.VRAMBadgeWarning
+	case LoadCritical:
+		return p.VRAMBadgeDanger
+	default:
+		return p.VRAMBadgeNormal
+	}
+}
+
 // LoadLevel classifies a percentage utilization metric into one of three
 // visual severity tiers.
 //
@@ -352,46 +641,50 @@ func BatteryColor(pct float32, charging bool) gfx.Color {
 	}
 }
 
-// DarkTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent dark
-// glass panel and floating widgets, binding Murmur's surface colors, three-tier
-// semantic status colors, chart series palette, and compact desktop metrics.
+// ThemeFor returns a Viva [gfx.Theme] tailored for Murmur's translucent glass
+// panel and floating widgets using pal's color tokens and compact desktop
+// metrics.
 //
-// Construct DarkTheme once per window or model initialization (storing it on
-// the model for ui.PageConfig{Theme: &m.theme}) rather than calling it per
-// paint frame.
-func DarkTheme() gfx.Theme {
-	t := gfx.DarkTheme()
-	t.Background = PanelBackground
-	t.Foreground = TextPrimary
-	t.Card = CardBackground
-	t.CardForeground = TextPrimary
-	t.CardElevated = CardHoverBackground
-	t.Popover = PanelBackgroundSolid
-	t.PopoverForeground = TextPrimary
-	t.Muted = TrackBackground
-	t.MutedForeground = TextMuted
-	t.Border = BorderSubtle
-	t.Hover = CardHoverBackground
-	t.Input = ControlTrackInput
-	t.Primary = LoadNormalColor
+// Construct ThemeFor once per window or on theme change rather than per paint
+// frame.
+func ThemeFor(pal Palette) gfx.Theme {
+	var t gfx.Theme
+	if pal.IsDark {
+		t = gfx.DarkTheme()
+	} else {
+		t = gfx.LightTheme()
+	}
+	t.Background = pal.PanelBackground
+	t.Foreground = pal.TextPrimary
+	t.Card = pal.CardBackground
+	t.CardForeground = pal.TextPrimary
+	t.CardElevated = pal.CardHoverBackground
+	t.Popover = pal.PanelBackgroundSolid
+	t.PopoverForeground = pal.TextPrimary
+	t.Muted = pal.TrackBackground
+	t.MutedForeground = pal.TextMuted
+	t.Border = pal.BorderSubtle
+	t.Hover = pal.CardHoverBackground
+	t.Input = pal.ControlTrackInput
+	t.Primary = pal.LoadNormal
 	t.PrimaryForeground = gfx.RGB(255, 255, 255)
-	t.Selection = LoadNormalColor.WithAlpha(0.28)
-	t.SelectionForeground = TextPrimary
-	t.Secondary = CardBackgroundSolid
-	t.SecondaryForeground = TextSecondary
-	t.Accent = CardHoverBackground
-	t.AccentForeground = TextPrimary
-	t.Ring = LoadNormalColor.WithAlpha(0.60)
-	t.Success = AccentDownload
-	t.Warning = LoadWarningColor
-	t.Danger = LoadCriticalColor
-	t.DangerForeground = TextPrimary
+	t.Selection = pal.LoadNormal.WithAlpha(0.28)
+	t.SelectionForeground = pal.TextPrimary
+	t.Secondary = pal.CardBackgroundSolid
+	t.SecondaryForeground = pal.TextSecondary
+	t.Accent = pal.CardHoverBackground
+	t.AccentForeground = pal.TextPrimary
+	t.Ring = pal.LoadNormal.WithAlpha(0.60)
+	t.Success = pal.AccentDownload
+	t.Warning = pal.LoadWarning
+	t.Danger = pal.LoadCritical
+	t.DangerForeground = gfx.RGB(255, 255, 255)
 	t.Chart = [5]gfx.Color{
-		LoadNormalColor,
-		AccentDownload,
-		ChartSeriesTeal,
-		AccentDiskWrite,
-		AccentGPU,
+		pal.LoadNormal,
+		pal.AccentDownload,
+		pal.ChartSeriesTeal,
+		pal.AccentDiskWrite,
+		pal.AccentGPU,
 	}
 	t.Metrics.ControlHeight = ControlHeight
 	t.Metrics.RadiusControl = ControlRadius
@@ -405,6 +698,28 @@ func DarkTheme() gfx.Theme {
 	return t
 }
 
+// OpaqueThemeFor returns a Viva [gfx.Theme] matching [ThemeFor] with opaque
+// background and card surfaces for standard non-translucent windows (such as
+// Preferences/Settings or fallback rendering when window transparency is
+// unsupported).
+func OpaqueThemeFor(pal Palette) gfx.Theme {
+	t := ThemeFor(pal)
+	t.Background = pal.PanelBackgroundSolid
+	t.Card = pal.CardBackgroundSolid
+	return t
+}
+
+// DarkTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent dark
+// glass panel and floating widgets, binding Murmur's surface colors, three-tier
+// semantic status colors, chart series palette, and compact desktop metrics.
+//
+// Construct DarkTheme once per window or model initialization (storing it on
+// the model for ui.PageConfig{Theme: &m.theme}) rather than calling it per
+// paint frame.
+func DarkTheme() gfx.Theme {
+	return ThemeFor(DarkPalette())
+}
+
 // OpaqueDarkTheme returns a Viva [gfx.Theme] matching [DarkTheme] with opaque
 // background and card surfaces for standard non-translucent windows (such as
 // Preferences/Settings or fallback rendering when window transparency is
@@ -413,8 +728,17 @@ func DarkTheme() gfx.Theme {
 // Construct OpaqueDarkTheme once per window or model initialization rather than
 // calling it on every paint frame.
 func OpaqueDarkTheme() gfx.Theme {
-	t := DarkTheme()
-	t.Background = PanelBackgroundSolid
-	t.Card = CardBackgroundSolid
-	return t
+	return OpaqueThemeFor(DarkPalette())
+}
+
+// LightTheme returns a Viva [gfx.Theme] tailored for Murmur's translucent light
+// glass panel and floating widgets.
+func LightTheme() gfx.Theme {
+	return ThemeFor(LightPalette())
+}
+
+// OpaqueLightTheme returns a Viva [gfx.Theme] matching [LightTheme] with opaque
+// background and card surfaces for standard non-translucent light windows.
+func OpaqueLightTheme() gfx.Theme {
+	return OpaqueThemeFor(LightPalette())
 }
