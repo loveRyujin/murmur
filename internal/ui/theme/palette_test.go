@@ -16,7 +16,7 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	// Verify untyped window dimensions bind cleanly to both int and float32.
 	panelWInt := theme.PanelWidth
 	panelHInt := theme.PanelHeight
-	widgetW := theme.WidgetWidth
+	summaryW := theme.SummaryCardWidth
 	var (
 		panelWFlt float32 = theme.PanelWidth
 		panelHFlt float32 = theme.PanelHeight
@@ -27,19 +27,16 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	if panelWFlt != 384 || panelHFlt != 580 {
 		t.Fatalf("panel float size = %vx%v, want 384x580", panelWFlt, panelHFlt)
 	}
-	if widgetW != 232 || theme.WidgetHeight != 130 {
-		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
-	}
-	if theme.SummaryCardWidth != 244 || theme.SummaryBarHeight != 34 {
-		t.Fatalf("summary widget size = (cardW=%d barH=%d), want (244, 34)", theme.SummaryCardWidth, theme.SummaryBarHeight)
+	if summaryW != 244 || theme.SummaryBarHeight != 34 {
+		t.Fatalf("summary widget size = (cardW=%d barH=%d), want (244, 34)", summaryW, theme.SummaryBarHeight)
 	}
 	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 || theme.SettingsMinHeight != 480 || theme.SettingsTitlebarHeight != 38 {
 		t.Fatalf("settings size = %dx%d (minH=%d titlebarH=%d), want 480x740 (minH=480 titlebarH=38)",
 			theme.SettingsWidth, theme.SettingsHeight, theme.SettingsMinHeight, theme.SettingsTitlebarHeight)
 	}
-	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SummaryCardRadius != 16 || theme.SummaryBarRadius != 17 || theme.SettingsGroupRadius != 11 {
-		t.Fatalf("radii = (card=%v widget=%v summaryCard=%v summaryBar=%v settings=%v), want (13, 20, 16, 17, 11)",
-			theme.CardRadius, theme.WidgetRadius, theme.SummaryCardRadius, theme.SummaryBarRadius, theme.SettingsGroupRadius)
+	if theme.CardRadius != 13 || theme.SummaryCardRadius != 16 || theme.SummaryBarRadius != 17 || theme.SettingsGroupRadius != 11 {
+		t.Fatalf("radii = (card=%v summaryCard=%v summaryBar=%v settings=%v), want (13, 16, 17, 11)",
+			theme.CardRadius, theme.SummaryCardRadius, theme.SummaryBarRadius, theme.SettingsGroupRadius)
 	}
 	if theme.CardPadding <= 0 || theme.SectionGap <= 0 {
 		t.Fatalf("invalid geometry tokens: padding=%v gap=%v",

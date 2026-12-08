@@ -7,7 +7,6 @@ package app
 import (
 	"murmur/internal/collector"
 	"murmur/internal/ui/panel"
-	"murmur/internal/ui/widget"
 )
 
 // noCopy prevents accidental value copies of single-threaded types after
@@ -122,17 +121,6 @@ func (s *MetricsStore) DiskReadHistory() *collector.RingBuffer {
 // (bytes per second).
 func (s *MetricsStore) DiskWriteHistory() *collector.RingBuffer {
 	return &s.diskWrite
-}
-
-// HistoryViews bundles the store's rolling ring buffers for zero-allocation
-// handoff to [widget.Manager.Apply].
-func (s *MetricsStore) HistoryViews() widget.HistoryViews {
-	return widget.HistoryViews{
-		CPU:      &s.cpu,
-		GPU:      &s.gpu,
-		Download: &s.netDown,
-		Upload:   &s.netUp,
-	}
 }
 
 // PanelHistoryViews bundles all seven rolling ring buffers for zero-allocation

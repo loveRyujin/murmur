@@ -568,6 +568,10 @@ func (c *Coordinator) OpenSettings() {
 
 func (c *Coordinator) clearSavedWidgetPositions() bool {
 	clearedAny := false
+	if c.cfg.WidgetPosition.HasPosition || c.cfg.WidgetPosition.X != 0 || c.cfg.WidgetPosition.Y != 0 {
+		c.cfg.WidgetPosition = config.WidgetPosition{}
+		clearedAny = true
+	}
 	for _, id := range model.AllWidgetIDs() {
 		placement := c.cfg.Widgets[id]
 		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
@@ -856,7 +860,7 @@ func (c *Coordinator) applySnapshot(snap *collector.Snapshot) {
 	}
 
 	if c.widgetMgr != nil && c.widgetMgr.OpenCount() > 0 {
-		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+		c.widgetMgr.Apply(snap)
 	}
 }
 
@@ -961,8 +965,8 @@ func (c *Coordinator) syncGPUActive() {
 	if c.sampler == nil {
 		return
 	}
-	gpuWidgetOpen := c.widgetMgr != nil && c.widgetMgr.IsOpen(model.WidgetGPU)
-	c.sampler.SetGPUActive(c.panelOpen() || gpuWidgetOpen || c.settingsOpen())
+	gpuWidgetVisible := c.widgetMgr != nil && c.widgetMgr.IsGPUVisible()
+	c.sampler.SetGPUActive(c.panelOpen() || gpuWidgetVisible || c.settingsOpen())
 }
 
 func (c *Coordinator) clearCachedProcesses() {
@@ -1255,6 +1259,9 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	gpuChanged := next.PinnedGPU != prev.PinnedGPU
 	lockChanged := next.WidgetsLocked != prev.WidgetsLocked
 	intervalChanged := next.SampleIntervalMS != prev.SampleIntervalMS
+	widgetVisibleChanged := next.WidgetVisible != prev.WidgetVisible
+	widgetLayoutChanged := next.WidgetLayout != prev.WidgetLayout
+	widgetPosChanged := next.WidgetPosition != prev.WidgetPosition
 	widgetsChanged := !maps.Equal(next.Widgets, prev.Widgets)
 	enablementChanged := widgetEnablementChanged(prev.Widgets, next.Widgets)
 
@@ -1313,13 +1320,16 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 		c.sampler.SetInterval(next.SampleInterval())
 	}
 
-	// Settings.resetWidgetPositions emits OnChange (clearing HasPosition only)
-	// immediately followed by OnResetWidgetPositions. Skip widget sync here when
-	// only saved coordinates were cleared so widgets do not close and reopen
-	// twice, and always defer window mutations out of Viva's Page.View paint
-	// pass via scheduleWidgetOps.
-	onlyPositionsCleared := widgetsChanged && !enablementChanged && !lockChanged && allPositionsClearedOnly(prev.Widgets, next.Widgets)
-	if lockChanged || (widgetsChanged && !onlyPositionsCleared) {
+	// Settings.resetWidgetPositions emits OnChange (clearing saved positions
+	// only) immediately followed by OnResetWidgetPositions. Skip widget sync
+	// here when only saved coordinates were cleared so the summary widget does
+	// not close and reopen twice, and always defer window mutations out of
+	// Viva's Page.View paint pass via scheduleWidgetOps.
+	anyWidgetChanged := widgetVisibleChanged || widgetLayoutChanged || enablementChanged || lockChanged || widgetPosChanged || widgetsChanged
+	onlyPositionsCleared := (widgetPosChanged || widgetsChanged) &&
+		!widgetVisibleChanged && !widgetLayoutChanged && !enablementChanged && !lockChanged &&
+		summaryPositionsClearedOnly(prev, next)
+	if anyWidgetChanged && !onlyPositionsCleared {
 		c.scheduleWidgetOps(true, false)
 	}
 
@@ -1547,21 +1557,18 @@ func (c *Coordinator) onSettingsToggleAutoStart(enabled bool) error {
 	return c.autoStart.SetEnabled(enabled)
 }
 
-func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
-	if !id.Valid() {
+func (c *Coordinator) onWidgetPositionChanged(x, y int) {
+	if c.cfg.WidgetPosition.HasPosition && c.cfg.WidgetPosition.X == x && c.cfg.WidgetPosition.Y == y {
 		return
 	}
-	placement := c.cfg.Widgets[id]
-	if placement.HasPosition && placement.X == x && placement.Y == y {
-		return
+	c.cfg.WidgetPosition = config.WidgetPosition{
+		X:           x,
+		Y:           y,
+		HasPosition: true,
 	}
-	placement.X = x
-	placement.Y = y
-	placement.HasPosition = true
-	c.cfg.Widgets[id] = placement
 
-	// Keep Settings in sync so "Reset Widget Positions" observes dragged
-	// coordinates immediately without wiping an active auto-start error banner.
+	// Keep Settings in sync so "Reset Positions" observes dragged coordinates
+	// immediately without wiping an active auto-start error banner.
 	if !c.quitting.Load() && c.settingsView != nil && c.settingsView.AutoStartError() == "" {
 		c.settingsView.SetConfig(c.cfg)
 		c.settingsView.SetAvailableAdapters(c.lastAdapters[:c.lastAdapterCount])
@@ -1571,8 +1578,8 @@ func (c *Coordinator) onWidgetPositionChanged(id model.WidgetID, x, y int) {
 	c.persistConfig()
 }
 
-func (c *Coordinator) onWidgetError(id model.WidgetID, err error) {
-	c.logWarn("desktop widget error", slog.String("widget", id.String()), slog.Any("err", err))
+func (c *Coordinator) onWidgetError(err error) {
+	c.logWarn("desktop widget error", slog.Any("err", err))
 }
 
 func (c *Coordinator) hydrateOpenWidgets() {
@@ -1580,7 +1587,7 @@ func (c *Coordinator) hydrateOpenWidgets() {
 		return
 	}
 	if snap, ok := c.store.Latest(); ok {
-		c.widgetMgr.Apply(snap, c.store.HistoryViews())
+		c.widgetMgr.Apply(snap)
 	}
 }
 
@@ -1605,11 +1612,17 @@ func widgetEnablementChanged(a, b map[model.WidgetID]config.WidgetPlacement) boo
 	return false
 }
 
-func allPositionsClearedOnly(prev, next map[model.WidgetID]config.WidgetPlacement) bool {
+func summaryPositionsClearedOnly(prev, next config.Config) bool {
 	clearedAny := false
+	if prev.WidgetPosition != next.WidgetPosition {
+		if next.WidgetPosition.HasPosition || next.WidgetPosition.X != 0 || next.WidgetPosition.Y != 0 {
+			return false
+		}
+		clearedAny = true
+	}
 	for _, id := range model.AllWidgetIDs() {
-		p := prev[id]
-		n := next[id]
+		p := prev.Widgets[id]
+		n := next.Widgets[id]
 		if p.Enabled != n.Enabled {
 			return false
 		}

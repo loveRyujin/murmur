@@ -42,8 +42,6 @@ const (
 	PanelHeight            = 580
 	SummaryCardWidth       = 244
 	SummaryBarHeight       = 34
-	WidgetWidth            = 232
-	WidgetHeight           = 130
 	SettingsWidth          = 480
 	SettingsHeight         = 740
 	SettingsMinHeight      = 480
@@ -56,7 +54,6 @@ const (
 	CardRadius          float32 = 13
 	SummaryCardRadius   float32 = 16
 	SummaryBarRadius    float32 = 17
-	WidgetRadius        float32 = 20
 	SettingsGroupRadius float32 = 11
 	ControlHeight       float32 = 28
 	ControlRadius       float32 = 7
@@ -67,7 +64,6 @@ const (
 	BorderWidth         float32 = 1
 	ProgressTrackHeight float32 = 6
 	PanelChartHeight    float32 = 64
-	WidgetChartHeight   float32 = 44
 )
 
 // Shared typography scale tokens in logical pixels.

@@ -29,16 +29,16 @@ var pipelineModes = []pipelineMode{
 		wantWidgetCount: 0,
 	},
 	{
-		name:            "DefaultTwoWidgets",
+		name:            "DefaultSummaryCard",
 		openPanel:       false,
-		enabledWidgets:  []model.WidgetID{model.WidgetCPU, model.WidgetMemory},
-		wantWidgetCount: 2,
+		enabledWidgets:  []model.WidgetID{model.WidgetCPU, model.WidgetGPU, model.WidgetMemory, model.WidgetNetwork},
+		wantWidgetCount: 1,
 	},
 	{
 		name:            "AllSurfacesOpen",
 		openPanel:       true,
 		enabledWidgets:  []model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk, model.WidgetGPU},
-		wantWidgetCount: 5,
+		wantWidgetCount: 1,
 	},
 }
 

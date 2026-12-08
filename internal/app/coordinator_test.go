@@ -627,8 +627,8 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 		t.Fatalf("latest CPU = %v (ok=%v), want 50", latest, ok)
 	}
 	// Widget card must NOT have been hydrated while OpenCount() == 0.
-	if got := coord.Widgets().CPUCard().PercentText(); got != "0%" {
-		t.Errorf("closed CPUCard PercentText = %q, want unchanged \"0%%\"", got)
+	if got := coord.Widgets().SummaryCard().CPUPercentText(); got != "0%" {
+		t.Errorf("closed SummaryCard CPUPercentText = %q, want unchanged \"0%%\"", got)
 	}
 
 	// Opening the panel via tray click hydrates it immediately with latest data.
@@ -661,8 +661,8 @@ func TestCoordinatorCoalescedWakeAndVisibilityGating(t *testing.T) {
 	if coord.Widgets().OpenCount() != 1 {
 		t.Fatalf("OpenCount() after enabling CPU = %d, want 1", coord.Widgets().OpenCount())
 	}
-	if got := coord.Widgets().CPUCard().PercentText(); got != "50%" {
-		t.Errorf("newly opened CPUCard PercentText = %q, want \"50%%\"", got)
+	if got := coord.Widgets().SummaryCard().CPUPercentText(); got != "50%" {
+		t.Errorf("newly opened SummaryCard CPUPercentText = %q, want \"50%%\"", got)
 	}
 }
 
@@ -703,12 +703,12 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 		t.Error("startup did not reconcile Settings.AutoStart from OS AutoStartManager")
 	}
 
-	// Simulate first wake on open CPU widget to bind platform handle.
-	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
-	if cpuWin == nil {
-		t.Fatal("CPU widget did not open on startup")
+	// Simulate first wake on open Summary widget to bind platform handle.
+	summaryWin := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryWin == nil {
+		t.Fatal("Summary widget did not open on startup")
 	}
-	cpuWin.triggerWake()
+	summaryWin.triggerWake()
 
 	// 1. Tray menu style change syncs to Coordinator & Settings.
 	menu := rt.statusItems[0].cfg.Menu()
@@ -740,8 +740,8 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	if !coord.Config().WidgetsLocked || !coord.Widgets().Locked() || !coord.Settings().Config().WidgetsLocked {
 		t.Error("lock toggle did not propagate across Config, Widgets, and Settings")
 	}
-	if h, ok := coord.Widgets().PlatformHandle(model.WidgetCPU); !ok || !desktop.clickThrough[h] {
-		t.Errorf("platform click-through was not enabled on CPU widget (ok=%v)", ok)
+	if h, ok := coord.Widgets().PlatformHandle(); !ok || !desktop.clickThrough[h] {
+		t.Errorf("platform click-through was not enabled on summary widget (ok=%v)", ok)
 	}
 
 	// 3. Single Preferences window open + focus + external OS AutoStart reconciliation.
@@ -786,33 +786,33 @@ func TestCoordinatorCrossSurfaceConfigSyncAndAutoStart(t *testing.T) {
 	}
 
 	// 5. Widget drag updates Config & Settings, then Settings Reset Positions reopens once.
-	cpuWin.triggerFrameChange(gfx.Rect{X: 320, Y: 180, Width: 220, Height: 120})
-	if p := coord.Config().Widgets[model.WidgetCPU]; !p.HasPosition || p.X != 320 || p.Y != 180 {
-		t.Fatalf("dragged CPU placement = %+v, want (320,180,true)", p)
+	summaryWin.triggerFrameChange(gfx.Rect{X: 320, Y: 180, Width: theme.SummaryCardWidth, Height: 142})
+	if p := coord.Config().WidgetPosition; !p.HasPosition || p.X != 320 || p.Y != 180 {
+		t.Fatalf("dragged summary WidgetPosition = %+v, want (320,180,true)", p)
 	}
-	if p := coord.Settings().Config().Widgets[model.WidgetCPU]; !p.HasPosition || p.X != 320 || p.Y != 180 {
-		t.Fatalf("Settings CPU placement after drag = %+v, want (320,180,true)", p)
+	if p := coord.Settings().Config().WidgetPosition; !p.HasPosition || p.X != 320 || p.Y != 180 {
+		t.Fatalf("Settings summary WidgetPosition after drag = %+v, want (320,180,true)", p)
 	}
 
-	beforeResetCount := rt.countWindowsByTitle(widget.TitleCPU)
+	beforeResetCount := rt.countWindowsByTitle(widget.TitleSummary)
 	cleared := coord.Config()
-	cleared.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true}
+	cleared.WidgetPosition = config.WidgetPosition{}
 	coord.onSettingsChange(cleared)
 	coord.onSettingsResetWidgetPositions()
 	rt.drainPosts()
-	afterResetCount := rt.countWindowsByTitle(widget.TitleCPU)
+	afterResetCount := rt.countWindowsByTitle(widget.TitleSummary)
 	if afterResetCount != beforeResetCount+1 {
-		t.Fatalf("CPU widget reopen count on reset = %d, want +1 (no double reopen)", afterResetCount-beforeResetCount)
+		t.Fatalf("summary widget reopen count on reset = %d, want +1 (no double reopen)", afterResetCount-beforeResetCount)
 	}
 
 	// Direct ResetWidgetPositions clears dragged positions and reopens once.
-	cpuWin = rt.findWindowByTitle(widget.TitleCPU)
-	cpuWin.triggerFrameChange(gfx.Rect{X: 500, Y: 220, Width: 220, Height: 120})
+	summaryWin = rt.findWindowByTitle(widget.TitleSummary)
+	summaryWin.triggerFrameChange(gfx.Rect{X: 500, Y: 220, Width: theme.SummaryCardWidth, Height: 142})
 	if err := coord.ResetWidgetPositions(); err != nil {
 		t.Fatalf("ResetWidgetPositions() error = %v", err)
 	}
-	if p := coord.Config().Widgets[model.WidgetCPU]; p.HasPosition || p.X != 0 || p.Y != 0 {
-		t.Fatalf("CPU placement after direct ResetWidgetPositions = %+v, want cleared", p)
+	if p := coord.Config().WidgetPosition; p.HasPosition || p.X != 0 || p.Y != 0 {
+		t.Fatalf("summary WidgetPosition after direct ResetWidgetPositions = %+v, want cleared", p)
 	}
 
 	// 6. AutoStart toggle error propagation.
@@ -944,12 +944,12 @@ func TestCoordinatorShutdownFlushesPendingWidgetPositionAndClosesAll(t *testing.
 	coord.TogglePanel(vivaapp.StatusAnchor{})
 	coord.OpenSettings()
 
-	// Drag CPU widget without waiting for the 10s debounce timer.
-	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
-	if cpuWin == nil {
-		t.Fatal("CPU widget missing")
+	// Drag summary widget without waiting for the 10s debounce timer.
+	summaryWin := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryWin == nil {
+		t.Fatal("summary widget missing")
 	}
-	cpuWin.triggerFrameChange(gfx.Rect{X: 412, Y: 256, Width: 220, Height: 120})
+	summaryWin.triggerFrameChange(gfx.Rect{X: 412, Y: 256, Width: theme.SummaryCardWidth, Height: 142})
 
 	// Shutdown via RequestQuit (tray Quit menu path) and verify idempotency.
 	coord.RequestQuit()
@@ -983,9 +983,9 @@ func TestCoordinatorShutdownFlushesPendingWidgetPositionAndClosesAll(t *testing.
 	if err != nil {
 		t.Fatalf("config.Load() after Shutdown error = %v", err)
 	}
-	gotCPU := persisted.Widgets[model.WidgetCPU]
-	if !gotCPU.HasPosition || gotCPU.X != 412 || gotCPU.Y != 256 {
-		t.Fatalf("persisted CPU position = %+v, want (412, 256, HasPosition=true)", gotCPU)
+	gotPos := persisted.WidgetPosition
+	if !gotPos.HasPosition || gotPos.X != 412 || gotPos.Y != 256 {
+		t.Fatalf("persisted summary WidgetPosition = %+v, want (412, 256, HasPosition=true)", gotPos)
 	}
 }
 
@@ -1353,21 +1353,17 @@ func TestCoordinatorAppearanceWatchRefreshesOpenWidgets(t *testing.T) {
 	if err := coord.Start(rt); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
-	if coord.Widgets().CPUCard().OpaqueFallback() || coord.Widgets().MemoryCard().OpaqueFallback() {
-		t.Fatal("open widgets started in OpaqueFallback unexpectedly")
+	if coord.Widgets().SummaryCard().OpaqueFallback() {
+		t.Fatal("open summary widget started in OpaqueFallback unexpectedly")
 	}
 
-	// Live OS appearance / High Contrast change updates open widgets in place
-	// while preserving R20 corner radius on transparent composited windows.
+	// Live OS appearance / High Contrast change updates open summary widget in
+	// place while preserving corner radius on transparent composited windows.
 	preferOpaque = true
 	rt.triggerAppearanceChange()
-	if !coord.Widgets().CPUCard().OpaqueFallback() || coord.Widgets().CPUCard().CornerRadius() != theme.WidgetRadius {
-		t.Errorf("CPUCard after appearance change = (OpaqueFallback=%v, CornerRadius=%v), want (true, %v)",
-			coord.Widgets().CPUCard().OpaqueFallback(), coord.Widgets().CPUCard().CornerRadius(), theme.WidgetRadius)
-	}
-	if !coord.Widgets().MemoryCard().OpaqueFallback() || coord.Widgets().MemoryCard().CornerRadius() != theme.WidgetRadius {
-		t.Errorf("MemoryCard after appearance change = (OpaqueFallback=%v, CornerRadius=%v), want (true, %v)",
-			coord.Widgets().MemoryCard().OpaqueFallback(), coord.Widgets().MemoryCard().CornerRadius(), theme.WidgetRadius)
+	if !coord.Widgets().SummaryCard().OpaqueFallback() || coord.Widgets().SummaryCard().CornerRadius() != theme.SummaryCardRadius {
+		t.Errorf("SummaryCard after appearance change = (OpaqueFallback=%v, CornerRadius=%v), want (true, %v)",
+			coord.Widgets().SummaryCard().OpaqueFallback(), coord.Widgets().SummaryCard().CornerRadius(), theme.SummaryCardRadius)
 	}
 
 	if err := coord.Shutdown(); err != nil {
@@ -1424,8 +1420,8 @@ func TestCoordinatorLocaleResolutionAndLiveHotSwitching(t *testing.T) {
 		if rt.statusItems[0].cfg.Tooltip != coord.Tray().Tooltip() {
 			t.Errorf("initial tray tooltip mismatch: %q vs %q", coord.Tray().Tooltip(), rt.statusItems[0].cfg.Tooltip)
 		}
-		if coord.Widgets().NetworkCard().IPText() != i18n.ZH.Offline {
-			t.Errorf("initial NetworkCard.IPText() = %q, want %q", coord.Widgets().NetworkCard().IPText(), i18n.ZH.Offline)
+		if coord.Widgets().SummaryCard().Catalog() != i18n.ZH {
+			t.Errorf("initial SummaryCard.Catalog() = %v, want ZH", coord.Widgets().SummaryCard().Catalog().Code)
 		}
 	})
 
@@ -1486,8 +1482,8 @@ func TestCoordinatorLocaleResolutionAndLiveHotSwitching(t *testing.T) {
 		if statusItem.tooltipCalls <= tooltipCallsBefore {
 			t.Errorf("tray SetTooltip not called on language hot-switch (before=%d after=%d)", tooltipCallsBefore, statusItem.tooltipCalls)
 		}
-		if got := coord.Widgets().NetworkCard().IPText(); got != i18n.ZH.Offline {
-			t.Errorf("NetworkCard.IPText() after ZH switch = %q, want %q", got, i18n.ZH.Offline)
+		if got := coord.Widgets().SummaryCard().Catalog(); got != i18n.ZH {
+			t.Errorf("SummaryCard.Catalog() after ZH switch = %v, want ZH", got.Code)
 		}
 
 		// Verify persisted config.json contains "zh-CN".
@@ -1571,11 +1567,8 @@ func TestCoordinatorNetUnitNICLockAndPrimaryVolumeLiveWiring(t *testing.T) {
 	coord.PublishSnapshot(&snap)
 	rt.drainWakes()
 
-	if coord.Widgets().NetworkCard().DownloadText() != "↓ 100.0 Mbps" {
-		t.Errorf("NetworkCard.DownloadText() = %q, want ↓ 100.0 Mbps", coord.Widgets().NetworkCard().DownloadText())
-	}
-	if coord.Widgets().DiskCard().MountText() != "/Volumes/Work" {
-		t.Errorf("DiskCard.MountText() = %q, want /Volumes/Work", coord.Widgets().DiskCard().MountText())
+	if coord.Widgets().SummaryCard().NetDownText() != "↓ 100Mbps" {
+		t.Errorf("SummaryCard.NetDownText() = %q, want ↓ 100Mbps", coord.Widgets().SummaryCard().NetDownText())
 	}
 
 	// 2. Live switch bps -> B/s from Panel inline control propagates everywhere and persists.
@@ -1679,9 +1672,9 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 		t.Fatalf("Start() error = %v", err)
 	}
 
-	// Default config has WidgetGPU disabled and panel/settings closed -> demand-gated inactive.
-	if coord.Widgets().IsOpen(model.WidgetGPU) {
-		t.Fatal("WidgetGPU should be disabled by default")
+	// Seeded config has WidgetGPU disabled and panel/settings closed -> demand-gated inactive.
+	if coord.Widgets().IsGPUVisible() {
+		t.Fatal("IsGPUVisible() should be false when WidgetGPU is disabled")
 	}
 	if gpuProbe.Active() {
 		t.Fatal("GPUProbe.Active() = true on startup with panel/settings/WidgetGPU closed, want false")
@@ -1738,17 +1731,17 @@ func TestCoordinatorGPUWidgetAdapterLockDemandGatingAndClose(t *testing.T) {
 	edited.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: true}
 	coord.onSettingsChange(edited)
 	rt.drainPosts()
-	if !coord.Widgets().IsOpen(model.WidgetGPU) {
-		t.Fatal("WidgetGPU did not open after Settings toggle")
+	if !coord.Widgets().IsGPUVisible() {
+		t.Fatal("IsGPUVisible() = false after enabling WidgetGPU in Settings")
 	}
 	if !gpuProbe.Active() {
-		t.Fatal("GPUProbe.Active() = false while WidgetGPU is open, want true")
+		t.Fatal("GPUProbe.Active() = false while GPU metric is visible in summary widget, want true")
 	}
 	if coord.Panel().PinnedGPU() != "" || gpuProbe.PinnedGPU() != "" {
 		t.Fatal("PinnedGPU reset to Auto did not propagate to Panel and Probe")
 	}
-	if coord.Widgets().GPUCard().PercentText() != "52%" {
-		t.Errorf("hydrated GPUCard.PercentText() = %q, want 52%%", coord.Widgets().GPUCard().PercentText())
+	if coord.Widgets().SummaryCard().GPUPercentText() != "52%" {
+		t.Errorf("hydrated SummaryCard.GPUPercentText() = %q, want 52%%", coord.Widgets().SummaryCard().GPUPercentText())
 	}
 
 	if err := coord.FlushConfig(t.Context()); err != nil {
@@ -1868,6 +1861,7 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 	t.Parallel()
 
 	initial := config.Default()
+	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 120, Y: 80, HasPosition: true}
 	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
 	initial.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: false}
 	initial.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
@@ -1887,14 +1881,12 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 	}
 	t.Cleanup(func() { _ = coord.Shutdown() })
 
-	// Bind platform handles on initial startup widgets (CPU, Memory).
-	for _, title := range []string{widget.TitleCPU, widget.TitleMemory} {
-		w := rt.findWindowByTitle(title)
-		if w == nil {
-			t.Fatalf("startup widget %q missing", title)
-		}
-		w.triggerWake()
+	// Bind platform handle on initial startup summary widget.
+	summaryWin := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryWin == nil {
+		t.Fatal("startup summary widget missing")
 	}
+	summaryWin.triggerWake()
 
 	// Open a real headless Viva session bound to coord.Settings().WindowConfig(...)
 	// so every ClickLabel runs inside Viva's real Page.View paint/click pass.
@@ -1976,45 +1968,40 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 	}
 
 	// 1. Toggle Network, Disk, and GPU ON from Settings.
-	for _, tc := range []struct {
-		label string
-		id    model.WidgetID
-		title string
-	}{
-		{label: "Network", id: model.WidgetNetwork, title: widget.TitleNetwork},
-		{label: "Disk", id: model.WidgetDisk, title: widget.TitleDisk},
-		{label: "GPU", id: model.WidgetGPU, title: widget.TitleGPU},
-	} {
-		posts := clickAndDrain(tc.label)
+	for _, label := range []string{"Network", "Disk", "GPU"} {
+		posts := clickAndDrain(label)
 		if posts != 1 {
-			t.Fatalf("ClickLabel(%q) drained %d posts, want 1", tc.label, posts)
+			t.Fatalf("ClickLabel(%q) drained %d posts, want 1", label, posts)
 		}
-		if !coord.Widgets().IsOpen(tc.id) {
-			t.Fatalf("widget %s not open after deferred drain", tc.id)
+		if !coord.Widgets().IsOpen() {
+			t.Fatalf("summary widget closed unexpectedly after enabling %s", label)
 		}
-		if w := rt.findWindowByTitle(tc.title); w != nil {
+		if w := rt.findWindowByTitle(widget.TitleSummary); w != nil {
 			w.triggerWake()
 		}
+	}
+	if !coord.Widgets().IsGPUVisible() {
+		t.Fatal("IsGPUVisible() = false after enabling GPU in Settings")
 	}
 
 	// 2. Toggle CPU OFF and back ON.
 	if posts := clickAndDrain("CPU"); posts != 1 {
 		t.Fatalf("ClickLabel(CPU off) drained %d posts, want 1", posts)
 	}
-	if coord.Widgets().IsOpen(model.WidgetCPU) {
-		t.Fatal("CPU widget still open after disabling in Settings")
+	if coord.Widgets().SummaryCard().Metrics().CPU {
+		t.Fatal("CPU metric still enabled after toggling OFF in Settings")
 	}
 	if posts := clickAndDrain("CPU"); posts != 1 {
 		t.Fatalf("ClickLabel(CPU on) drained %d posts, want 1", posts)
 	}
-	if !coord.Widgets().IsOpen(model.WidgetCPU) {
-		t.Fatal("CPU widget did not reopen after re-enabling in Settings")
+	if !coord.Widgets().SummaryCard().Metrics().CPU {
+		t.Fatal("CPU metric did not re-enable in Settings")
 	}
-	cpuWin := rt.findWindowByTitle(widget.TitleCPU)
-	if cpuWin == nil {
-		t.Fatal("reopened CPU window not found")
+	summaryWin = rt.findWindowByTitle(widget.TitleSummary)
+	if summaryWin == nil {
+		t.Fatal("reopened summary window not found")
 	}
-	cpuWin.triggerWake()
+	summaryWin.triggerWake()
 
 	// 3. Toggle Lock Desktop Widgets (Click-Through) ON via Settings.
 	if posts := clickAndDrain("Lock Desktop Widgets (Click-Through)"); posts != 1 {
@@ -2027,20 +2014,20 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 		t.Fatal("expected deferred Platform.SetClickThrough calls after lock toggle")
 	}
 
-	// 4. Drag CPU widget to create a saved position, then click Reset Positions.
-	cpuWin.triggerFrameChange(gfx.Rect{X: 380, Y: 210, Width: float32(theme.WidgetWidth), Height: float32(theme.WidgetHeight)})
+	// 4. Drag summary widget to create a saved position, then click Reset Positions.
+	summaryWin.triggerFrameChange(gfx.Rect{X: 380, Y: 210, Width: theme.SummaryCardWidth, Height: 174})
 	if err := session.Frame(); err != nil {
 		t.Fatalf("session.Frame() before reset: %v", err)
 	}
-	cpuOpensBeforeReset := rt.countWindowsByTitle(widget.TitleCPU)
+	opensBeforeReset := rt.countWindowsByTitle(widget.TitleSummary)
 	if posts := clickAndDrain("Reset Positions"); posts != 1 {
 		t.Fatalf("ClickLabel(Reset Positions) drained %d posts, want 1", posts)
 	}
-	if got := rt.countWindowsByTitle(widget.TitleCPU); got != cpuOpensBeforeReset+1 {
-		t.Fatalf("CPU reopen count after Reset Positions = %d, want +1", got-cpuOpensBeforeReset)
+	if got := rt.countWindowsByTitle(widget.TitleSummary); got != opensBeforeReset+1 {
+		t.Fatalf("summary reopen count after Reset Positions = %d, want +1", got-opensBeforeReset)
 	}
-	if p := coord.Config().Widgets[model.WidgetCPU]; p.HasPosition || p.X != 0 || p.Y != 0 {
-		t.Fatalf("CPU saved position after Reset Positions = %+v, want cleared", p)
+	if p := coord.Config().WidgetPosition; p.HasPosition || p.X != 0 || p.Y != 0 {
+		t.Fatalf("summary saved position after Reset Positions = %+v, want cleared", p)
 	}
 
 	if len(violations) != 0 {
@@ -2074,17 +2061,16 @@ func TestCoordinator_CoalescedSyncAndResetExecutesBoth(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = coord.Shutdown() })
 
-	firstMem := rt.findWindowByTitle(widget.TitleMemory)
-	if firstMem == nil {
-		t.Fatal("startup Memory widget missing")
+	firstSummary := rt.findWindowByTitle(widget.TitleSummary)
+	if firstSummary == nil {
+		t.Fatal("startup summary widget missing")
 	}
-	memOpensBefore := rt.countWindowsByTitle(widget.TitleMemory)
+	opensBefore := rt.countWindowsByTitle(widget.TitleSummary)
 
-	// Coalesce a SyncConfig (lock + enable Network) AND ResetPositions in the
-	// same UI turn before draining posted ops.
+	// Coalesce a SyncConfig (lock only, no geometry change -> SyncConfig alone
+	// does NOT reopen) AND ResetPositions (which MUST reopen) in the same UI turn.
 	edited := coord.Config()
 	edited.WidgetsLocked = true
-	edited.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: true}
 	coord.onSettingsChange(edited)
 	coord.onSettingsResetWidgetPositions()
 
@@ -2092,19 +2078,15 @@ func TestCoordinator_CoalescedSyncAndResetExecutesBoth(t *testing.T) {
 		t.Fatalf("coalesced sync+reset drained %d posts, want 1", posts)
 	}
 
-	// SyncConfig must have applied (lock + Network opened) AND ResetPositions
-	// must NOT have been dropped (non-explicit Memory widget was reopened).
+	// SyncConfig must have applied (lock) AND ResetPositions must NOT have been dropped.
 	if !coord.Widgets().Locked() {
 		t.Fatal("SyncConfig did not apply WidgetsLocked=true")
 	}
-	if !coord.Widgets().IsOpen(model.WidgetNetwork) {
-		t.Fatal("SyncConfig did not open newly enabled Network widget")
+	if !firstSummary.Closed() {
+		t.Fatal("ResetPositions was dropped: summary widget was not closed and reopened")
 	}
-	if !firstMem.Closed() {
-		t.Fatal("ResetPositions was dropped: non-explicit Memory widget was not closed and reopened")
-	}
-	if got := rt.countWindowsByTitle(widget.TitleMemory); got != memOpensBefore+1 {
-		t.Fatalf("Memory widget open count = %d, want %d (+1 from ResetPositions)", got, memOpensBefore+1)
+	if got := rt.countWindowsByTitle(widget.TitleSummary); got != opensBefore+1 {
+		t.Fatalf("summary widget open count = %d, want %d (+1 from ResetPositions)", got, opensBefore+1)
 	}
 }
 
@@ -2164,8 +2146,8 @@ func TestCoordinator_ThemeStartupLiveAppearanceAndSettingsDeferral(t *testing.T)
 			DetectSystemLanguage: func() model.Language { return model.LangEN },
 		})
 		rt.onOpenPageWindow = func(cfg vivaapp.Config) {
-			if cfg.Title == widget.TitleCPU {
-				// Widgets must already have light palette before initial window opens.
+			if cfg.Title == widget.TitleSummary {
+				// Summary widget must already have light palette before initial window opens.
 				cpuDarkAtOpen = coord.Widgets().Dark()
 			}
 		}
