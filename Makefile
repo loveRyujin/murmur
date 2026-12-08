@@ -1,4 +1,4 @@
-.PHONY: check lint lint-win vet fix viva-vet test test-purego test-allocs bench dev dev-mac build-mac build-win release-win size-report clean
+.PHONY: check lint lint-win vet fix viva-vet test test-purego test-allocs bench run dev dev-mac build build-mac build-win release-win size-report clean
 
 BINARY_NAME       := murmur
 BUILD_DIR         := build
@@ -6,11 +6,34 @@ PUREGO_PKGS       := ./assets/... ./internal/model/... ./internal/config/... ./i
 GOLANGCI_LINT_PKG := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOLANGCI_LINT     ?= go run $(GOLANGCI_LINT_PKG)
 
-check: vet fix viva-vet test test-purego test-allocs build-mac build-win
+ifeq ($(OS),Windows_NT)
+  HOST_OS    := windows
+  SHELL_BASE := $(lastword $(notdir $(subst \,/,$(SHELL))))
+  ifeq (,$(findstring sh,$(SHELL_BASE))$(findstring SH,$(SHELL_BASE)))
+    IS_CMD := 1
+  endif
+  export CGO_ENABLED ?= 0
+  TEST_FLAGS ?= -v
+else
+  HOST_OS    := $(shell uname -s | tr '[:upper:]' '[:lower:]')
+  TEST_FLAGS ?= -race -v
+endif
+
+check: vet fix viva-vet test test-purego test-allocs build build-win
 
 lint: vet fix viva-vet
 	$(GOLANGCI_LINT) run ./...
 
+ifeq ($(HOST_OS),windows)
+lint-win: export GOOS := windows
+lint-win: export GOARCH := amd64
+lint-win: export CGO_ENABLED := 0
+lint-win:
+	go vet ./...
+	go fix -diff ./...
+	go tool viva vet ./...
+	$(GOLANGCI_LINT) run ./...
+else
 lint-win:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go fix -diff ./...
@@ -21,6 +44,7 @@ lint-win:
 	GOOS= GOARCH= go build -o "$$tmpdir/viva" github.com/vivaui/viva/cmd/viva; \
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$$tmpdir/viva" vet ./...; \
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$$tmpdir/golangci-lint" run ./...
+endif
 
 vet:
 	go vet ./...
@@ -32,33 +56,62 @@ viva-vet:
 	go tool viva vet ./...
 
 test:
-	go test -race -v ./...
+	go test $(TEST_FLAGS) ./...
 
+test-purego: export CGO_ENABLED := 0
 test-purego:
-	CGO_ENABLED=0 go test $(PUREGO_PKGS)
+	go test $(PUREGO_PKGS)
 
 test-allocs:
-	go test -count=1 -run 'ZeroAlloc|HeapStability' ./internal/...
+	go test -count=1 -run "ZeroAlloc|HeapStability" ./internal/...
 
 bench:
-	go test -run='^$$' -bench=. -benchmem ./internal/...
+	go test -run="^$$" -bench=. -benchmem ./internal/...
+
+run:
+	go run ./cmd/murmur
 
 dev:
 	go tool viva dev ./cmd/murmur
 
 dev-mac:
-	GOOS=darwin go run ./cmd/murmur
+ifeq ($(HOST_OS),darwin)
+	go run ./cmd/murmur
+else
+	@echo dev-mac requires macOS. Run make run on $(HOST_OS) instead.
+	@exit 1
+endif
 
-build-mac:
+build:
 	go build ./...
 
+build-mac:
+ifeq ($(HOST_OS),darwin)
+	go build ./...
+else
+	@echo build-mac requires macOS. Run make build or make build-win on $(HOST_OS) instead.
+	@exit 1
+endif
+
+build-win: export GOOS := windows
+build-win: export GOARCH := amd64
+build-win: export CGO_ENABLED := 0
 build-win:
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
+	go build ./...
 
 release-win:
-	@mkdir -p $(BUILD_DIR)
+ifeq ($(IS_CMD),1)
+	@if not exist "$(subst /,\,$(BUILD_DIR))" mkdir "$(subst /,\,$(BUILD_DIR))"
+else
+	@mkdir -p "$(BUILD_DIR)"
+endif
 	go tool viva build --target windows --arch amd64 -o $(BUILD_DIR)/$(BINARY_NAME).exe
 
+ifeq ($(IS_CMD),1)
+size-report:
+	@echo size-report requires a POSIX shell such as Git Bash or MSYS2 on Windows.
+	@exit 1
+else
 size-report: release-win
 	@set -eu; \
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build \
@@ -92,6 +145,12 @@ size-report: release-win
 		END { \
 			for (p in tot) printf "%10d %6.1f KiB %5.2f%%  %s\n", tot[p], tot[p]/1024, (sum > 0 ? tot[p]*100/sum : 0), p; \
 		}' | sort -rn | head -n 15
+endif
 
 clean:
-	rm -rf $(BUILD_DIR) dist
+ifeq ($(IS_CMD),1)
+	@if exist "$(subst /,\,$(BUILD_DIR))" rmdir /s /q "$(subst /,\,$(BUILD_DIR))"
+	@if exist dist rmdir /s /q dist
+else
+	rm -rf "$(BUILD_DIR)" dist
+endif
