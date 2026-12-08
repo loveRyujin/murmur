@@ -32,7 +32,7 @@ Code is **not** considered implemented until static checks, modernizer checks, l
    go tool viva vet ./...
    make lint
    ```
-2. Run unit tests with the race detector enabled (and verify `CGO_ENABLED=0` pure-Go non-Cocoa packages on macOS; note Viva's macOS Cocoa backend requires CGO for packages importing `viva/app` or `viva/ui`, while Windows targets remain 100% `CGO_ENABLED=0`):
+2. Run unit tests with the race detector enabled on macOS/Linux (`make check` runs `go test -race` on macOS/Linux and defaults to `CGO_ENABLED=0` without `-race` on Windows, matching CI unless `CGO_ENABLED=1 TEST_FLAGS="-race -v"` is passed; note Viva's macOS Cocoa backend requires CGO for packages importing `viva/app` or `viva/ui`, while Windows targets remain 100% `CGO_ENABLED=0`):
    ```bash
    go test -race -v ./...
    CGO_ENABLED=0 go test ./internal/model/... ./internal/config/... ./internal/collector/... ./internal/ui/theme/... ./internal/platform/...
@@ -230,7 +230,7 @@ Before declaring any development task complete, verify every item below (eligibl
 - [ ] **Worktree**: Task was developed in an isolated Herdr worktree (`<type>/<slug>`), not directly on `main`.
 - [ ] **Design**: Requirements and technical design were documented and aligned prior to coding.
 - [ ] **Modern Go & Architecture**: Implementation follows modern Go conventions (`go fix -diff ./...` is clean) and honors main-thread UI rules, `0 allocs` hot paths, and `CGO_ENABLED=0` user-mode constraints.
-- [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...`, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass (or Docs-Only Fast Track checks).
+- [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...` on macOS/Linux or `CGO_ENABLED=0` `go test -v ./...` on Windows matching CI unless `CGO_ENABLED=1 TEST_FLAGS="-race -v"` is passed, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass (or Docs-Only Fast Track checks).
 - [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, bisect-safe commits (`go mod tidy -diff` clean on every commit) with Conventional Commit messages (`<type>(<scope>): <summary>`).
 - [ ] **Multi-Model Review**: Cross-reviews across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus were executed in Herdr worktree split panes, and all `P0`/`P1` issues are resolved (or Docs-Only Fast Track checks).
 - [ ] **Remote GitHub PR Merge**: Branch was pushed to `origin`, merged remotely via GitHub PR (`gh pr create` + `gh pr merge --merge --delete-branch`), local `main` fast-forwarded via `git pull --ff-only`, and the worktree + Herdr space cleaned up.

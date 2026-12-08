@@ -72,7 +72,9 @@ Install Go 1.27 or later (`go.mod` specifies `1.27.3`).
 | `make check` | Run vet, `go fix`, `viva vet`, tests, and host and Windows builds |
 | `make lint` | Run static checks and `golangci-lint` |
 
-On Windows without GNU `make`, run Go commands directly, such as `go test ./...` and `go tool viva build --target windows --arch amd64 -o build/murmur.exe`.
+On Windows, GNU `make` supports `cmd.exe` or a POSIX shell such as Git Bash or MSYS2 (not `SHELL=pwsh.exe`). The `make size-report` target requires a POSIX shell on Windows. With `gcc` installed, run `make test CGO_ENABLED=1 TEST_FLAGS="-race -v"` for race detection.
+
+Without GNU `make`, run Go commands directly, such as `CGO_ENABLED=0 go test ./...` and `go tool viva build --target windows --arch amd64 -o build/murmur.exe`.
 
 Read [AGENTS.md](AGENTS.md) for workflow rules and engineering standards.
 
