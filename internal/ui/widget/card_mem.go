@@ -51,6 +51,12 @@ func (c *MemoryCard) Title() string {
 	return TitleMemory
 }
 
+// SetDark switches the card between dark and light palettes without allocating.
+// It reports whether the polarity changed.
+func (c *MemoryCard) SetDark(dark bool) bool {
+	return c.setDark(dark)
+}
+
 // SetCatalog updates the card's localization catalog. A nil cat falls back to
 // [i18n.EN]. It reports whether the active catalog changed.
 func (c *MemoryCard) SetCatalog(cat *i18n.Catalog) bool {
@@ -147,17 +153,17 @@ func (c *MemoryCard) WindowConfig(placement config.WidgetPlacement) app.Config {
 func (c *MemoryCard) View(ctx ui.C) {
 	cat := c.catalog()
 	c.rootContainer(ctx).Justify(ui.Between).Children(func() {
-		// Header row: sentence-case label + crisp white hero percentage.
+		// Header row: sentence-case label + crisp hero percentage.
 		ui.Row(ctx).FillWidth().Items(ui.Baseline).Justify(ui.Between).Children(func() {
 			ui.Text(ctx, cat.MetricMemory).
 				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextPrimary)
+				Color(c.pal.TextPrimary)
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(heroColorForLevel(c.usedLevel))
+				Color(c.pal.HeroColorForLevel(c.usedLevel))
 		})
 
 		// Middle section: Used/Total byte ratio + Apple System Green usage bar.
@@ -165,7 +171,7 @@ func (c *MemoryCard) View(ctx ui.C) {
 			ui.Text(ctx, c.ratioText).
 				FontSize(theme.BodyFontSize).
 				Mono().
-				Color(theme.TextSecondary).
+				Color(c.pal.TextSecondary).
 				Ellipsis()
 
 			memoryProgressBar(ctx, cat.ProgressMemoryUsage, c.usedFraction, c.usedLevel)
@@ -175,10 +181,10 @@ func (c *MemoryCard) View(ctx ui.C) {
 		ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Children(func() {
 			ui.Text(ctx, cat.MetricSwap).
 				FontSize(theme.CaptionFontSize).
-				Color(theme.TextMuted)
-			swapColor := theme.TextSecondary
+				Color(c.pal.TextMuted)
+			swapColor := c.pal.TextSecondary
 			if c.swapLevel != theme.LoadNormal {
-				swapColor = c.swapLevel.Color()
+				swapColor = c.pal.ColorForLevel(c.swapLevel)
 			}
 			ui.Text(ctx, c.swapText).
 				FontSize(theme.CaptionFontSize).
@@ -186,17 +192,6 @@ func (c *MemoryCard) View(ctx ui.C) {
 				Color(swapColor)
 		})
 	})
-}
-
-func heroColorForLevel(level theme.LoadLevel) ui.Color {
-	switch level {
-	case theme.LoadWarning:
-		return theme.LoadWarningColor
-	case theme.LoadCritical:
-		return theme.LoadCriticalColor
-	default:
-		return theme.TextPrimary
-	}
 }
 
 func memoryProgressBar(ctx ui.C, label string, fraction float32, level theme.LoadLevel) ui.Box {

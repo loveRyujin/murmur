@@ -115,6 +115,7 @@ type Options struct {
 type widgetCard interface {
 	Title() string
 	SetCatalog(cat *i18n.Catalog) bool
+	SetDark(dark bool) bool
 	SetLocked(locked bool) bool
 	SetTransparent(active bool) bool
 	SetPreferOpaqueFill(prefer bool) bool
@@ -185,6 +186,7 @@ type Manager struct {
 	slots     [widgetCount]widgetSlot
 	openCount int
 	locked    bool
+	dark      bool
 
 	hasLastSnap bool
 	lastSnap    collector.Snapshot
@@ -231,6 +233,7 @@ func NewManager(opts Options) *Manager {
 		gpu:               gpu,
 		cat:               i18n.EN,
 		netUnit:           model.NetUnitBytes,
+		dark:              true,
 	}
 	m.slots = [widgetCount]widgetSlot{
 		{id: model.WidgetCPU, card: cpu},
@@ -273,6 +276,30 @@ func (m *Manager) DiskCard() *DiskCard { return m.disk }
 
 // GPUCard returns the managed [GPUCard] instance.
 func (m *Manager) GPUCard() *GPUCard { return m.gpu }
+
+// Dark reports whether desktop widgets are currently using Murmur's dark
+// appearance palette.
+func (m *Manager) Dark() bool {
+	return m.dark
+}
+
+// SetDark switches all five managed widget cards between Murmur's dark and
+// light palettes and invalidates every currently open widget window so colors
+// hot-switch immediately. It reports whether any widget polarity changed.
+func (m *Manager) SetDark(dark bool) bool {
+	changed := m.dark != dark
+	m.dark = dark
+	for i := range m.slots {
+		slot := &m.slots[i]
+		if slot.card.SetDark(dark) {
+			changed = true
+			if slot.open && slot.invalidator != nil {
+				slot.invalidator.Invalidate()
+			}
+		}
+	}
+	return changed
+}
 
 // Catalog returns the active localization catalog, defaulting to [i18n.EN].
 func (m *Manager) Catalog() *i18n.Catalog {
@@ -597,6 +624,7 @@ func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) e
 		return err
 	}
 
+	slot.card.SetDark(m.dark)
 	slot.card.SetLocked(m.locked)
 	slot.card.SetTransparent(true)
 	slot.card.SetPreferOpaqueFill(m.preferOpaqueSurfaces())

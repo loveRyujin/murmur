@@ -55,12 +55,12 @@ func NewNetworkCard() *NetworkCard {
 	c.series[0] = chart.Series{
 		Key:   "download",
 		Label: cat.SeriesDownload,
-		Color: theme.AccentDownload,
+		Color: c.pal.AccentDownload,
 	}
 	c.series[1] = chart.Series{
 		Key:   "upload",
 		Label: cat.SeriesUpload,
-		Color: theme.AccentUpload,
+		Color: c.pal.AccentUpload,
 	}
 	c.chart.Chart = chart.AreaChart{
 		Label:       cat.ChartNetworkHistory,
@@ -86,6 +86,18 @@ func (c *NetworkCard) ID() model.WidgetID {
 // Title returns [TitleNetwork].
 func (c *NetworkCard) Title() string {
 	return TitleNetwork
+}
+
+// SetDark switches the card between dark and light palettes and refreshes its
+// cached download/upload chart series colors without allocating. It reports
+// whether the polarity changed.
+func (c *NetworkCard) SetDark(dark bool) bool {
+	if !c.setDark(dark) {
+		return false
+	}
+	c.series[0].Color = c.pal.AccentDownload
+	c.series[1].Color = c.pal.AccentUpload
+	return true
 }
 
 // SetCatalog updates the card's localization catalog and refreshes chart
@@ -270,11 +282,11 @@ func (c *NetworkCard) View(ctx ui.C) {
 			ui.Text(ctx, cat.MetricNetwork).
 				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextPrimary).
+				Color(c.pal.TextPrimary).
 				Shrink(0)
-			ipColor := theme.TextMuted
+			ipColor := c.pal.TextMuted
 			if c.online {
-				ipColor = theme.TextSecondary
+				ipColor = c.pal.TextSecondary
 			}
 			ui.Text(ctx, c.ipText).
 				FontSize(theme.CaptionFontSize).
@@ -290,12 +302,12 @@ func (c *NetworkCard) View(ctx ui.C) {
 				FontSize(theme.CaptionFontSize).
 				Bold().
 				Mono().
-				Color(theme.AccentDownload).
+				Color(c.pal.AccentDownload).
 				Ellipsis()
 			ui.Text(ctx, c.uploadText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.AccentUpload).
+				Color(c.pal.AccentUpload).
 				Ellipsis()
 		})
 

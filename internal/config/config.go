@@ -166,6 +166,33 @@ var loadUnmarshalers = json.JoinUnmarshalers(
 			return errors.ErrUnsupported
 		}
 	}),
+	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *model.ThemeMode) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*dst = model.ThemeAuto
+			return nil
+		case '"':
+			var raw string
+			if err := json.UnmarshalDecode(dec, &raw); err != nil {
+				return err
+			}
+			parsed, err := model.ParseThemeMode(raw)
+			if err != nil {
+				// Unknown theme token (e.g. downgraded from a newer Murmur
+				// release): fall back to ThemeAuto without discarding other
+				// user settings.
+				*dst = model.ThemeAuto
+				return nil
+			}
+			*dst = parsed
+			return nil
+		default:
+			return errors.ErrUnsupported
+		}
+	}),
 	json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *WidgetPlacement) error {
 		if dec.PeekKind() == 'n' {
 			// Preserve existing default placement when a widget entry is null
@@ -194,6 +221,7 @@ type Config struct {
 	SampleIntervalMS int                                `json:"sample_interval_ms"`
 	TrayStyle        model.TrayStyle                    `json:"tray_style"`
 	Language         model.Language                     `json:"language"`
+	Theme            model.ThemeMode                    `json:"theme"`
 	NetUnit          model.NetUnit                      `json:"net_unit"`
 	PinnedNIC        string                             `json:"pinned_nic"`
 	PrimaryVolume    string                             `json:"primary_volume"`
@@ -205,10 +233,10 @@ type Config struct {
 
 // Default returns a fresh, normalized [Config] populated with Murmur's
 // out-of-the-box settings: 1000 ms sampling, [model.StyleBars] tray icon,
-// [model.LangAuto] display language, [model.NetUnitBytes] throughput unit,
-// automatic NIC, primary volume, and GPU selection, unlocked widgets,
-// auto-start disabled, and CPU + Memory desktop widgets enabled (Network, Disk,
-// and GPU disabled).
+// [model.LangAuto] display language, [model.ThemeAuto] appearance theme,
+// [model.NetUnitBytes] throughput unit, automatic NIC, primary volume, and GPU
+// selection, unlocked widgets, auto-start disabled, and CPU + Memory desktop
+// widgets enabled (Network, Disk, and GPU disabled).
 func Default() Config {
 	allIDs := model.AllWidgetIDs()
 	widgets := make(map[model.WidgetID]WidgetPlacement, len(allIDs))
@@ -219,6 +247,7 @@ func Default() Config {
 		SampleIntervalMS: DefaultSampleIntervalMS,
 		TrayStyle:        model.StyleBars,
 		Language:         model.LangAuto,
+		Theme:            model.ThemeAuto,
 		NetUnit:          model.NetUnitBytes,
 		WidgetsLocked:    false,
 		AutoStart:        false,
@@ -265,6 +294,9 @@ func (c *Config) Normalize() {
 	if !c.Language.Valid() {
 		c.Language = model.LangAuto
 	}
+	if !c.Theme.Valid() {
+		c.Theme = model.ThemeAuto
+	}
 	if !c.NetUnit.Valid() {
 		c.NetUnit = model.NetUnitBytes
 	}
@@ -309,6 +341,7 @@ func (c Config) Equal(other Config) bool {
 	return c.SampleIntervalMS == other.SampleIntervalMS &&
 		c.TrayStyle == other.TrayStyle &&
 		c.Language == other.Language &&
+		c.Theme == other.Theme &&
 		c.NetUnit == other.NetUnit &&
 		c.PinnedNIC == other.PinnedNIC &&
 		c.PrimaryVolume == other.PrimaryVolume &&
@@ -384,9 +417,10 @@ func DefaultDir() (string, error) {
 // objects, Load unmarshals onto [Default] and calls [Config.Normalize]:
 //   - Omitted or null fields (including per-widget null entries) retain their
 //     [Default] values.
-//   - Unrecognized string tray_style or language values fall back to
-//     [model.StyleBars] and [model.LangAuto] respectively so downgrading from
-//     a newer Murmur version preserves other settings.
+//   - Unrecognized string tray_style, language, theme, or net_unit values fall
+//     back to their canonical defaults ([model.StyleBars], [model.LangAuto],
+//     [model.ThemeAuto], [model.NetUnitBytes]) so downgrading from a newer
+//     Murmur version preserves other settings.
 //   - Malformed JSON, non-object root values (such as top-level null or []),
 //     or wrong JSON field types fail with an error wrapping [ErrCorrupt].
 //

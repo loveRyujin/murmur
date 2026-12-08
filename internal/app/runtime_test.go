@@ -53,6 +53,11 @@ func TestVivaRuntimeNilApplicationGuards(t *testing.T) {
 			tc.rt.Post(nil)
 			tc.rt.Post(func() { t.Fatal("Post callback must not execute on nil Application") })
 			tc.rt.Quit()
+			if got := tc.rt.SystemAppearance(); got != vivaapp.AppearanceUnknown {
+				t.Errorf("SystemAppearance() = %v, want AppearanceUnknown", got)
+			}
+			tc.rt.SetNativeAppearance(vivaapp.AppearanceLight)
+			tc.rt.SetNativeAppearance(vivaapp.AppearanceUnknown)
 		})
 	}
 }

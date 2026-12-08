@@ -18,6 +18,9 @@ var ErrInvalidLanguage = errors.New("model: invalid language")
 // ErrInvalidNetUnit indicates an unrecognized or uninitialized [NetUnit].
 var ErrInvalidNetUnit = errors.New("model: invalid network unit")
 
+// ErrInvalidThemeMode indicates an unrecognized or uninitialized [ThemeMode].
+var ErrInvalidThemeMode = errors.New("model: invalid theme mode")
+
 // ErrInvalidWidgetID indicates an unrecognized or empty [WidgetID].
 var ErrInvalidWidgetID = errors.New("model: invalid widget ID")
 
@@ -336,6 +339,108 @@ func AllNetUnits() []NetUnit {
 	return []NetUnit{
 		NetUnitBytes,
 		NetUnitBits,
+	}
+}
+
+// ThemeMode selects Murmur's UI appearance preference across the details panel,
+// desktop widgets, preferences window, and native OS controls.
+//
+// The zero value is invalid so uninitialized configuration structs and omitted
+// JSON fields can be distinguished from an explicit user selection.
+type ThemeMode uint8
+
+const (
+	_ ThemeMode = iota
+	ThemeAuto
+	ThemeDark
+	ThemeLight
+)
+
+var (
+	_ encoding.TextMarshaler   = ThemeMode(0)
+	_ encoding.TextUnmarshaler = (*ThemeMode)(nil)
+)
+
+// Valid reports whether m is one of the supported theme modes.
+func (m ThemeMode) Valid() bool {
+	return m >= ThemeAuto && m <= ThemeLight
+}
+
+// String returns the canonical configuration token for m ("auto", "dark", or
+// "light"), or "unknown" when m is invalid.
+func (m ThemeMode) String() string {
+	switch m {
+	case ThemeAuto:
+		return "auto"
+	case ThemeDark:
+		return "dark"
+	case ThemeLight:
+		return "light"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseThemeMode parses a theme mode token ("auto", "system", "dark", or
+// "light"), ignoring surrounding whitespace and ASCII case.
+func ParseThemeMode(s string) (ThemeMode, error) {
+	if mode, ok := matchThemeMode(s); ok {
+		return mode, nil
+	}
+	if mode, ok := matchThemeMode(strings.ToLower(strings.TrimSpace(s))); ok {
+		return mode, nil
+	}
+	return 0, fmt.Errorf("%w: %q", ErrInvalidThemeMode, s)
+}
+
+func matchThemeMode(s string) (ThemeMode, bool) {
+	switch s {
+	case "auto", "system":
+		return ThemeAuto, true
+	case "dark":
+		return ThemeDark, true
+	case "light":
+		return ThemeLight, true
+	default:
+		return 0, false
+	}
+}
+
+// MarshalText implements [encoding.TextMarshaler].
+func (m ThemeMode) MarshalText() ([]byte, error) {
+	switch m {
+	case ThemeAuto:
+		return []byte("auto"), nil
+	case ThemeDark:
+		return []byte("dark"), nil
+	case ThemeLight:
+		return []byte("light"), nil
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrInvalidThemeMode, uint8(m))
+	}
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler].
+func (m *ThemeMode) UnmarshalText(text []byte) error {
+	if m == nil {
+		return fmt.Errorf("%w: nil receiver", ErrInvalidThemeMode)
+	}
+	parsed, err := ParseThemeMode(string(text))
+	if err != nil {
+		return err
+	}
+	*m = parsed
+	return nil
+}
+
+// AllThemeModes returns all supported theme modes in canonical display order.
+// A fresh slice is returned on each call so callers cannot mutate shared
+// package state.
+func AllThemeModes() []ThemeMode {
+	return []ThemeMode{
+		ThemeAuto,
+		ThemeDark,
+		ThemeLight,
 	}
 }
 

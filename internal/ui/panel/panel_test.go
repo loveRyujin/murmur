@@ -1893,3 +1893,171 @@ func TestPanelGPUTab_SteadyStateZeroAllocs(t *testing.T) {
 		t.Fatalf("TabGPU warm Paint allocated %.2f allocs/op, want 0", paintAllocs)
 	}
 }
+
+func TestPanelSetDarkAndBackdropFallback(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	p.SetOpen(true)
+	snap := sampleSnapshot()
+	snap.Battery = collector.BatteryMetrics{
+		Present:     true,
+		Discharging: true,
+		Percent:     28, // warning tier
+	}
+	p.ApplyHistories(&snap, sampleHistories())
+
+	if !p.Dark() {
+		t.Fatal("new panel Dark() = false, want true")
+	}
+	if p.SetDark(true) {
+		t.Fatal("SetDark(true) when already dark = true, want false")
+	}
+
+	inv := new(app.Invalidator)
+	cfg := p.WindowConfig(app.StatusAnchor{}, inv, nil, nil)
+	if cfg.WindowBackdrop == nil || cfg.WindowBackdrop().Kind != app.BackdropAcrylic || !cfg.WindowBackdrop().Dark {
+		t.Fatal("dark WindowBackdrop mismatch")
+	}
+	if cfg.OnBackdropChange == nil {
+		t.Fatal("OnBackdropChange callback must be attached")
+	}
+
+	// Switch to light mode while backdrop is active.
+	if !p.SetDark(false) {
+		t.Fatal("SetDark(false) = false, want true")
+	}
+	if p.Dark() {
+		t.Fatal("Dark() = true after SetDark(false)")
+	}
+	light := theme.LightPalette()
+	if p.theme.Background != light.PanelBackground {
+		t.Errorf("light theme.Background = %+v, want translucent %+v", p.theme.Background, light.PanelBackground)
+	}
+	if p.cpuHeroColor != light.TextPrimary || p.cpuChartColor != light.LoadNormal || p.cpuSeries[0].Color != light.LoadNormal {
+		t.Errorf("light CPU colors not refreshed: hero=%+v chart=%+v series=%+v", p.cpuHeroColor, p.cpuChartColor, p.cpuSeries[0].Color)
+	}
+	if p.gpuChartColor != light.AccentGPU || p.gpuSeries[0].Color != light.AccentGPU {
+		t.Errorf("light GPU chart color not refreshed: %+v / %+v", p.gpuChartColor, p.gpuSeries[0].Color)
+	}
+	if p.gpuVRAMBarColor != light.AccentVRAM {
+		t.Errorf("light GPU VRAM bar color = %+v, want %+v", p.gpuVRAMBarColor, light.AccentVRAM)
+	}
+	if p.memAccentColor != light.AccentMemory || p.memSeries[0].Color != light.AccentMemory {
+		t.Errorf("light Memory color not refreshed")
+	}
+	if p.netSeries[0].Color != light.AccentDownload || p.netSeries[1].Color != light.AccentUpload {
+		t.Errorf("light Network series colors not refreshed")
+	}
+	if p.diskHeroColor != light.LoadWarning || p.diskSeries[0].Color != light.AccentDiskRead || p.diskSeries[1].Color != light.AccentDiskWrite {
+		t.Errorf("light Disk colors not refreshed")
+	}
+	if p.batteryHeroColor != light.LoadWarning || p.batteryStatusColor != light.LoadWarning {
+		t.Errorf("light Battery warning colors = (%+v, %+v), want LoadWarning %+v", p.batteryHeroColor, p.batteryStatusColor, light.LoadWarning)
+	}
+	if cfg.WindowBackdrop().Dark {
+		t.Error("WindowBackdrop().Dark = true after SetDark(false), want false")
+	}
+
+	// Deactivate backdrop -> opaque PanelBackgroundSolid fallback, preserved across SetDark.
+	cfg.OnBackdropChange(false)
+	if p.theme.Background != light.PanelBackgroundSolid {
+		t.Errorf("light opaque fallback Background = %+v, want %+v", p.theme.Background, light.PanelBackgroundSolid)
+	}
+	if !p.SetDark(true) {
+		t.Fatal("SetDark(true) = false, want true")
+	}
+	dark := theme.DarkPalette()
+	if p.theme.Background != dark.PanelBackgroundSolid {
+		t.Errorf("dark opaque fallback Background after SetDark(true) = %+v, want %+v", p.theme.Background, dark.PanelBackgroundSolid)
+	}
+	cfg.OnBackdropChange(true)
+	if p.theme.Background != dark.PanelBackground {
+		t.Errorf("dark translucent Background after backdrop restore = %+v, want %+v", p.theme.Background, dark.PanelBackground)
+	}
+
+	// Stale OnBackdropChange after OnClosed is ignored.
+	cfg.OnClosed()
+	cfg.OnBackdropChange(false)
+	if p.theme.Background != dark.PanelBackground {
+		t.Errorf("stale OnBackdropChange mutated Background after OnClosed: %+v", p.theme.Background)
+	}
+
+	// WindowConfig opened in light mode sets light ClearColor and light backdrop.
+	p.SetDark(false)
+	lightCfg := p.WindowConfig(app.StatusAnchor{}, nil, nil, nil)
+	if wantClear := toAppColor(light.PanelBackgroundSolid); lightCfg.ClearColor != wantClear {
+		t.Errorf("light WindowConfig ClearColor = %+v, want %+v", lightCfg.ClearColor, wantClear)
+	}
+	if lightCfg.WindowBackdrop().Dark {
+		t.Error("light WindowConfig WindowBackdrop().Dark = true, want false")
+	}
+}
+
+func TestPanelHeadlessLightModeAllTabsAndZeroAllocs(t *testing.T) {
+	p := New(Actions{})
+	p.SetDark(false)
+	p.SetOpen(true)
+	snap := sampleSnapshot()
+	snap.Battery = collector.BatteryMetrics{
+		Present:          true,
+		Charging:         true,
+		Percent:          82,
+		RemainingSeconds: 45 * 60,
+	}
+	hist := sampleHistories()
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	for _, tab := range allTabs {
+		p.SetTab(tab)
+		if err := session.Driver().Paint(); err != nil {
+			t.Fatalf("light Paint(%v): %v", tab, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("light layout not clean on %v: %v", tab, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("light controls not named on %v: %v", tab, err)
+		}
+	}
+
+	// Steady-state 0 allocs/op in light mode for ApplyHistories + ApplyProcesses + SetDark color refresh.
+	p.SetTab(TabCPU)
+	applyAllocs := testing.AllocsPerRun(500, func() {
+		p.ApplyHistories(&snap, hist)
+		if p.ApplyProcesses(&ps) {
+			t.Fatal("unchanged ApplyProcesses reported changed=true in light mode")
+		}
+	})
+	if applyAllocs != 0 {
+		t.Fatalf("light mode steady-state Apply allocated %.2f allocs/op, want 0", applyAllocs)
+	}
+
+	setDarkAllocs := testing.AllocsPerRun(200, func() {
+		p.SetDark(true)
+		p.SetDark(false)
+	})
+	if setDarkAllocs != 0 {
+		t.Fatalf("Panel.SetDark toggle allocated %.2f allocs/op, want 0", setDarkAllocs)
+	}
+
+	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	if err := drv.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	paintAllocs := testing.AllocsPerRun(50, func() {
+		if err := drv.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if paintAllocs != 0 {
+		t.Fatalf("light mode warm Paint allocated %.2f allocs/op, want 0", paintAllocs)
+	}
+}

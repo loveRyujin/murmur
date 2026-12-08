@@ -28,6 +28,7 @@ type GPUCard struct {
 	coresText      string
 	nameText       string
 	vramBadgeText  string
+	vramLevel      theme.LoadLevel
 	vramBadgeColor gfx.Color
 	vramText       string
 	loadLevel      theme.LoadLevel
@@ -49,19 +50,20 @@ type GPUCard struct {
 // and initial fallback display strings.
 func NewGPUCard() *GPUCard {
 	c := &GPUCard{
-		percentText:    "—",
-		vramText:       "—",
-		vramBadgeColor: theme.AccentVRAM,
-		loadLevel:      theme.LoadNormal,
+		percentText: "—",
+		vramText:    "—",
+		vramLevel:   theme.LoadNormal,
+		loadLevel:   theme.LoadNormal,
 	}
 	c.init()
+	c.vramBadgeColor = c.pal.AccentVRAM
 	cat := c.catalog()
 	c.nameText = cat.GPUUnavailable
 	c.zeroSeries[0] = c.zeroValues[:]
 	c.series[0] = chart.Series{
 		Key:   "gpu",
 		Label: cat.MetricGPU,
-		Color: theme.AccentGPU,
+		Color: c.pal.AccentGPU,
 	}
 	c.chart.Chart = chart.AreaChart{
 		Label:       cat.ChartGPUHistory,
@@ -87,6 +89,29 @@ func (c *GPUCard) ID() model.WidgetID {
 // Title returns [TitleGPU].
 func (c *GPUCard) Title() string {
 	return TitleGPU
+}
+
+// SetDark switches the card between dark and light palettes and refreshes its
+// cached chart series and VRAM badge colors without allocating. It reports
+// whether the polarity changed.
+func (c *GPUCard) SetDark(dark bool) bool {
+	if !c.setDark(dark) {
+		return false
+	}
+	c.series[0].Color = c.gpuSeriesColor(c.loadLevel)
+	c.vramBadgeColor = c.pal.VRAMBarColor(c.vramLevel)
+	return true
+}
+
+func (c *GPUCard) gpuSeriesColor(level theme.LoadLevel) gfx.Color {
+	switch level {
+	case theme.LoadWarning:
+		return c.pal.LoadWarning
+	case theme.LoadCritical:
+		return c.pal.LoadCritical
+	default:
+		return c.pal.AccentGPU
+	}
 }
 
 // SetCatalog updates the card's localization catalog and refreshes chart labels
@@ -182,8 +207,9 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 			c.vramBadgeText = ""
 			changed = true
 		}
-		if c.vramBadgeColor != theme.AccentVRAM {
-			c.vramBadgeColor = theme.AccentVRAM
+		c.vramLevel = theme.LoadNormal
+		if c.vramBadgeColor != c.pal.AccentVRAM {
+			c.vramBadgeColor = c.pal.AccentVRAM
 			changed = true
 		}
 		if c.vramText != "—" {
@@ -192,7 +218,7 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 		}
 		if c.loadLevel != theme.LoadNormal {
 			c.loadLevel = theme.LoadNormal
-			c.series[0].Color = theme.AccentGPU
+			c.series[0].Color = c.pal.AccentGPU
 			changed = true
 		}
 		return changed
@@ -212,7 +238,7 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 	}
 	if c.loadLevel != level {
 		c.loadLevel = level
-		c.series[0].Color = theme.AccentColorForPercent(pct, theme.AccentGPU)
+		c.series[0].Color = c.gpuSeriesColor(level)
 		changed = true
 	}
 
@@ -239,20 +265,14 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 	var (
 		nextVRAM       string
 		nextBadge      string
-		nextBadgeColor = theme.AccentVRAM
+		nextVRAMLevel  = theme.LoadNormal
+		nextBadgeColor = c.pal.AccentVRAM
 	)
 	switch {
 	case active.VRAMTotalBytes > 0:
 		vramPct := collector.ClampPercent(float32((float64(active.VRAMUsedBytes) * 100.0) / float64(active.VRAMTotalBytes)))
-		vramLevel := theme.LevelForDisplayed(vramPct, 0)
-		switch vramLevel {
-		case theme.LoadWarning:
-			nextBadgeColor = theme.LoadWarningColor
-		case theme.LoadCritical:
-			nextBadgeColor = theme.LoadCriticalColor
-		default:
-			nextBadgeColor = theme.AccentVRAM
-		}
+		nextVRAMLevel = theme.LevelForDisplayed(vramPct, 0)
+		nextBadgeColor = c.pal.VRAMBarColor(nextVRAMLevel)
 		buf := append(c.detailBuf[:0], cat.VRAMShortLabel...)
 		buf = append(buf, ' ')
 		buf = theme.AppendPercent(buf, vramPct, 0)
@@ -266,6 +286,7 @@ func (c *GPUCard) applyGPU(gpu *collector.GPUMetrics) bool {
 	default:
 		nextVRAM = "—"
 	}
+	c.vramLevel = nextVRAMLevel
 	if nextBadge != c.vramBadgeText {
 		c.vramBadgeText = nextBadge
 		changed = true
@@ -324,22 +345,22 @@ func (c *GPUCard) View(ctx ui.C) {
 			ui.Text(ctx, cat.MetricGPU).
 				FontSize(widgetTitleSize).
 				Bold().
-				Color(theme.TextPrimary).
+				Color(c.pal.TextPrimary).
 				Shrink(0)
 
 			if c.coresText != "" {
 				ui.Text(ctx, c.coresText).
 					FontSize(theme.CaptionFontSize).
 					Mono().
-					Color(theme.TextMuted).
+					Color(c.pal.TextMuted).
 					Shrink(0)
 			}
 
 			ui.Spacer(ctx)
 
-			valColor := theme.TextMuted
+			valColor := c.pal.TextMuted
 			if c.available {
-				valColor = heroColorForLevel(c.loadLevel)
+				valColor = c.pal.HeroColorForLevel(c.loadLevel)
 			}
 			ui.Text(ctx, c.percentText).
 				FontSize(theme.MetricFontSize).
@@ -359,7 +380,7 @@ func (c *GPUCard) View(ctx ui.C) {
 			ui.Column(ctx).FillWidth().Gap(2).Children(func() {
 				ui.Text(ctx, c.nameText).
 					FontSize(theme.CaptionFontSize).
-					Color(theme.TextSecondary).
+					Color(c.pal.TextSecondary).
 					Ellipsis()
 
 				ui.Row(ctx).FillWidth().Items(ui.Center).Gap(4).Children(func() {
@@ -375,7 +396,7 @@ func (c *GPUCard) View(ctx ui.C) {
 					ui.Text(ctx, c.vramText).
 						FontSize(theme.CaptionFontSize).
 						Mono().
-						Color(theme.TextMuted).
+						Color(c.pal.TextMuted).
 						Shrink(1).
 						Ellipsis()
 				})
@@ -385,7 +406,7 @@ func (c *GPUCard) View(ctx ui.C) {
 			ui.Row(ctx).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.ItemGap).Children(func() {
 				ui.Text(ctx, c.nameText).
 					FontSize(theme.CaptionFontSize).
-					Color(theme.TextSecondary).
+					Color(c.pal.TextSecondary).
 					Grow(1).
 					Shrink(1).
 					Ellipsis()
@@ -393,7 +414,7 @@ func (c *GPUCard) View(ctx ui.C) {
 				ui.Text(ctx, c.vramText).
 					FontSize(theme.CaptionFontSize).
 					Mono().
-					Color(theme.TextMuted).
+					Color(c.pal.TextMuted).
 					Shrink(0)
 			})
 		}

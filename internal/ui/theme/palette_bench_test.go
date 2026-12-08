@@ -55,3 +55,40 @@ func BenchmarkColorForDisplayed(b *testing.B) {
 	}
 	_ = sink
 }
+
+func BenchmarkPaletteHelpers(b *testing.B) {
+	b.ReportAllocs()
+	var c0, c1, c2, c3, c4, c5 gfx.Color
+	pal := theme.LightPalette()
+	pcts := [...]float32{12.5, 69.6, 84.96, 99.96}
+	levels := [...]theme.LoadLevel{theme.LoadNormal, theme.LoadWarning, theme.LoadCritical, theme.LoadNormal}
+	i := 0
+	for b.Loop() {
+		idx := i & 3
+		c0 = pal.ColorForPercent(pcts[idx])
+		c1 = pal.HeroColorForDisplayed(pcts[idx], 0)
+		c2 = pal.AccentColorForPercent(pcts[idx], pal.AccentGPU)
+		c3 = pal.BatteryColor(pcts[idx], false)
+		c4 = pal.VRAMBarColor(levels[idx])
+		c5 = pal.VRAMBadgeBg(levels[idx])
+		i++
+	}
+	_, _, _, _, _, _ = c0, c1, c2, c3, c4, c5
+}
+
+func BenchmarkPaletteThemeFor(b *testing.B) {
+	b.ReportAllocs()
+	var sink gfx.Theme
+	dark := theme.DarkPalette()
+	light := theme.LightPalette()
+	i := 0
+	for b.Loop() {
+		if i&1 == 0 {
+			sink = theme.ThemeFor(dark)
+		} else {
+			sink = theme.OpaqueThemeFor(light)
+		}
+		i++
+	}
+	_ = sink
+}

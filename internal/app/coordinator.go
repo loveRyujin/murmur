@@ -143,12 +143,14 @@ type Coordinator struct {
 	panelInv  *vivaapp.Invalidator
 	panelSeq  uint64
 
-	widgetMgr           *widget.Manager
-	stopAppearanceWatch func()
-	widgetOpsPosted     bool
-	widgetSyncNeeded    bool
-	widgetResetNeeded   bool
-	widgetOpsFn         func()
+	widgetMgr              *widget.Manager
+	stopAppearanceWatch    func()
+	nativeAppearancePosted bool
+	nativeAppearanceFn     func()
+	widgetOpsPosted        bool
+	widgetSyncNeeded       bool
+	widgetResetNeeded      bool
+	widgetOpsFn            func()
 
 	settingsView *settings.Settings
 	settingsWin  Window
@@ -205,6 +207,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	c.secondLaunchFn = c.handleSecondLaunchUI
 	c.openSettingsFn = c.OpenSettings
 	c.widgetOpsFn = c.runScheduledWidgetOps
+	c.nativeAppearanceFn = c.applyDeferredNativeAppearance
 	return c
 }
 
@@ -306,12 +309,26 @@ func (c *Coordinator) Start(rt Runtime) error {
 	})
 	c.widgetMgr.SetCatalog(c.catalog)
 	c.widgetMgr.SetNetUnit(c.cfg.NetUnit)
+
+	// Apply initial theme and native appearance BEFORE registering the KVO
+	// appearance observer so startup pinning cannot re-enter the watcher.
+	c.applyThemeMode(c.cfg.Theme, false)
+
 	if watcher, ok := rt.(appearanceWatcher); ok {
 		c.stopAppearanceWatch = watcher.WatchSystemAppearance(func() {
-			if c.quitting.Load() || c.widgetMgr == nil {
+			if c.quitting.Load() {
 				return
 			}
-			c.widgetMgr.RefreshAppearance()
+			if c.widgetMgr != nil {
+				c.widgetMgr.RefreshAppearance()
+			}
+			if c.cfg.Theme == model.ThemeAuto {
+				sys := vivaapp.AppearanceUnknown
+				if provider, ok := c.runtime.(appearanceProvider); ok {
+					sys = provider.SystemAppearance()
+				}
+				c.syncSurfaceTheme(resolveDarkMode(c.cfg.Theme, sys))
+			}
 		})
 	}
 
@@ -625,6 +642,7 @@ func (c *Coordinator) Shutdown() error {
 	c.shutdownOnce.Do(func() {
 		c.quitting.Store(true)
 		c.wake.Store(nil)
+		c.nativeAppearancePosted = false
 		c.widgetOpsPosted = false
 		c.widgetSyncNeeded = false
 		c.widgetResetNeeded = false
@@ -692,6 +710,7 @@ func (c *Coordinator) ShutdownBackground() error {
 	c.shutdownOnce.Do(func() {
 		c.quitting.Store(true)
 		c.wake.Store(nil)
+		c.nativeAppearancePosted = false
 		c.widgetOpsPosted = false
 		c.widgetSyncNeeded = false
 		c.widgetResetNeeded = false
@@ -1229,6 +1248,7 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 
 	styleChanged := next.TrayStyle != prev.TrayStyle
 	langChanged := next.Language != prev.Language
+	themeChanged := next.Theme != prev.Theme
 	netUnitChanged := next.NetUnit != prev.NetUnit
 	nicChanged := next.PinnedNIC != prev.PinnedNIC
 	volChanged := next.PrimaryVolume != prev.PrimaryVolume
@@ -1244,6 +1264,9 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 		if nextCat := i18n.Resolve(next.Language, c.systemLang); nextCat != c.catalog {
 			c.applyCatalog(nextCat)
 		}
+	}
+	if themeChanged {
+		c.applyThemeMode(next.Theme, true)
 	}
 
 	if netUnitChanged {
@@ -1301,6 +1324,73 @@ func (c *Coordinator) onSettingsChange(nextCfg config.Config) {
 	}
 
 	c.persistConfig()
+}
+
+func resolveDarkMode(mode model.ThemeMode, sys vivaapp.Appearance) bool {
+	switch mode {
+	case model.ThemeLight:
+		return false
+	case model.ThemeDark:
+		return true
+	default:
+		return sys != vivaapp.AppearanceLight
+	}
+}
+
+func nativeAppearanceFor(mode model.ThemeMode) vivaapp.Appearance {
+	switch mode {
+	case model.ThemeLight:
+		return vivaapp.AppearanceLight
+	case model.ThemeDark:
+		return vivaapp.AppearanceDark
+	default:
+		return vivaapp.AppearanceUnknown
+	}
+}
+
+func (c *Coordinator) syncSurfaceTheme(dark bool) {
+	if c.panelView != nil {
+		if c.panelView.SetDark(dark) && c.panelView.Open() && c.panelInv != nil {
+			c.panelInv.Invalidate()
+		}
+	}
+	if c.settingsView != nil {
+		c.settingsView.SetDark(dark)
+	}
+	if c.widgetMgr != nil {
+		c.widgetMgr.SetDark(dark)
+	}
+}
+
+func (c *Coordinator) applyThemeMode(mode model.ThemeMode, deferNative bool) {
+	sys := vivaapp.AppearanceUnknown
+	provider, hasProvider := c.runtime.(appearanceProvider)
+	if hasProvider {
+		sys = provider.SystemAppearance()
+	}
+	c.syncSurfaceTheme(resolveDarkMode(mode, sys))
+
+	if !hasProvider {
+		return
+	}
+	if deferNative {
+		if c.runtime != nil && !c.nativeAppearancePosted {
+			c.nativeAppearancePosted = true
+			c.runtime.Post(c.nativeAppearanceFn)
+		}
+		return
+	}
+	provider.SetNativeAppearance(nativeAppearanceFor(mode))
+}
+
+func (c *Coordinator) applyDeferredNativeAppearance() {
+	c.nativeAppearancePosted = false
+	if c.quitting.Load() {
+		return
+	}
+	if provider, ok := c.runtime.(appearanceProvider); ok {
+		provider.SetNativeAppearance(nativeAppearanceFor(c.cfg.Theme))
+	}
 }
 
 func (c *Coordinator) applyCatalog(cat *i18n.Catalog) {

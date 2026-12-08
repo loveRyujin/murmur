@@ -41,10 +41,10 @@ func NewDiskCard() *DiskCard {
 		usedLevel:   theme.LoadNormal,
 	}
 	c.init()
-	// Tint this card's default Progress fill with Apple System Indigo (#5E5CE6)
-	// while keeping native gfx.RoleProgressBar accessibility and Warning/Danger
-	// escalation intact.
-	c.theme.Primary = theme.AccentDisk
+	// Tint this card's default Progress fill with the active palette's Indigo
+	// accent while keeping native gfx.RoleProgressBar accessibility and
+	// Warning/Danger escalation intact.
+	c.theme.Primary = c.pal.AccentDisk
 	return c
 }
 
@@ -56,6 +56,17 @@ func (c *DiskCard) ID() model.WidgetID {
 // Title returns [TitleDisk].
 func (c *DiskCard) Title() string {
 	return TitleDisk
+}
+
+// SetDark switches the card between dark and light palettes and preserves the
+// Indigo progress-bar accent on its Viva theme without allocating. It reports
+// whether the polarity changed.
+func (c *DiskCard) SetDark(dark bool) bool {
+	if !c.setDark(dark) {
+		return false
+	}
+	c.theme.Primary = c.pal.AccentDisk
+	return true
 }
 
 // SetCatalog updates the card's localization catalog and re-formats cached
@@ -197,13 +208,13 @@ func (c *DiskCard) View(ctx ui.C) {
 				ui.Text(ctx, cat.MetricDisk).
 					FontSize(widgetTitleSize).
 					Bold().
-					Color(theme.TextPrimary).
+					Color(c.pal.TextPrimary).
 					Shrink(0)
 				if c.mountText != "" {
 					ui.Text(ctx, c.mountText).
 						FontSize(theme.CaptionFontSize).
 						Mono().
-						Color(theme.TextMuted).
+						Color(c.pal.TextMuted).
 						Shrink(1).
 						Ellipsis()
 				}
@@ -212,7 +223,7 @@ func (c *DiskCard) View(ctx ui.C) {
 				FontSize(theme.MetricFontSize).
 				Bold().
 				Mono().
-				Color(heroColorForLevel(c.usedLevel)).
+				Color(c.pal.HeroColorForLevel(c.usedLevel)).
 				Shrink(0)
 		})
 
@@ -221,7 +232,7 @@ func (c *DiskCard) View(ctx ui.C) {
 			ui.Text(ctx, c.ratioText).
 				FontSize(theme.BodyFontSize).
 				Mono().
-				Color(theme.TextSecondary).
+				Color(c.pal.TextSecondary).
 				Ellipsis()
 
 			diskCapacityBar(ctx, cat.ProgressDiskCapacity, c.usedFraction, c.usedLevel)
@@ -232,12 +243,12 @@ func (c *DiskCard) View(ctx ui.C) {
 			ui.Text(ctx, c.readText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.TextSecondary).
+				Color(c.pal.TextSecondary).
 				Ellipsis()
 			ui.Text(ctx, c.writeText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(theme.TextMuted).
+				Color(c.pal.TextMuted).
 				Ellipsis()
 		})
 	})

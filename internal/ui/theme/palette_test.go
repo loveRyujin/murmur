@@ -2,6 +2,7 @@ package theme_test
 
 import (
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -379,6 +380,300 @@ func TestBatteryLevelAndColor(t *testing.T) {
 			}
 			if got := theme.BatteryColor(tc.pct, tc.charging); got != tc.wantColor {
 				t.Errorf("BatteryColor(%v, %v) = %+v, want %+v", tc.pct, tc.charging, got, tc.wantColor)
+			}
+		})
+	}
+}
+
+func TestPalettesAllColorFieldsNonZero(t *testing.T) {
+	t.Parallel()
+
+	dark := theme.DarkPalette()
+	light := theme.LightPalette()
+
+	if !dark.IsDark {
+		t.Fatal("DarkPalette().IsDark = false, want true")
+	}
+	if light.IsDark {
+		t.Fatal("LightPalette().IsDark = true, want false")
+	}
+	if theme.PaletteFor(true) != dark {
+		t.Fatal("PaletteFor(true) != DarkPalette()")
+	}
+	if theme.PaletteFor(false) != light {
+		t.Fatal("PaletteFor(false) != LightPalette()")
+	}
+
+	zeroColor := gfx.Color{}
+	colorType := reflect.TypeFor[gfx.Color]()
+	for _, tc := range []struct {
+		name string
+		pal  theme.Palette
+	}{
+		{name: "DarkPalette", pal: dark},
+		{name: "LightPalette", pal: light},
+	} {
+		val := reflect.ValueOf(tc.pal)
+		typ := val.Type()
+		colorCount := 0
+		for i := range val.NumField() {
+			field := typ.Field(i)
+			if field.Type != colorType {
+				continue
+			}
+			colorCount++
+			col := val.Field(i).Interface().(gfx.Color)
+			if col == zeroColor {
+				t.Errorf("%s.%s is zero", tc.name, field.Name)
+			}
+		}
+		if colorCount == 0 {
+			t.Fatalf("expected gfx.Color fields on Palette")
+		}
+	}
+
+	if dark.PanelBackgroundSolid == light.PanelBackgroundSolid {
+		t.Fatal("DarkPalette and LightPalette share identical PanelBackgroundSolid")
+	}
+	if dark.TextPrimary == light.TextPrimary {
+		t.Fatal("DarkPalette and LightPalette share identical TextPrimary")
+	}
+	if light.PanelBackgroundSolid != gfx.RGB(243, 243, 246) {
+		t.Fatalf("LightPalette().PanelBackgroundSolid = %+v, want RGB(243,243,246)", light.PanelBackgroundSolid)
+	}
+	if light.WindowBorderSolid != gfx.RGB(214, 214, 220) {
+		t.Fatalf("LightPalette().WindowBorderSolid = %+v, want RGB(214,214,220)", light.WindowBorderSolid)
+	}
+}
+
+func TestLightThemeAndOpaqueLightTheme(t *testing.T) {
+	t.Parallel()
+
+	light := theme.LightPalette()
+	glass := theme.LightTheme()
+	if glass != theme.ThemeFor(light) {
+		t.Fatal("LightTheme() != ThemeFor(LightPalette())")
+	}
+	if glass.Background != light.PanelBackground || glass.Background.Alpha <= 0 || glass.Background.Alpha >= 1 {
+		t.Fatalf("LightTheme().Background = %+v, want translucent %+v", glass.Background, light.PanelBackground)
+	}
+	if glass.Card != light.CardBackground || glass.Card.Alpha <= 0 || glass.Card.Alpha >= 1 {
+		t.Fatalf("LightTheme().Card = %+v, want translucent %+v", glass.Card, light.CardBackground)
+	}
+	if glass.Foreground != light.TextPrimary {
+		t.Fatalf("LightTheme().Foreground = %+v, want %+v", glass.Foreground, light.TextPrimary)
+	}
+	if glass.SelectionForeground != light.TextPrimary {
+		t.Fatalf("LightTheme().SelectionForeground = %+v, want %+v", glass.SelectionForeground, light.TextPrimary)
+	}
+	if glass.DangerForeground != gfx.RGB(255, 255, 255) {
+		t.Fatalf("LightTheme().DangerForeground = %+v, want white", glass.DangerForeground)
+	}
+	if glass.PrimaryForeground != gfx.RGB(255, 255, 255) {
+		t.Fatalf("LightTheme().PrimaryForeground = %+v, want white", glass.PrimaryForeground)
+	}
+	if glass.WarningColor() != light.LoadWarning {
+		t.Fatalf("LightTheme().WarningColor() = %+v, want %+v", glass.WarningColor(), light.LoadWarning)
+	}
+	if glass.Danger != light.LoadCritical {
+		t.Fatalf("LightTheme().Danger = %+v, want %+v", glass.Danger, light.LoadCritical)
+	}
+	if glass.Transition == (gfx.Motion{}) {
+		t.Fatal("LightTheme().Transition must preserve non-zero default motion")
+	}
+	for i, c := range glass.Chart {
+		if c == (gfx.Color{}) {
+			t.Fatalf("LightTheme().Chart[%d] is zero", i)
+		}
+		if c == light.LoadWarning || c == light.LoadCritical {
+			t.Fatalf("LightTheme().Chart[%d] = %+v reuses severity alert color", i, c)
+		}
+		for j := i + 1; j < len(glass.Chart); j++ {
+			if c == glass.Chart[j] {
+				t.Fatalf("LightTheme().Chart[%d] duplicates Chart[%d]", i, j)
+			}
+		}
+	}
+
+	opaque := theme.OpaqueLightTheme()
+	if opaque != theme.OpaqueThemeFor(light) {
+		t.Fatal("OpaqueLightTheme() != OpaqueThemeFor(LightPalette())")
+	}
+	if opaque.Background != light.PanelBackgroundSolid || opaque.Background.Alpha != 1 {
+		t.Fatalf("OpaqueLightTheme().Background = %+v, want opaque %+v", opaque.Background, light.PanelBackgroundSolid)
+	}
+	if opaque.Card != light.CardBackgroundSolid || opaque.Card.Alpha != 1 {
+		t.Fatalf("OpaqueLightTheme().Card = %+v, want opaque %+v", opaque.Card, light.CardBackgroundSolid)
+	}
+}
+
+func TestPaletteMethods_DarkAndLight(t *testing.T) {
+	t.Parallel()
+
+	for _, pal := range []theme.Palette{theme.DarkPalette(), theme.LightPalette()} {
+		if pal.ColorForLevel(theme.LoadNormal) != pal.LoadNormal ||
+			pal.ColorForLevel(theme.LoadWarning) != pal.LoadWarning ||
+			pal.ColorForLevel(theme.LoadCritical) != pal.LoadCritical ||
+			pal.ColorForLevel(theme.LoadLevel(99)) != pal.LoadNormal {
+			t.Errorf("ColorForLevel mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.ColorForPercent(30) != pal.LoadNormal ||
+			pal.ColorForPercent(75) != pal.LoadWarning ||
+			pal.ColorForPercent(90) != pal.LoadCritical {
+			t.Errorf("ColorForPercent mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.ColorForDisplayed(69.6, 0) != pal.LoadWarning ||
+			pal.ColorForDisplayed(69.6, 1) != pal.LoadNormal ||
+			pal.ColorForDisplayed(84.6, 0) != pal.LoadCritical {
+			t.Errorf("ColorForDisplayed mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.HeroColorForLevel(theme.LoadNormal) != pal.TextPrimary ||
+			pal.HeroColorForLevel(theme.LoadWarning) != pal.LoadWarning ||
+			pal.HeroColorForLevel(theme.LoadCritical) != pal.LoadCritical {
+			t.Errorf("HeroColorForLevel mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.HeroColorForDisplayed(40, 0) != pal.TextPrimary ||
+			pal.HeroColorForDisplayed(75, 0) != pal.LoadWarning ||
+			pal.HeroColorForDisplayed(90, 0) != pal.LoadCritical {
+			t.Errorf("HeroColorForDisplayed mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.AccentColorForPercent(40, pal.AccentGPU) != pal.AccentGPU ||
+			pal.AccentColorForPercent(75, pal.AccentGPU) != pal.LoadWarning ||
+			pal.AccentColorForPercent(90, pal.AccentGPU) != pal.LoadCritical {
+			t.Errorf("AccentColorForPercent mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.BatteryColor(12, false) != pal.LoadCritical ||
+			pal.BatteryColor(28, false) != pal.LoadWarning ||
+			pal.BatteryColor(60, false) != pal.AccentMemory ||
+			pal.BatteryColor(10, true) != pal.AccentMemory {
+			t.Errorf("BatteryColor mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.VRAMBarColor(theme.LoadNormal) != pal.AccentVRAM ||
+			pal.VRAMBarColor(theme.LoadWarning) != pal.LoadWarning ||
+			pal.VRAMBarColor(theme.LoadCritical) != pal.LoadCritical {
+			t.Errorf("VRAMBarColor mismatch for IsDark=%v", pal.IsDark)
+		}
+		if pal.VRAMBadgeBg(theme.LoadNormal) != pal.VRAMBadgeNormal ||
+			pal.VRAMBadgeBg(theme.LoadWarning) != pal.VRAMBadgeWarning ||
+			pal.VRAMBadgeBg(theme.LoadCritical) != pal.VRAMBadgeDanger {
+			t.Errorf("VRAMBadgeBg mismatch for IsDark=%v", pal.IsDark)
+		}
+	}
+}
+
+func TestPaletteMethods_ZeroAllocs(t *testing.T) {
+	pals := [...]theme.Palette{theme.DarkPalette(), theme.LightPalette()}
+	var sink gfx.Color
+	allocs := testing.AllocsPerRun(1000, func() {
+		for _, pal := range pals {
+			sink = pal.ColorForLevel(theme.LoadWarning)
+			sink = pal.ColorForPercent(75)
+			sink = pal.ColorForDisplayed(69.6, 0)
+			sink = pal.HeroColorForLevel(theme.LoadNormal)
+			sink = pal.HeroColorForDisplayed(85, 0)
+			sink = pal.AccentColorForPercent(42, pal.AccentGPU)
+			sink = pal.BatteryColor(25, false)
+			sink = pal.VRAMBarColor(theme.LoadNormal)
+			sink = pal.VRAMBadgeBg(theme.LoadCritical)
+		}
+	})
+	_ = sink
+	if allocs != 0 {
+		t.Fatalf("Palette methods allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestLightAndDarkPalettes_AllColorFieldsDistinct(t *testing.T) {
+	t.Parallel()
+
+	darkVal := reflect.ValueOf(theme.DarkPalette())
+	lightVal := reflect.ValueOf(theme.LightPalette())
+	typ := darkVal.Type()
+	colorType := reflect.TypeFor[gfx.Color]()
+
+	checked := 0
+	for i := range darkVal.NumField() {
+		field := typ.Field(i)
+		if field.Type != colorType {
+			continue
+		}
+		checked++
+		darkCol := darkVal.Field(i).Interface().(gfx.Color)
+		lightCol := lightVal.Field(i).Interface().(gfx.Color)
+		if darkCol == lightCol {
+			t.Errorf("Palette.%s is identical in DarkPalette and LightPalette: %+v", field.Name, darkCol)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected gfx.Color fields on Palette")
+	}
+}
+
+func wcagLinearChannel(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func wcagRelativeLuminance(r, g, b float64) float64 {
+	return 0.2126*wcagLinearChannel(r) + 0.7152*wcagLinearChannel(g) + 0.0722*wcagLinearChannel(b)
+}
+
+func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+	a := float64(fg.Alpha)
+	compR := float64(fg.Red)*a + float64(bg.Red)*(1-a)
+	compG := float64(fg.Green)*a + float64(bg.Green)*(1-a)
+	compB := float64(fg.Blue)*a + float64(bg.Blue)*(1-a)
+
+	l1 := wcagRelativeLuminance(compR, compG, compB)
+	l2 := wcagRelativeLuminance(float64(bg.Red), float64(bg.Green), float64(bg.Blue))
+	hi := max(l1, l2)
+	lo := min(l1, l2)
+	return (hi + 0.05) / (lo + 0.05)
+}
+
+func TestPalettes_WCAGContrastAA(t *testing.T) {
+	t.Parallel()
+
+	const minRatio = 4.5
+	for _, tc := range []struct {
+		name string
+		pal  theme.Palette
+	}{
+		{name: "DarkPalette", pal: theme.DarkPalette()},
+		{name: "LightPalette", pal: theme.LightPalette()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bgs := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+			}
+			fgs := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "TextPrimary", col: tc.pal.TextPrimary},
+				{name: "TextSecondary", col: tc.pal.TextSecondary},
+				{name: "TextMuted", col: tc.pal.TextMuted},
+				{name: "LoadNormal", col: tc.pal.LoadNormal},
+				{name: "LoadWarning", col: tc.pal.LoadWarning},
+				{name: "LoadCritical", col: tc.pal.LoadCritical},
+				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
+			}
+			for _, bg := range bgs {
+				for _, fg := range fgs {
+					ratio := wcagContrastOverOpaque(fg.col, bg.col)
+					if ratio < minRatio {
+						t.Errorf("%s.%s on %s contrast = %.2f:1, want >= %.1f:1",
+							tc.name, fg.name, bg.name, ratio, minRatio)
+					}
+				}
 			}
 		})
 	}

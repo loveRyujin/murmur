@@ -1624,3 +1624,188 @@ func TestManager_DefaultPlacementFrameBaselineRefreshAndPlatformWakeWiring(t *te
 		t.Fatal("PlatformHandle was not bound on immediate first OnWake")
 	}
 }
+
+func TestManagerAndCards_LightModeAndPreferOpaqueFallback(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	opener.syncCloseOn = true
+	preferOpaque := false
+	mgr := widget.NewManager(widget.Options{
+		Opener: opener,
+		PreferOpaqueSurfaces: func() bool {
+			return preferOpaque
+		},
+	})
+	defer mgr.CloseAll()
+
+	if !mgr.Dark() {
+		t.Fatal("new Manager.Dark() = false, want true")
+	}
+	if mgr.SetDark(true) {
+		t.Fatal("Manager.SetDark(true) when already dark = true, want false")
+	}
+
+	cfg := config.Default()
+	for _, id := range model.AllWidgetIDs() {
+		cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
+	}
+	if err := mgr.SyncConfig(cfg); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+
+	// Apply realistic snapshot so all 5 cards have live state (including GPU VRAM).
+	const gib = uint64(1) << 30
+	snap := &collector.Snapshot{
+		CPU: collector.CPUMetrics{TotalPercent: 72},
+		Memory: collector.MemoryMetrics{
+			UsedBytes:   16 * gib,
+			TotalBytes:  32 * gib,
+			UsedPercent: 50,
+			SwapPercent: 75,
+		},
+		Network: collector.NetworkMetrics{
+			DownloadBytesPerSec: 10 << 20,
+			UploadBytesPerSec:   2 << 20,
+			LocalIP:             netip.MustParseAddr("192.168.1.10"),
+		},
+		Disk: collector.DiskMetrics{
+			PrimaryMount:     "/",
+			UsedBytes:        250 * gib,
+			TotalBytes:       500 * gib,
+			UsedPercent:      50,
+			ReadBytesPerSec:  30 << 20,
+			WriteBytesPerSec: 10 << 20,
+		},
+		GPU: collector.GPUMetrics{
+			Adapters: [collector.MaxGPUs]collector.GPUAdapterMetrics{
+				{
+					ID:             "gpu0",
+					Name:           "RTX 4070",
+					UtilPercent:    45,
+					VRAMUsedBytes:  10 * gib,
+					VRAMTotalBytes: 12 * gib, // 83% -> warning tier
+					CoreCount:      5888,
+					IsDiscrete:     true,
+					Valid:          true,
+				},
+			},
+			Count:       1,
+			ActiveIndex: 0,
+			Available:   true,
+		},
+	}
+	snap.CPU.SetCores([]float32{20, 40, 75, 90})
+	mgr.Apply(snap, widget.HistoryViews{})
+
+	// Switch to light mode across all 5 cards.
+	if !mgr.SetDark(false) {
+		t.Fatal("Manager.SetDark(false) = false, want true")
+	}
+	if mgr.Dark() {
+		t.Fatal("Manager.Dark() = true after SetDark(false)")
+	}
+	if mgr.CPUCard().Dark() || mgr.MemoryCard().Dark() || mgr.NetworkCard().Dark() || mgr.DiskCard().Dark() || mgr.GPUCard().Dark() {
+		t.Fatal("expected all 5 widget cards to switch to light mode")
+	}
+
+	light := theme.LightPalette()
+	if mgr.DiskCard().PageConfig().Theme.Primary != light.AccentDisk {
+		t.Errorf("light DiskCard Theme.Primary = %+v, want %+v", mgr.DiskCard().PageConfig().Theme.Primary, light.AccentDisk)
+	}
+
+	// Verify all 5 cards render cleanly in headless light mode.
+	cards := []struct {
+		name string
+		win  app.Config
+		page ui.PageConfig
+	}{
+		{"CPU", mgr.CPUCard().WindowConfig(config.WidgetPlacement{Enabled: true}), mgr.CPUCard().PageConfig()},
+		{"Memory", mgr.MemoryCard().WindowConfig(config.WidgetPlacement{Enabled: true}), mgr.MemoryCard().PageConfig()},
+		{"Network", mgr.NetworkCard().WindowConfig(config.WidgetPlacement{Enabled: true}), mgr.NetworkCard().PageConfig()},
+		{"Disk", mgr.DiskCard().WindowConfig(config.WidgetPlacement{Enabled: true}), mgr.DiskCard().PageConfig()},
+		{"GPU", mgr.GPUCard().WindowConfig(config.WidgetPlacement{Enabled: true}), mgr.GPUCard().PageConfig()},
+	}
+	for _, tc := range cards {
+		session := openCardHeadless(t, tc.win, tc.page)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("light %s card Frame(): %v", tc.name, err)
+		}
+		assertLayoutCleanAndNamed(t, session)
+	}
+
+	// PreferOpaqueFill fallback in light mode uses light opaque card/panel surfaces.
+	preferOpaque = true
+	if !mgr.RefreshAppearance() {
+		t.Fatal("RefreshAppearance() = false when toggling PreferOpaqueSurfaces to true")
+	}
+	if !mgr.CPUCard().OpaqueFallback() {
+		t.Fatal("CPUCard.OpaqueFallback() = false, want true")
+	}
+	if mgr.CPUCard().PageConfig().Theme.Card != light.CardBackgroundSolid {
+		t.Errorf("light opaque CPUCard Theme.Card = %+v, want %+v", mgr.CPUCard().PageConfig().Theme.Card, light.CardBackgroundSolid)
+	}
+	// Non-transparent window fallback in light mode paints light PanelBackgroundSolid page background.
+	mgr.CPUCard().SetTransparent(false)
+	if *mgr.CPUCard().PageConfig().Background != light.PanelBackgroundSolid {
+		t.Errorf("light non-transparent CPUCard Background = %+v, want %+v", *mgr.CPUCard().PageConfig().Background, light.PanelBackgroundSolid)
+	}
+	mgr.CPUCard().SetTransparent(true)
+
+	// Switching back to dark preserves DiskCard dark indigo accent.
+	if !mgr.SetDark(true) {
+		t.Fatal("Manager.SetDark(true) = false, want true")
+	}
+	if mgr.DiskCard().PageConfig().Theme.Primary != theme.DarkPalette().AccentDisk {
+		t.Errorf("dark DiskCard Theme.Primary = %+v, want %+v", mgr.DiskCard().PageConfig().Theme.Primary, theme.DarkPalette().AccentDisk)
+	}
+}
+
+func TestCards_LightModeSteadyStateZeroAllocs(t *testing.T) {
+	snap, hist := benchmarkSnapshot()
+
+	cpu := widget.NewCPUCard()
+	mem := widget.NewMemoryCard()
+	net := widget.NewNetworkCard()
+	disk := widget.NewDiskCard()
+	gpu := widget.NewGPUCard()
+
+	cpu.SetDark(false)
+	mem.SetDark(false)
+	net.SetDark(false)
+	disk.SetDark(false)
+	gpu.SetDark(false)
+
+	cpu.Apply(snap, hist)
+	mem.Apply(snap, hist)
+	net.Apply(snap, hist)
+	disk.Apply(snap, hist)
+	gpu.Apply(snap, hist)
+
+	applyAllocs := testing.AllocsPerRun(500, func() {
+		_ = cpu.Apply(snap, hist)
+		_ = mem.Apply(snap, hist)
+		_ = net.Apply(snap, hist)
+		_ = disk.Apply(snap, hist)
+		_ = gpu.Apply(snap, hist)
+	})
+	if applyAllocs != 0 {
+		t.Fatalf("light mode widget cards Apply allocated %.2f allocs/op, want 0", applyAllocs)
+	}
+
+	setDarkAllocs := testing.AllocsPerRun(200, func() {
+		cpu.SetDark(true)
+		mem.SetDark(true)
+		net.SetDark(true)
+		disk.SetDark(true)
+		gpu.SetDark(true)
+		cpu.SetDark(false)
+		mem.SetDark(false)
+		net.SetDark(false)
+		disk.SetDark(false)
+		gpu.SetDark(false)
+	})
+	if setDarkAllocs != 0 {
+		t.Fatalf("widget cards SetDark toggle allocated %.2f allocs/op, want 0", setDarkAllocs)
+	}
+}
