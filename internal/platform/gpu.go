@@ -748,6 +748,35 @@ type pdhGPUEngineSample struct {
 	Value        float64
 }
 
+func accumulatePDHEngineSample(engineTotals map[pdhEngineKey]float64, key pdhEngineKey, val float64) {
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return
+	}
+	engineTotals[key] += val
+}
+
+func finalizePDHEngineStats(
+	engineTotals map[pdhEngineKey]float64,
+	luidMax map[uint64]float32,
+	luidEngines map[uint64][MaxGPUEngines]float32,
+) {
+	for key, sum := range engineTotals {
+		pct := clampGPUPercent(float32(sum))
+		if cur, exists := luidMax[key.luid]; !exists || pct > cur {
+			luidMax[key.luid] = pct
+		}
+		if luidEngines != nil {
+			if slot, ok := windowsGPUEngineSlot(key.kind); ok {
+				engines := luidEngines[key.luid]
+				if pct > engines[slot] {
+					engines[slot] = pct
+					luidEngines[key.luid] = engines
+				}
+			}
+		}
+	}
+}
+
 // aggregatePDHGPUEngineSamples aggregates raw PDH GPU Engine utilization samples
 // into a single utilization percentage per adapter LUID (and optional per-engine
 // buckets in luidEngines) matching Windows Task Manager: sum utilization across
@@ -766,31 +795,14 @@ func aggregatePDHGPUEngineSamples(
 	clear(luidEngines)
 
 	for _, sample := range samples {
-		if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 {
-			continue
-		}
 		key, ok := parsePDHGPUEngineKey(sample.InstanceName)
 		if !ok {
 			continue
 		}
-		engineTotals[key] += sample.Value
+		accumulatePDHEngineSample(engineTotals, key, sample.Value)
 	}
 
-	for key, sum := range engineTotals {
-		pct := clampGPUPercent(float32(sum))
-		if cur, exists := luidMax[key.luid]; !exists || pct > cur {
-			luidMax[key.luid] = pct
-		}
-		if luidEngines != nil {
-			if slot, ok := windowsGPUEngineSlot(key.kind); ok {
-				engines := luidEngines[key.luid]
-				if pct > engines[slot] {
-					engines[slot] = pct
-					luidEngines[key.luid] = engines
-				}
-			}
-		}
-	}
+	finalizePDHEngineStats(engineTotals, luidMax, luidEngines)
 }
 
 type pdhGPUMemorySample struct {

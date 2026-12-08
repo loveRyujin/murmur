@@ -848,31 +848,15 @@ func (r *windowsGPUReader) samplePDHLocked() {
 		if item.FmtValue.CStatus != pdhCStatusValidData && item.FmtValue.CStatus != pdhCStatusNewData {
 			continue
 		}
-		val := item.FmtValue.DoubleValue
-		if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
-			continue
-		}
 		key, ok := parsePDHGPUEngineKeyUTF16(utf16PtrToSlice(item.Name, r.pdhBuf))
 		if !ok {
 			continue
 		}
-		r.pdhEngineSum[key] += val
+		accumulatePDHEngineSample(r.pdhEngineSum, key, item.FmtValue.DoubleValue)
 	}
 	runtime.KeepAlive(r.pdhBuf)
 
-	for key, sum := range r.pdhEngineSum {
-		pct := clampGPUPercent(float32(sum))
-		if cur, exists := r.pdhLUIDUtil[key.luid]; !exists || pct > cur {
-			r.pdhLUIDUtil[key.luid] = pct
-		}
-		if slot, ok := windowsGPUEngineSlot(key.kind); ok {
-			engines := r.pdhLUIDEngines[key.luid]
-			if pct > engines[slot] {
-				engines[slot] = pct
-				r.pdhLUIDEngines[key.luid] = engines
-			}
-		}
-	}
+	finalizePDHEngineStats(r.pdhEngineSum, r.pdhLUIDUtil, r.pdhLUIDEngines)
 }
 
 func (r *windowsGPUReader) readPDHMemoryCounterLocked(
@@ -1175,7 +1159,6 @@ func (r *windowsGPUReader) ensureNVMLLocked() bool {
 					handle,
 					uintptr(unsafe.Pointer(&cores)),
 				)
-				runtime.KeepAlive(&cores)
 				if uint32(st) == nvmlSuccess && cores > 0 {
 					r.adapters[i].coreCount = cores
 				}

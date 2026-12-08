@@ -929,7 +929,13 @@ func (c *Coordinator) syncProcessSampling(triggerImmediate bool) {
 	if c.sampler == nil {
 		return
 	}
-	enabled := c.panelView != nil && c.panelView.Open() && c.panelView.Tab().NeedsProcesses()
+	panelOpen := c.panelView != nil && c.panelView.Open()
+	tab := panel.TabAll
+	if panelOpen {
+		tab = c.panelView.Tab()
+	}
+	enabled := panelOpen && tab.NeedsProcesses()
+	c.sampler.SetGPUProcessSampling(enabled && tab == panel.TabGPU)
 	c.sampler.SetProcessSampling(enabled)
 	if enabled && triggerImmediate {
 		c.sampler.TriggerProcessSample()

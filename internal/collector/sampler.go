@@ -142,6 +142,7 @@ type Sampler struct {
 	procInterval    time.Duration
 	procTimeout     time.Duration
 	procEnabled     atomic.Bool
+	procGPUEnabled  atomic.Bool
 	procStateCh     chan struct{}
 	procTriggerCh   chan struct{}
 	procScanMu      sync.Mutex
@@ -164,9 +165,12 @@ type Sampler struct {
 	initialPrimaryVolume string
 	initialPinnedGPU     string
 
+	gpuPinGen       atomic.Uint64
 	gpuFilterMu     sync.Mutex
 	lastGPUFilterID string
 	lastAutoGPUID   string
+	lastGPUAdapters [MaxGPUs]GPUAdapterMetrics
+	lastGPUCount    uint8
 
 	procCloseOnce sync.Once
 	procCloseErr  error
@@ -258,8 +262,19 @@ func (s *Sampler) ensureInitWithInterval(initial time.Duration) {
 		if s.process == nil {
 			s.process = platform.NewProcessSampler()
 		}
+		if ctrl, ok := s.process.(platform.GPUProcessControl); ok {
+			ctrl.SetGPUProcessEnabled(s.procGPUEnabled.Load())
+		}
 		if s.initialPinnedGPU != "" {
-			s.syncGPUProcessFilter(strings.TrimSpace(s.initialPinnedGPU), false, "")
+			trimmed := strings.TrimSpace(s.initialPinnedGPU)
+			if isHexAdapterID(trimmed) {
+				s.gpuFilterMu.Lock()
+				s.lastGPUFilterID = trimmed
+				if setter, ok := s.process.(platform.GPUProcessFilterSetter); ok {
+					setter.SetGPUAdapterID(trimmed)
+				}
+				s.gpuFilterMu.Unlock()
+			}
 		}
 	})
 }
@@ -329,17 +344,15 @@ func (s *Sampler) SetPrimaryVolume(mount string) {
 // underlying [GPUProbe] in a thread-safe, non-blocking manner without
 // restarting the sampler. If the process sampler implements
 // [platform.GPUProcessFilterSetter], the active adapter filter is updated
-// immediately so on-demand VRAM process queries target the selected GPU.
+// immediately whenever id resolves to a known adapter ID or hex LUID.
 func (s *Sampler) SetPinnedGPU(id string) {
 	s.ensureInit()
 	trimmed := strings.TrimSpace(id)
+	s.gpuPinGen.Add(1)
 	s.gpu.SetPinnedGPU(trimmed)
+
 	s.gpuFilterMu.Lock()
-	nextID := trimmed
-	if nextID == "" {
-		nextID = s.lastAutoGPUID
-	}
-	if s.lastGPUFilterID != nextID {
+	if nextID, ok := s.resolveGPUFilterIDLocked(trimmed); ok && s.lastGPUFilterID != nextID {
 		s.lastGPUFilterID = nextID
 		if setter, ok := s.process.(platform.GPUProcessFilterSetter); ok {
 			setter.SetGPUAdapterID(nextID)
@@ -348,18 +361,76 @@ func (s *Sampler) SetPinnedGPU(id string) {
 	s.gpuFilterMu.Unlock()
 }
 
-func (s *Sampler) syncGPUProcessFilter(activeID string, hasAuto bool, autoID string) {
-	s.gpuFilterMu.Lock()
-	if hasAuto {
-		s.lastAutoGPUID = autoID
+func (s *Sampler) resolveGPUFilterIDLocked(pinned string) (string, bool) {
+	if pinned == "" {
+		return s.lastAutoGPUID, true
 	}
-	if s.lastGPUFilterID != activeID {
+	n := min(int(s.lastGPUCount), len(s.lastGPUAdapters))
+	for i := range n {
+		if s.lastGPUAdapters[i].ID == pinned {
+			return s.lastGPUAdapters[i].ID, true
+		}
+	}
+	for i := range n {
+		if s.lastGPUAdapters[i].Name == pinned {
+			return s.lastGPUAdapters[i].ID, true
+		}
+	}
+	if isHexAdapterID(pinned) {
+		return pinned, true
+	}
+	return "", false
+}
+
+func (s *Sampler) syncGPUProcessFilterFromCollect(pinGenBefore uint64, gpu *GPUMetrics, activeID, autoID string) {
+	s.gpuFilterMu.Lock()
+	n := min(int(gpu.Count), len(s.lastGPUAdapters))
+	copy(s.lastGPUAdapters[:n], gpu.Adapters[:n])
+	if n < int(s.lastGPUCount) {
+		clear(s.lastGPUAdapters[n:s.lastGPUCount])
+	}
+	s.lastGPUCount = uint8(n)
+	s.lastAutoGPUID = autoID
+
+	// Only update the process filter if no newer SetPinnedGPU raced while
+	// gpu.Collect was in flight.
+	if s.gpuPinGen.Load() == pinGenBefore && s.lastGPUFilterID != activeID {
 		s.lastGPUFilterID = activeID
 		if setter, ok := s.process.(platform.GPUProcessFilterSetter); ok {
 			setter.SetGPUAdapterID(activeID)
 		}
 	}
 	s.gpuFilterMu.Unlock()
+}
+
+func isHexAdapterID(id string) bool {
+	if len(id) < 3 || id[0] != '0' || (id[1] != 'x' && id[1] != 'X') {
+		return false
+	}
+	hexPart := id[2:]
+	if len(hexPart) == 0 || len(hexPart) > 16 {
+		return false
+	}
+	for i := range len(hexPart) {
+		c := hexPart[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+// SetGPUProcessSampling enables or disables per-process GPU VRAM PDH
+// collection on supporting backends (Windows). Callers disable it on CPU and
+// Memory tabs so those tabs incur zero GPU PDH overhead. Safe for concurrent
+// calls.
+func (s *Sampler) SetGPUProcessSampling(enabled bool) {
+	s.ensureInit()
+	s.procGPUEnabled.Store(enabled)
+	if ctrl, ok := s.process.(platform.GPUProcessControl); ok {
+		ctrl.SetGPUProcessEnabled(enabled)
+	}
 }
 
 // SetGPUActive toggles demand-gated GPU sampling on the underlying [GPUProbe]
@@ -640,9 +711,11 @@ func (s *Sampler) runProcessTick(ctx context.Context) {
 		return
 	}
 	if err != nil {
+		gpuSupported := s.procScratch.GPUSupported || (s.procGPUEnabled.Load() && platform.SupportsGPUProcessMemory())
 		s.procScratch = ProcessSnapshot{
-			Timestamp:   time.Now(),
-			Unavailable: true,
+			Timestamp:    time.Now(),
+			Unavailable:  true,
+			GPUSupported: gpuSupported,
 		}
 	} else {
 		fillProcessSnapshot(&s.procScratch, raw)
@@ -697,6 +770,7 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 	netErr = s.network.Collect(ctx, &s.scratch.Network)
 	diskErr = s.disk.Collect(ctx, &s.scratch.Disk)
 	batErr = s.battery.Collect(ctx, &s.scratch.Battery)
+	pinGenBefore := s.gpuPinGen.Load()
 	gpuErr = s.gpu.Collect(ctx, &s.scratch.GPU)
 
 	var activeGPUID, autoGPUID string
@@ -709,7 +783,7 @@ func (s *Sampler) collectLocked(ctx context.Context) error {
 			autoGPUID = s.scratch.GPU.Adapters[autoIdx].ID
 		}
 	}
-	s.syncGPUProcessFilter(activeGPUID, true, autoGPUID)
+	s.syncGPUProcessFilterFromCollect(pinGenBefore, &s.scratch.GPU, activeGPUID, autoGPUID)
 
 	if hostErr == nil && cpuErr == nil && memErr == nil && netErr == nil && diskErr == nil && batErr == nil && gpuErr == nil {
 		return nil

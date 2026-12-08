@@ -38,13 +38,13 @@ const MaxGPUEngines = 4
 // Snapshot is a point-in-time system status reading produced by the background
 // sampler and consumed on the Viva UI main thread.
 //
-// Snapshot is a pure value struct (~720 bytes) with no mutable slice, map, or
+// Snapshot is a pure value struct (~1850 bytes) with no mutable slice, map, or
 // pointer fields, so value copies never alias per-core backing storage. Fields
 // are exported for ergonomic reads; treat a Snapshot as immutable by convention
 // once published.
 //
 // Important zero-allocation note: capturing a Snapshot inside a closure passed
-// to Viva's app.Invalidator.Post(func()) escapes both the closure and the ~720 B
+// to Viva's app.Invalidator.Post(func()) escapes both the closure and the
 // Snapshot to the heap on every tick. Steady-state 1 Hz sampling MUST instead
 // hand snapshots to the UI thread via [SnapshotMailbox] paired with
 // Invalidator.Invalidate() and Config.OnWake to maintain 0 allocs/tick.

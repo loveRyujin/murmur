@@ -64,6 +64,13 @@ type GPUProcessFilterSetter interface {
 	SetGPUAdapterID(id string)
 }
 
+// GPUProcessControl is an optional interface implemented by [ProcessSampler]
+// backends that can demand-gate per-process GPU VRAM PDH collection so CPU and
+// Memory process tabs incur zero GPU PDH overhead.
+type GPUProcessControl interface {
+	SetGPUProcessEnabled(enabled bool)
+}
+
 // SupportsGPUProcessMemory reports whether the host OS supports user-mode
 // per-process dedicated GPU VRAM telemetry (true on Windows, false on
 // macOS/other).
@@ -195,6 +202,20 @@ type pdhGPUProcessMemorySample struct {
 	Bytes        uint64
 }
 
+func addPDHGPUProcessVRAM(dst map[uint32]uint64, pid uint32, luid, bytes, targetLUID uint64) {
+	if bytes == 0 || pid == 0 || pid > math.MaxInt32 {
+		return
+	}
+	if targetLUID != 0 && luid != targetLUID {
+		return
+	}
+	if math.MaxUint64-dst[pid] < bytes {
+		dst[pid] = math.MaxUint64
+	} else {
+		dst[pid] += bytes
+	}
+}
+
 // aggregatePDHGPUProcessMemory sums dedicated VRAM usage per PID from raw PDH
 // `\GPU Process Memory(*)\Dedicated Usage` samples, optionally filtering to
 // targetLUID when non-zero.
@@ -209,17 +230,10 @@ func aggregatePDHGPUProcessMemory(
 			continue
 		}
 		pid, luid, ok := parsePDHGPUProcessInstance(sample.InstanceName)
-		if !ok || pid == 0 || pid > math.MaxInt32 {
+		if !ok {
 			continue
 		}
-		if targetLUID != 0 && luid != targetLUID {
-			continue
-		}
-		if math.MaxUint64-dst[pid] < sample.Bytes {
-			dst[pid] = math.MaxUint64
-		} else {
-			dst[pid] += sample.Bytes
-		}
+		addPDHGPUProcessVRAM(dst, pid, luid, sample.Bytes, targetLUID)
 	}
 }
 

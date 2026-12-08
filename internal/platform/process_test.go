@@ -420,3 +420,19 @@ func TestAggregatePDHGPUProcessMemoryAndRanking(t *testing.T) {
 		t.Fatalf("unfiltered TopGPU = (count=%d, rows=%+v), want 3 rows with browser.exe #2", allSnap.TopGPUCount, allSnap.TopGPU[:allSnap.TopGPUCount])
 	}
 }
+
+func TestAddPDHGPUProcessVRAM_SaturationAndGuards(t *testing.T) {
+	t.Parallel()
+
+	dst := make(map[uint32]uint64, 4)
+	addPDHGPUProcessVRAM(dst, 0, 0x1, 100, 0)                  // pid 0 ignored
+	addPDHGPUProcessVRAM(dst, math.MaxInt32+1, 0x1, 100, 0)    // pid > MaxInt32 ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x1, 0, 0)                   // 0 bytes ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x2, 500, 0x1)               // mismatched LUID ignored
+	addPDHGPUProcessVRAM(dst, 42, 0x1, math.MaxUint64-10, 0x1) // accepted
+	addPDHGPUProcessVRAM(dst, 42, 0x1, 50, 0x1)                // saturates to MaxUint64
+
+	if len(dst) != 1 || dst[42] != math.MaxUint64 {
+		t.Fatalf("dst = %+v, want {42: MaxUint64}", dst)
+	}
+}
