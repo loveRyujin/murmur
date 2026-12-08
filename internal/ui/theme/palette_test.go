@@ -20,11 +20,11 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 		panelWFlt float32 = theme.PanelWidth
 		panelHFlt float32 = theme.PanelHeight
 	)
-	if panelWInt != 384 || panelHInt != 522 {
-		t.Fatalf("panel size = %dx%d, want 384x522", panelWInt, panelHInt)
+	if panelWInt != 384 || panelHInt != 580 {
+		t.Fatalf("panel size = %dx%d, want 384x580", panelWInt, panelHInt)
 	}
-	if panelWFlt != 384 || panelHFlt != 522 {
-		t.Fatalf("panel float size = %vx%v, want 384x522", panelWFlt, panelHFlt)
+	if panelWFlt != 384 || panelHFlt != 580 {
+		t.Fatalf("panel float size = %vx%v, want 384x580", panelWFlt, panelHFlt)
 	}
 	if widgetW != 232 || theme.WidgetHeight != 130 {
 		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
@@ -317,6 +317,9 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	}
 	if theme.AccentUpload == theme.AccentDownload {
 		t.Fatal("AccentUpload and AccentDownload must be distinct colors")
+	}
+	if theme.AccentVRAM != theme.ChartSeriesTeal || theme.AccentVRAM == theme.AccentGPU {
+		t.Fatalf("AccentVRAM = %+v, want ChartSeriesTeal %+v distinct from AccentGPU", theme.AccentVRAM, theme.ChartSeriesTeal)
 	}
 	if theme.LoadNormalColor == theme.LoadWarningColor || theme.LoadWarningColor == theme.LoadCriticalColor {
 		t.Fatal("load tier colors must be distinct")
