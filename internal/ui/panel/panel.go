@@ -269,7 +269,6 @@ type Panel struct {
 	gpuVRAMPercentText  string
 	gpuVRAMBadgeText    string
 	gpuVRAMText         string
-	gpuVRAMShortText    string
 	gpuSharedText       string
 
 	// Cached Memory display state.
@@ -283,7 +282,6 @@ type Panel struct {
 	memOfText       string
 	memMetaText     string
 	memFreeSwapText string
-	swapPercentText string
 
 	// Cached Network display state.
 	netUnit               model.NetUnit
@@ -1139,7 +1137,6 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 			buf = theme.AppendPercent(buf, vramPct, 0)
 			p.gpuVRAMBadgeText = theme.StringIfChanged(p.gpuVRAMBadgeText, buf)
 			p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.ByteRatio(activeGPU.VRAMUsedBytes, activeGPU.VRAMTotalBytes))
-			p.gpuVRAMShortText = p.gpuVRAMText
 		} else {
 			p.gpuVRAMPercent = 0
 			p.gpuVRAMLevel = theme.LoadNormal
@@ -1148,10 +1145,8 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 			p.gpuVRAMBadgeText = ""
 			if activeGPU.VRAMUsedBytes > 0 {
 				p.gpuVRAMText = theme.StringIfChanged(p.gpuVRAMText, scratch.Bytes(activeGPU.VRAMUsedBytes))
-				p.gpuVRAMShortText = p.gpuVRAMText
 			} else {
 				p.gpuVRAMText = dashPlaceholder
-				p.gpuVRAMShortText = dashPlaceholder
 			}
 		}
 
@@ -1185,7 +1180,6 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 		p.gpuVRAMPercentText = ""
 		p.gpuVRAMBadgeText = ""
 		p.gpuVRAMText = dashPlaceholder
-		p.gpuVRAMShortText = dashPlaceholder
 		p.gpuSharedText = dashPlaceholder
 	}
 
@@ -1209,10 +1203,6 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 
 	buf = appendByteOf(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
 	p.memOfText = theme.StringIfChanged(p.memOfText, buf)
-
-	buf = append(detailBuf[:0], cat.SwapPrefix...)
-	buf = theme.AppendPercent(buf, snap.Memory.SwapPercent, 0)
-	p.swapPercentText = theme.StringIfChanged(p.swapPercentText, buf)
 
 	buf = theme.AppendByteRatio(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
 	buf = append(buf, " · "...)

@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/chart"
 
@@ -10,7 +11,6 @@ import (
 )
 
 const (
-	coreBarHeight          float32 = 16
 	coreBarOverviewHeight  float32 = 12
 	coreBarTallHeight      float32 = 20
 	coreBarMinFill         float32 = 2
@@ -380,7 +380,7 @@ func (p *Panel) renderOverviewGPUTile(c ui.C) {
 					Color(p.gpuVRAMBarColor).
 					Shrink(0)
 
-				renderVRAMTrackBar(c, p.gpuVRAMPercent, p.gpuVRAMBarColor, true)
+				renderVRAMTrackBar(c, cat.ProgressVRAMUsage, p.gpuVRAMPercent, p.gpuVRAMBarColor, true)
 
 				ui.Text(c, p.gpuVRAMText).
 					FontSize(theme.CaptionFontSize).
@@ -450,10 +450,10 @@ func (p *Panel) renderGPUEngineBars(c ui.C) {
 					Background(theme.TrackBackground).
 					Clip().
 					Children(func() {
-						if eng.percent > 0 {
+						if eng.percent >= 0.5 {
 							ui.Container(c).
 								FillHeight().
-								WidthPercent(max(eng.percent, 4)).
+								WidthPercent(max(eng.percent, 2)).
 								Radius(pillRadius).
 								Background(eng.color)
 						}
@@ -463,20 +463,26 @@ func (p *Panel) renderGPUEngineBars(c ui.C) {
 	})
 }
 
-func renderVRAMTrackBar(c ui.C, pct float32, fillColor ui.Color, grow bool) {
-	track := ui.Row(c).
+func renderVRAMTrackBar(c ui.C, label string, pct float32, fillColor ui.Color, grow bool) {
+	barCtx := c.Key("vram-bar")
+	track := ui.Row(barCtx).
 		Height(theme.ProgressTrackHeight).
 		Radius(pillRadius).
 		Background(theme.TrackBackground).
-		Clip()
+		Clip().
+		HitWith(ui.ID(barCtx), label, gfx.HitOptions{
+			Role:      gfx.RoleProgressBar,
+			SkipFocus: true,
+			Range:     gfx.ValueRange{Min: 0, Max: 100, Set: true, Now: float64(pct)},
+		})
 	if grow {
 		track = track.Grow(1).MinWidth(32)
 	} else {
 		track = track.FillWidth()
 	}
 	track.Children(func() {
-		if pct > 0 {
-			ui.Container(c).
+		if pct >= 0.5 {
+			ui.Container(barCtx).
 				FillHeight().
 				WidthPercent(max(pct, 2)).
 				Radius(pillRadius).
@@ -756,7 +762,7 @@ func (p *Panel) renderGPUTab(c ui.C) {
 					})
 			})
 
-			renderVRAMTrackBar(c, p.gpuVRAMPercent, p.gpuVRAMBarColor, false)
+			renderVRAMTrackBar(c, cat.ProgressVRAMUsage, p.gpuVRAMPercent, p.gpuVRAMBarColor, false)
 
 			ui.Column(c).FillWidth().Children(func() {
 				if p.gpuHasShared {
@@ -769,8 +775,8 @@ func (p *Panel) renderGPUTab(c ui.C) {
 			return
 		}
 
-		// Unified memory (e.g. Apple Silicon): show clean detail rows without a
-		// misleading dedicated VRAM percentage progress bar.
+		// Unified memory (e.g. Apple Silicon): show clean Adapter + Active Unified
+		// detail rows without a misleading VRAM % bar or Shared Memory row.
 		ui.Text(c, cat.SectionGPUDetails).
 			FontSize(tileTitleFontSize).
 			Bold().
@@ -779,16 +785,10 @@ func (p *Panel) renderGPUTab(c ui.C) {
 		ui.Column(c).FillWidth().Children(func() {
 			if showProcs {
 				renderCompactDetailRow(c, cat.RowGPUAdapter, p.gpuNameText, true)
-				renderCompactDetailRow(c, cat.RowUnifiedGPUMem, p.gpuVRAMText, p.gpuHasShared)
-				if p.gpuHasShared {
-					renderCompactDetailRow(c, cat.RowSharedMemory, p.gpuSharedText, false)
-				}
+				renderCompactDetailRow(c, cat.RowUnifiedGPUMem, p.gpuVRAMText, false)
 			} else {
 				renderDetailRow(c, cat.RowGPUAdapter, p.gpuNameText, true)
-				renderDetailRow(c, cat.RowUnifiedGPUMem, p.gpuVRAMText, p.gpuHasShared)
-				if p.gpuHasShared {
-					renderDetailRow(c, cat.RowSharedMemory, p.gpuSharedText, false)
-				}
+				renderDetailRow(c, cat.RowUnifiedGPUMem, p.gpuVRAMText, false)
 			}
 		})
 	}
@@ -1276,7 +1276,7 @@ func (p *Panel) renderProcessTileWithTitle(c ui.C, title, unitLabel string, rows
 		rowPadY := float32(5)
 		rowGap := float32(4)
 		if compact {
-			rowPadY = 3.5
+			rowPadY = 3
 			rowGap = 3
 		}
 
