@@ -103,10 +103,6 @@ func TestMetricsStoreIngestAndHistory(t *testing.T) {
 		t.Errorf("GPUHistory().Latest() when unavailable = (%v, %v), want (0, true)", v, ok)
 	}
 
-	views := store.HistoryViews()
-	if views.CPU != store.CPUHistory() || views.GPU != store.GPUHistory() || views.Download != store.NetDownHistory() || views.Upload != store.NetUpHistory() {
-		t.Fatal("HistoryViews() pointers do not match store ring buffers")
-	}
 	panelViews := store.PanelHistoryViews()
 	if panelViews.CPU != store.CPUHistory() ||
 		panelViews.GPU != store.GPUHistory() ||
@@ -140,7 +136,6 @@ func TestMetricsStoreIngestZeroAllocs(t *testing.T) {
 
 	allocs := testing.AllocsPerRun(200, func() {
 		store.Ingest(&snap)
-		_ = store.HistoryViews()
 		_ = store.PanelHistoryViews()
 	})
 	if allocs != 0 {

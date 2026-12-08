@@ -40,8 +40,8 @@ const (
 const (
 	PanelWidth             = 384
 	PanelHeight            = 580
-	WidgetWidth            = 232
-	WidgetHeight           = 130
+	SummaryCardWidth       = 244
+	SummaryBarHeight       = 34
 	SettingsWidth          = 480
 	SettingsHeight         = 740
 	SettingsMinHeight      = 480
@@ -52,7 +52,8 @@ const (
 const (
 	PanelPadding        float32 = 12
 	CardRadius          float32 = 13
-	WidgetRadius        float32 = 20
+	SummaryCardRadius   float32 = 16
+	SummaryBarRadius    float32 = 17
 	SettingsGroupRadius float32 = 11
 	ControlHeight       float32 = 28
 	ControlRadius       float32 = 7
@@ -63,7 +64,6 @@ const (
 	BorderWidth         float32 = 1
 	ProgressTrackHeight float32 = 6
 	PanelChartHeight    float32 = 64
-	WidgetChartHeight   float32 = 44
 )
 
 // Shared typography scale tokens in logical pixels.
@@ -347,14 +347,14 @@ var lightPalette = Palette{
 	AccentDiskWrite: gfx.RGB(79, 70, 229),
 	AccentGPU:       gfx.RGB(137, 68, 171),
 	ChartSeriesTeal: gfx.RGB(0, 113, 164),
-	AccentVRAM:      gfx.RGB(0, 113, 164),
+	AccentVRAM:      gfx.RGB(0, 95, 138),
 
 	WarnBannerBg:     gfx.RGBA(180, 83, 9, 0.12),
 	WarnBannerBorder: gfx.RGBA(180, 83, 9, 0.38),
 	PrimaryRowBg:     gfx.RGBA(79, 70, 229, 0.10),
 	PrimaryRowBorder: gfx.RGBA(79, 70, 229, 0.34),
 	PrimaryBadgeBg:   gfx.RGBA(79, 70, 229, 0.16),
-	VRAMBadgeNormal:  gfx.RGBA(0, 113, 164, 0.14),
+	VRAMBadgeNormal:  gfx.RGBA(0, 95, 138, 0.14),
 	VRAMBadgeWarning: gfx.RGBA(180, 83, 9, 0.15),
 	VRAMBadgeDanger:  gfx.RGBA(215, 0, 21, 0.16),
 }

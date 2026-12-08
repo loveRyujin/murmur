@@ -47,6 +47,21 @@ func TestDefault(t *testing.T) {
 	if cfg.PinnedGPU != "" {
 		t.Fatalf("PinnedGPU = %q, want empty", cfg.PinnedGPU)
 	}
+	if !cfg.WidgetVisible {
+		t.Fatal("WidgetVisible = false, want true")
+	}
+	if cfg.WidgetLayout != model.WidgetLayoutCard {
+		t.Fatalf("WidgetLayout = %v, want %v", cfg.WidgetLayout, model.WidgetLayoutCard)
+	}
+	if cfg.WidgetPosition != (config.WidgetPosition{}) {
+		t.Fatalf("WidgetPosition = %+v, want zero", cfg.WidgetPosition)
+	}
+	if !cfg.AnyWidgetMetricEnabled() {
+		t.Fatal("AnyWidgetMetricEnabled() = false, want true")
+	}
+	if !cfg.SummaryWidgetShouldOpen() {
+		t.Fatal("SummaryWidgetShouldOpen() = false, want true")
+	}
 	if cfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked = true, want false")
 	}
@@ -65,9 +80,9 @@ func TestDefault(t *testing.T) {
 	wantEnabled := map[model.WidgetID]bool{
 		model.WidgetCPU:     true,
 		model.WidgetMemory:  true,
-		model.WidgetNetwork: false,
+		model.WidgetNetwork: true,
 		model.WidgetDisk:    false,
-		model.WidgetGPU:     false,
+		model.WidgetGPU:     true,
 	}
 	for _, id := range allIDs {
 		got, ok := cfg.Widgets[id]
@@ -134,18 +149,22 @@ func TestConfig_Normalize(t *testing.T) {
 		want config.Config
 	}{
 		{
-			name: "zero value config populates defaults including 1000ms interval",
+			name: "zero value config populates defaults including 1000ms interval while preserving bool WidgetVisible=false",
 			in:   config.Config{},
-			want: config.Default(),
+			want: func() config.Config {
+				cfg := config.Default()
+				cfg.WidgetVisible = false
+				return cfg
+			}(),
 		},
 		{
 			name: "negative sample interval defaults to 1000ms",
-			in:   config.Config{SampleIntervalMS: -5},
+			in:   config.Config{SampleIntervalMS: -5, WidgetVisible: true},
 			want: config.Default(),
 		},
 		{
 			name: "positive sub-minimum sample interval clamps to 250ms",
-			in:   config.Config{SampleIntervalMS: 100},
+			in:   config.Config{SampleIntervalMS: 100, WidgetVisible: true},
 			want: func() config.Config {
 				cfg := config.Default()
 				cfg.SampleIntervalMS = config.MinSampleIntervalMS
@@ -153,7 +172,7 @@ func TestConfig_Normalize(t *testing.T) {
 			}(),
 		},
 		{
-			name: "clamps high interval and resets out-of-range TrayStyle, Language, Theme, and NetUnit",
+			name: "clamps high interval and resets out-of-range enums and summary widget coordinates",
 			in: config.Config{
 				SampleIntervalMS: 99999,
 				TrayStyle:        model.TrayStyle(250),
@@ -163,6 +182,9 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        " \x00en0\t\x7f\n ",
 				PrimaryVolume:    " \x1f/Volumes/Media\x07 ",
 				PinnedGPU:        " \x000x0000000000012345\t\x7f\n ",
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayout(250),
+				WidgetPosition:   config.WidgetPosition{X: -99999, Y: 99999, HasPosition: true},
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -176,6 +198,9 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        "en0",
 				PrimaryVolume:    "/Volumes/Media",
 				PinnedGPU:        "0x0000000000012345",
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayoutCard,
+				WidgetPosition:   config.WidgetPosition{X: config.MinWidgetCoord, Y: config.MaxWidgetCoord, HasPosition: true},
 				WidgetsLocked:    true,
 				AutoStart:        true,
 				Widgets:          config.Default().Widgets,
@@ -192,6 +217,8 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        "  " + strings.Repeat("a", 200) + "  ",
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", 50),
 				PinnedGPU:        "  " + strings.Repeat("g", 180) + "\x01  ",
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayoutBar,
 				Widgets:          config.Default().Widgets,
 			},
 			want: config.Config{
@@ -203,6 +230,8 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        strings.Repeat("a", config.MaxSelectionBytes),
 				PrimaryVolume:    "/Volumes/" + strings.Repeat("盘", (config.MaxSelectionBytes-len("/Volumes/"))/3),
 				PinnedGPU:        strings.Repeat("g", config.MaxSelectionBytes),
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayoutBar,
 				Widgets:          config.Default().Widgets,
 			},
 		},
@@ -217,6 +246,8 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
 				PinnedGPU:        "luid:00000000:00012345",
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayoutCard,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:        {Enabled: false, X: -100000, Y: 100000, HasPosition: true},
 					model.WidgetNetwork:    {Enabled: true, X: 32767, Y: -32768, HasPosition: true},
@@ -235,6 +266,8 @@ func TestConfig_Normalize(t *testing.T) {
 				PinnedNIC:        "Ethernet",
 				PrimaryVolume:    `D:\`,
 				PinnedGPU:        "luid:00000000:00012345",
+				WidgetVisible:    true,
+				WidgetLayout:     model.WidgetLayoutCard,
 				Widgets: map[model.WidgetID]config.WidgetPlacement{
 					model.WidgetCPU:     {Enabled: false, X: config.MinWidgetCoord, Y: config.MaxWidgetCoord, HasPosition: true},
 					model.WidgetMemory:  {Enabled: true},
@@ -279,6 +312,59 @@ func TestConfig_CloneAndEqual(t *testing.T) {
 	themeDiff.Theme = model.ThemeLight
 	if orig.Equal(themeDiff) {
 		t.Fatal("Equal() returned true after mutating Theme")
+	}
+
+	visDiff := orig.Clone()
+	visDiff.WidgetVisible = false
+	if orig.Equal(visDiff) {
+		t.Fatal("Equal() returned true after mutating WidgetVisible")
+	}
+
+	layoutDiff := orig.Clone()
+	layoutDiff.WidgetLayout = model.WidgetLayoutBar
+	if orig.Equal(layoutDiff) {
+		t.Fatal("Equal() returned true after mutating WidgetLayout")
+	}
+
+	posDiff := orig.Clone()
+	posDiff.WidgetPosition = config.WidgetPosition{X: 120, Y: 48, HasPosition: true}
+	if orig.Equal(posDiff) {
+		t.Fatal("Equal() returned true after mutating WidgetPosition")
+	}
+}
+
+func TestConfig_SummaryWidgetVisibilityHelpers(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	if !cfg.AnyWidgetMetricEnabled() || !cfg.SummaryWidgetShouldOpen() {
+		t.Fatalf("Default() AnyWidgetMetricEnabled=%v SummaryWidgetShouldOpen=%v, want true/true",
+			cfg.AnyWidgetMetricEnabled(), cfg.SummaryWidgetShouldOpen())
+	}
+
+	cfg.WidgetVisible = false
+	if !cfg.AnyWidgetMetricEnabled() {
+		t.Fatal("AnyWidgetMetricEnabled() = false when metrics still enabled")
+	}
+	if cfg.SummaryWidgetShouldOpen() {
+		t.Fatal("SummaryWidgetShouldOpen() = true when WidgetVisible is false")
+	}
+
+	cfg.WidgetVisible = true
+	for _, id := range model.AllWidgetIDs() {
+		cfg.Widgets[id] = config.WidgetPlacement{Enabled: false}
+	}
+	if cfg.AnyWidgetMetricEnabled() {
+		t.Fatal("AnyWidgetMetricEnabled() = true when all metrics disabled")
+	}
+	if cfg.SummaryWidgetShouldOpen() {
+		t.Fatal("SummaryWidgetShouldOpen() = true when all metrics disabled")
+	}
+
+	// Nil Widgets map must be safe.
+	nilMapCfg := config.Config{WidgetVisible: true}
+	if nilMapCfg.AnyWidgetMetricEnabled() || nilMapCfg.SummaryWidgetShouldOpen() {
+		t.Fatal("nil Widgets map reported enabled metric")
 	}
 }
 
@@ -354,10 +440,11 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "partial widget entry preserves CPU default Enabled=true",
+			name: "partial widget entry preserves CPU default Enabled=true and migrates legacy position",
 			raw:  `{"tray_style": "  RING ", "widgets": {"cpu": {"x": 240, "y": 120, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
 				c.TrayStyle = model.StyleRing
+				c.WidgetPosition = config.WidgetPosition{X: 240, Y: 120, HasPosition: true}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           240,
@@ -367,9 +454,10 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "explicitly disabling default-enabled CPU widget persists false",
+			name: "explicitly disabling default-enabled CPU widget persists false and migrates first enabled legacy position",
 			raw:  `{"widgets": {"cpu": {"enabled": false}, "disk": {"enabled": true, "x": 16, "y": 32, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 16, Y: 32, HasPosition: true}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: false}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
@@ -380,9 +468,81 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			}),
 		},
 		{
-			name: "null widgets, null sample_interval_ms, null tray_style, null language, null theme, and null net_unit restore canonical defaults",
-			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "theme": null, "net_unit": null, "pinned_nic": null, "primary_volume": null, "pinned_gpu": null, "widgets": null}`,
+			name: "null widgets, null sample_interval_ms, null tray_style, null language, null theme, null net_unit, and null widget_layout restore canonical defaults",
+			raw:  `{"sample_interval_ms": null, "tray_style": null, "language": null, "theme": null, "net_unit": null, "widget_layout": null, "widget_position": null, "pinned_nic": null, "primary_volume": null, "pinned_gpu": null, "widgets": null}`,
 			want: config.Default(),
+		},
+		{
+			name: "legacy config without widget_position migrates first enabled widget position in canonical order",
+			raw: `{
+				"sample_interval_ms": 1000,
+				"tray_style": "bars",
+				"widgets": {
+					"cpu": {"enabled": false, "x": 50, "y": 60, "has_position": true},
+					"memory": {"enabled": true, "x": 100, "y": 200, "has_position": true},
+					"network": {"enabled": false},
+					"disk": {"enabled": true, "x": 300, "y": 400, "has_position": true},
+					"gpu": {"enabled": false}
+				}
+			}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetVisible = true
+				c.WidgetLayout = model.WidgetLayoutCard
+				c.WidgetPosition = config.WidgetPosition{X: 100, Y: 200, HasPosition: true}
+				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: false, X: 50, Y: 60, HasPosition: true}
+				c.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
+				c.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
+				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: true, X: 300, Y: 400, HasPosition: true}
+				c.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}
+			}),
+		},
+		{
+			name: "explicit empty widget_position is respected and does not migrate from legacy widgets",
+			raw: `{
+				"widget_position": {"x": 0, "y": 0, "has_position": false},
+				"widgets": {
+					"cpu": {"enabled": true, "x": 100, "y": 200, "has_position": true}
+				}
+			}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{}
+				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
+			}),
+		},
+		{
+			name: "explicit non-empty widget_position takes precedence over legacy widgets positions",
+			raw: `{
+				"widget_position": {"x": 777, "y": 88, "has_position": true},
+				"widgets": {
+					"cpu": {"enabled": true, "x": 100, "y": 200, "has_position": true}
+				}
+			}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 777, Y: 88, HasPosition: true}
+				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 100, Y: 200, HasPosition: true}
+			}),
+		},
+		{
+			name: "explicit widget_visible, widget_layout, and widget_position parse and clamp",
+			raw:  `{"widget_visible": false, "widget_layout": "  BAR ", "widget_position": {"x": 99999, "y": -99999, "has_position": true}}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetVisible = false
+				c.WidgetLayout = model.WidgetLayoutBar
+				c.WidgetPosition = config.WidgetPosition{
+					X:           config.MaxWidgetCoord,
+					Y:           config.MinWidgetCoord,
+					HasPosition: true,
+				}
+			}),
+		},
+		{
+			name: "unknown string widget_layout downgrades to WidgetLayoutCard while preserving other fields",
+			raw:  `{"widget_layout": "floating_grid", "widget_visible": true, "auto_start": true}`,
+			want: modifyDefault(func(c *config.Config) {
+				c.WidgetVisible = true
+				c.WidgetLayout = model.WidgetLayoutCard
+				c.AutoStart = true
+			}),
 		},
 		{
 			name: "explicit theme tokens parse case-insensitively including system alias",
@@ -484,6 +644,7 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 				c.TrayStyle = model.StyleBars
 				c.AutoStart = true
 				c.WidgetsLocked = true
+				c.WidgetPosition = config.WidgetPosition{X: 144, Y: 288, HasPosition: true}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           144,
@@ -504,6 +665,7 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			name: "null per-widget entry preserves default placement for that widget",
 			raw:  `{"widgets": {"cpu": null, "disk": {"enabled": true, "x": 40, "y": 80, "has_position": true}}}`,
 			want: modifyDefault(func(c *config.Config) {
+				c.WidgetPosition = config.WidgetPosition{X: 40, Y: 80, HasPosition: true}
 				c.Widgets[model.WidgetDisk] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           40,
@@ -526,6 +688,11 @@ func TestLoad_PartialAndNormalizedJSON(t *testing.T) {
 			want: modifyDefault(func(c *config.Config) {
 				c.SampleIntervalMS = config.MinSampleIntervalMS
 				c.TrayStyle = model.StyleTextNet
+				c.WidgetPosition = config.WidgetPosition{
+					X:           config.MaxWidgetCoord,
+					Y:           config.MinWidgetCoord,
+					HasPosition: true,
+				}
 				c.Widgets[model.WidgetCPU] = config.WidgetPlacement{
 					Enabled:     true,
 					X:           config.MaxWidgetCoord,
@@ -588,6 +755,12 @@ func TestLoad_CorruptAndErrorPaths(t *testing.T) {
 		{name: "array net_unit rejected", payload: []byte(`{"net_unit": []}`), wantErrIs: config.ErrCorrupt},
 		{name: "object net_unit rejected", payload: []byte(`{"net_unit": {}}`), wantErrIs: config.ErrCorrupt},
 		{name: "boolean net_unit rejected", payload: []byte(`{"net_unit": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "numeric widget_layout rejected", payload: []byte(`{"widget_layout": 1}`), wantErrIs: config.ErrCorrupt},
+		{name: "array widget_layout rejected", payload: []byte(`{"widget_layout": []}`), wantErrIs: config.ErrCorrupt},
+		{name: "object widget_layout rejected", payload: []byte(`{"widget_layout": {}}`), wantErrIs: config.ErrCorrupt},
+		{name: "boolean widget_layout rejected", payload: []byte(`{"widget_layout": true}`), wantErrIs: config.ErrCorrupt},
+		{name: "string widget_visible rejected", payload: []byte(`{"widget_visible": "yes"}`), wantErrIs: config.ErrCorrupt},
+		{name: "non-object widget_position rejected", payload: []byte(`{"widget_position": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric pinned_nic rejected", payload: []byte(`{"pinned_nic": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric primary_volume rejected", payload: []byte(`{"primary_volume": 42}`), wantErrIs: config.ErrCorrupt},
 		{name: "numeric pinned_gpu rejected", payload: []byte(`{"pinned_gpu": 42}`), wantErrIs: config.ErrCorrupt},
@@ -807,6 +980,9 @@ func TestSaveAndLoad_RoundTripNormalizationAndIdempotency(t *testing.T) {
 	updated.PinnedNIC = "en0"
 	updated.PrimaryVolume = "/Volumes/Work"
 	updated.PinnedGPU = "0x100000691"
+	updated.WidgetVisible = false
+	updated.WidgetLayout = model.WidgetLayoutBar
+	updated.WidgetPosition = config.WidgetPosition{X: 400, Y: 24, HasPosition: true}
 	if err := config.Save(dir, updated); err != nil {
 		t.Fatalf("third Save(%q): %v", dir, err)
 	}

@@ -58,18 +58,19 @@ type Catalog struct {
 	OpenDiskTab string
 
 	// Inline metric suffixes, prefixes, and status words.
-	UnitCoreSuffix  string
-	UnitCoresSuffix string
-	WidgetCoreUnit  string
-	SwapPrefix      string
-	FreeSuffix      string
-	Online          string
-	Offline         string
-	DiskReadPrefix  string
-	DiskWritePrefix string
-	NetUnitBytes    string
-	NetUnitBits     string
-	SelectionAuto   string
+	UnitCoreSuffix        string
+	UnitCoresSuffix       string
+	WidgetCoreUnit        string
+	WidgetFreeShortSuffix string
+	SwapPrefix            string
+	FreeSuffix            string
+	Online                string
+	Offline               string
+	DiskReadPrefix        string
+	DiskWritePrefix       string
+	NetUnitBytes          string
+	NetUnitBits           string
+	SelectionAuto         string
 
 	// Area charts and progress bar labels.
 	ChartCPUHistory      string
@@ -161,6 +162,11 @@ type Catalog struct {
 	SettingsGPUAdapterLabel    string
 	SettingsSectionWidgets     string
 	SettingsResetPositions     string
+	SettingsShowWidget         string
+	SettingsWidgetLayoutLabel  string
+	SettingsWidgetMetricsLabel string
+	WidgetLayoutCardLabel      string
+	WidgetLayoutBarLabel       string
 	SettingsLockWidgets        string
 	SettingsSectionGeneral     string
 	SettingsThemeLabel         string
@@ -217,18 +223,19 @@ var enCatalog = Catalog{
 	OpenNetTab:  "Open Network tab",
 	OpenDiskTab: "Open Disk tab",
 
-	UnitCoreSuffix:  " core",
-	UnitCoresSuffix: " cores",
-	WidgetCoreUnit:  "C",
-	SwapPrefix:      "Swap ",
-	FreeSuffix:      " free",
-	Online:          "Online",
-	Offline:         "Offline",
-	DiskReadPrefix:  "R ",
-	DiskWritePrefix: "W ",
-	NetUnitBytes:    "B/s",
-	NetUnitBits:     "bps",
-	SelectionAuto:   "Auto",
+	UnitCoreSuffix:        " core",
+	UnitCoresSuffix:       " cores",
+	WidgetCoreUnit:        "C",
+	WidgetFreeShortSuffix: " free",
+	SwapPrefix:            "Swap ",
+	FreeSuffix:            " free",
+	Online:                "Online",
+	Offline:               "Offline",
+	DiskReadPrefix:        "R ",
+	DiskWritePrefix:       "W ",
+	NetUnitBytes:          "B/s",
+	NetUnitBits:           "bps",
+	SelectionAuto:         "Auto",
 
 	ChartCPUHistory:      "CPU History",
 	ChartGPUHistory:      "GPU History",
@@ -315,6 +322,11 @@ var enCatalog = Catalog{
 	SettingsGPUAdapterLabel:    "GPU Adapter",
 	SettingsSectionWidgets:     "Desktop Widgets",
 	SettingsResetPositions:     "Reset Positions",
+	SettingsShowWidget:         "Show Desktop Widget",
+	SettingsWidgetLayoutLabel:  "Layout",
+	SettingsWidgetMetricsLabel: "Visible Metrics",
+	WidgetLayoutCardLabel:      "Compact Card",
+	WidgetLayoutBarLabel:       "Slim Bar",
 	SettingsLockWidgets:        "Lock Desktop Widgets (Click-Through)",
 	SettingsSectionGeneral:     "General",
 	SettingsThemeLabel:         "Theme",
@@ -371,18 +383,19 @@ var zhCatalog = Catalog{
 	OpenNetTab:  "打开网络标签页",
 	OpenDiskTab: "打开磁盘标签页",
 
-	UnitCoreSuffix:  " 核",
-	UnitCoresSuffix: " 核",
-	WidgetCoreUnit:  "核",
-	SwapPrefix:      "Swap ",
-	FreeSuffix:      " 可用",
-	Online:          "在线",
-	Offline:         "离线",
-	DiskReadPrefix:  "读 ",
-	DiskWritePrefix: "写 ",
-	NetUnitBytes:    "B/s",
-	NetUnitBits:     "bps",
-	SelectionAuto:   "自动",
+	UnitCoreSuffix:        " 核",
+	UnitCoresSuffix:       " 核",
+	WidgetCoreUnit:        "核",
+	WidgetFreeShortSuffix: " 余",
+	SwapPrefix:            "Swap ",
+	FreeSuffix:            " 可用",
+	Online:                "在线",
+	Offline:               "离线",
+	DiskReadPrefix:        "读 ",
+	DiskWritePrefix:       "写 ",
+	NetUnitBytes:          "B/s",
+	NetUnitBits:           "bps",
+	SelectionAuto:         "自动",
 
 	ChartCPUHistory:      "CPU 历史",
 	ChartGPUHistory:      "GPU 历史",
@@ -469,6 +482,11 @@ var zhCatalog = Catalog{
 	SettingsGPUAdapterLabel:    "监控显卡",
 	SettingsSectionWidgets:     "桌面挂件",
 	SettingsResetPositions:     "重置位置",
+	SettingsShowWidget:         "显示桌面挂件",
+	SettingsWidgetLayoutLabel:  "挂件形态",
+	SettingsWidgetMetricsLabel: "显示指标",
+	WidgetLayoutCardLabel:      "紧凑竖卡",
+	WidgetLayoutBarLabel:       "超薄横条",
 	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
 	SettingsSectionGeneral:     "通用",
 	SettingsThemeLabel:         "主题",
@@ -604,6 +622,23 @@ func (c *Catalog) ThemeModeLabel(mode model.ThemeMode) string {
 		return c.ThemeDarkLabel
 	case model.ThemeLight:
 		return c.ThemeLightLabel
+	default:
+		return ""
+	}
+}
+
+// WidgetLayoutLabel returns the localized selector label for layout, or "" when
+// layout is not a supported [model.WidgetLayout]. A nil receiver falls back to
+// [EN].
+func (c *Catalog) WidgetLayoutLabel(layout model.WidgetLayout) string {
+	if c == nil {
+		c = EN
+	}
+	switch layout {
+	case model.WidgetLayoutCard:
+		return c.WidgetLayoutCardLabel
+	case model.WidgetLayoutBar:
+		return c.WidgetLayoutBarLabel
 	default:
 		return ""
 	}

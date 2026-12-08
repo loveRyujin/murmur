@@ -10,11 +10,11 @@
 
 </div>
 
-Murmur is a lightweight system monitor. The taskbar icon shows CPU, memory, or network speed. The detail panel shows CPU, GPU, memory, network, disk, and battery (when present). Desktop widgets show CPU, GPU, memory, network, and disk.
+Murmur is a lightweight system monitor. The taskbar icon shows CPU, memory, or network speed. The detail panel shows CPU, GPU, memory, network, disk, and battery (when present). A single desktop widget shows selected CPU, GPU (with VRAM percentage), memory, network, and disk metrics in Compact Card or Slim Bar layout. Use **Preferences** to show or hide the widget, switch layouts, pick visible metrics, or lock it for click-through.
 
 GPU views show core count, engine load, dedicated VRAM percentage (or active unified memory), and on-demand top VRAM processes on Windows.
 
-Murmur supports System, Dark, and Light themes across the detail panel, desktop widgets, and **Preferences**. You can switch between Simplified Chinese and English live and choose `B/s` or `bps` rate units. You can also select from multiple GPUs and disk volumes, or lock a network adapter manually. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
+Murmur supports System, Dark, and Light themes across the detail panel, desktop widget, and **Preferences**. You can switch between Simplified Chinese and English live and choose `B/s` or `bps` rate units. You can also select from multiple GPUs and disk volumes, or lock a network adapter manually. The official Windows release is a single file that runs without administrator rights or kernel drivers. A preview build runs on Apple Silicon Macs.
 
 ## Download and install
 

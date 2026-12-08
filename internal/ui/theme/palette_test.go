@@ -16,7 +16,7 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	// Verify untyped window dimensions bind cleanly to both int and float32.
 	panelWInt := theme.PanelWidth
 	panelHInt := theme.PanelHeight
-	widgetW := theme.WidgetWidth
+	summaryW := theme.SummaryCardWidth
 	var (
 		panelWFlt float32 = theme.PanelWidth
 		panelHFlt float32 = theme.PanelHeight
@@ -27,16 +27,16 @@ func TestLayoutAndTypographyTokens(t *testing.T) {
 	if panelWFlt != 384 || panelHFlt != 580 {
 		t.Fatalf("panel float size = %vx%v, want 384x580", panelWFlt, panelHFlt)
 	}
-	if widgetW != 232 || theme.WidgetHeight != 130 {
-		t.Fatalf("widget size = %dx%d, want 232x130", widgetW, theme.WidgetHeight)
+	if summaryW != 244 || theme.SummaryBarHeight != 34 {
+		t.Fatalf("summary widget size = (cardW=%d barH=%d), want (244, 34)", summaryW, theme.SummaryBarHeight)
 	}
 	if theme.SettingsWidth != 480 || theme.SettingsHeight != 740 || theme.SettingsMinHeight != 480 || theme.SettingsTitlebarHeight != 38 {
 		t.Fatalf("settings size = %dx%d (minH=%d titlebarH=%d), want 480x740 (minH=480 titlebarH=38)",
 			theme.SettingsWidth, theme.SettingsHeight, theme.SettingsMinHeight, theme.SettingsTitlebarHeight)
 	}
-	if theme.CardRadius != 13 || theme.WidgetRadius != 20 || theme.SettingsGroupRadius != 11 {
-		t.Fatalf("radii = (card=%v widget=%v settings=%v), want (13, 20, 11)",
-			theme.CardRadius, theme.WidgetRadius, theme.SettingsGroupRadius)
+	if theme.CardRadius != 13 || theme.SummaryCardRadius != 16 || theme.SummaryBarRadius != 17 || theme.SettingsGroupRadius != 11 {
+		t.Fatalf("radii = (card=%v summaryCard=%v summaryBar=%v settings=%v), want (13, 16, 17, 11)",
+			theme.CardRadius, theme.SummaryCardRadius, theme.SummaryBarRadius, theme.SettingsGroupRadius)
 	}
 	if theme.CardPadding <= 0 || theme.SectionGap <= 0 {
 		t.Fatalf("invalid geometry tokens: padding=%v gap=%v",
@@ -620,13 +620,20 @@ func wcagRelativeLuminance(r, g, b float64) float64 {
 	return 0.2126*wcagLinearChannel(r) + 0.7152*wcagLinearChannel(g) + 0.0722*wcagLinearChannel(b)
 }
 
-func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+func compositeOverOpaque(fg, bg gfx.Color) gfx.Color {
 	a := float64(fg.Alpha)
-	compR := float64(fg.Red)*a + float64(bg.Red)*(1-a)
-	compG := float64(fg.Green)*a + float64(bg.Green)*(1-a)
-	compB := float64(fg.Blue)*a + float64(bg.Blue)*(1-a)
+	return gfx.Color{
+		Red:   float32(float64(fg.Red)*a + float64(bg.Red)*(1-a)),
+		Green: float32(float64(fg.Green)*a + float64(bg.Green)*(1-a)),
+		Blue:  float32(float64(fg.Blue)*a + float64(bg.Blue)*(1-a)),
+		Alpha: 1,
+	}
+}
 
-	l1 := wcagRelativeLuminance(compR, compG, compB)
+func wcagContrastOverOpaque(fg, bg gfx.Color) float64 {
+	comp := compositeOverOpaque(fg, bg)
+
+	l1 := wcagRelativeLuminance(float64(comp.Red), float64(comp.Green), float64(comp.Blue))
 	l2 := wcagRelativeLuminance(float64(bg.Red), float64(bg.Green), float64(bg.Blue))
 	hi := max(l1, l2)
 	lo := min(l1, l2)
@@ -673,6 +680,18 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 						t.Errorf("%s.%s on %s contrast = %.2f:1, want >= %.1f:1",
 							tc.name, fg.name, bg.name, ratio, minRatio)
 					}
+				}
+			}
+
+			// Verify VRAM badge text over VRAMBadgeNormal composited on WidgetBackground
+			// (backed by PanelBackgroundSolid and CardBackgroundSolid) meets WCAG AA >= 4.5:1.
+			for _, base := range bgs {
+				widgetSurf := compositeOverOpaque(tc.pal.WidgetBackground, base.col)
+				vramBadgeSurf := compositeOverOpaque(tc.pal.VRAMBadgeNormal, widgetSurf)
+				ratio := wcagContrastOverOpaque(tc.pal.AccentVRAM, vramBadgeSurf)
+				if ratio < minRatio {
+					t.Errorf("%s.AccentVRAM on VRAMBadgeNormal/WidgetBackground(%s) contrast = %.2f:1, want >= %.1f:1",
+						tc.name, base.name, ratio, minRatio)
 				}
 			}
 		})

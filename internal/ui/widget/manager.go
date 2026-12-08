@@ -22,12 +22,11 @@ const (
 	// widget drag before [Options.OnPositionChanged] is invoked.
 	DefaultPositionDebounce = 300 * time.Millisecond
 
-	widgetCount             = 5
 	maxPlatformBindAttempts = 3
 )
 
 var (
-	// ErrNilWindowOpener indicates that [Manager] attempted to open a desktop
+	// ErrNilWindowOpener indicates that [Manager] attempted to open the desktop
 	// widget window without a configured [WindowOpener].
 	ErrNilWindowOpener = errors.New("widget: window opener is nil")
 
@@ -47,7 +46,8 @@ type WindowHandle interface {
 
 var _ WindowHandle = (*app.Window)(nil)
 
-// WindowOpener creates and shows a frameless Viva window for a desktop widget.
+// WindowOpener creates and shows a frameless Viva window for the desktop
+// summary widget.
 type WindowOpener interface {
 	OpenWindow(cfg app.Config, page ui.PageConfig) (WindowHandle, error)
 }
@@ -68,12 +68,12 @@ func (o AppWindowOpener) OpenWindow(cfg app.Config, page ui.PageConfig) (WindowH
 	return ui.OpenWindow(o.App, cfg, page)
 }
 
-// Options configures a desktop widget [Manager].
+// Options configures a desktop summary widget [Manager].
 type Options struct {
-	// Opener opens Viva windows for enabled widgets.
+	// Opener opens the Viva window for the summary widget.
 	Opener WindowOpener
 
-	// Platform patches opened frameless widget windows with OS-specific shell
+	// Platform patches the opened frameless widget window with OS-specific shell
 	// hints (hide taskbar, shell owner, click-through, bottom Z-order). Nil
 	// skips native patching (useful in pure-Go previews or headless tests).
 	Platform platform.WidgetWindowManager
@@ -85,50 +85,35 @@ type Options struct {
 	PositionDebounce time.Duration
 
 	// OnPositionChanged is invoked synchronously on the Viva UI event-loop
-	// thread once a dragged widget's origin settles (or synchronously before
-	// closing a widget with an unsaved drag). Coordinates are rounded to whole
-	// logical pixels and clamped to [config.MinWidgetCoord, config.MaxWidgetCoord].
+	// thread once the dragged widget's origin settles (or synchronously before
+	// closing/recreating the widget with an unsaved drag). Coordinates are
+	// rounded to whole logical pixels and clamped to
+	// [config.MinWidgetCoord, config.MaxWidgetCoord].
 	//
 	// Because OnPositionChanged runs on the UI thread, it MUST NOT block or
 	// perform synchronous disk I/O (such as config.Save / fsync). Callers should
 	// update in-memory configuration, call Config.Clone on the UI thread, and
 	// hand off persistence to a background saver goroutine.
-	OnPositionChanged func(id model.WidgetID, x, y int)
+	OnPositionChanged func(x, y int)
 
 	// OnError receives non-fatal window-opening or platform-patching errors
 	// (such as AttachShellOwner returning ErrShellOwnerUnavailable while
 	// Explorer is restarting).
-	OnError func(id model.WidgetID, err error)
+	OnError func(err error)
 
 	// PreferOpaqueSurfaces reports whether OS accessibility or personalization
 	// preferences (such as Windows High Contrast or disabled transparency) ask
-	// widgets to paint opaque solid fills over translucent surfaces. Nil
+	// the widget to paint opaque solid fills over translucent surfaces. Nil
 	// defaults to [platform.PreferOpaqueSurfaces].
 	PreferOpaqueSurfaces func() bool
 
 	// WorkArea queries the primary display's usable work area and DPI scale
-	// factor for computing staggered default widget origins when a widget has
-	// no saved coordinates. Nil defaults to [platform.PrimaryWorkArea].
+	// factor for computing the default widget origin when no saved coordinates
+	// exist. Nil defaults to [platform.PrimaryWorkArea].
 	WorkArea func() (platform.WorkArea, bool)
 }
 
-type widgetCard interface {
-	Title() string
-	SetCatalog(cat *i18n.Catalog) bool
-	SetDark(dark bool) bool
-	SetLocked(locked bool) bool
-	SetTransparent(active bool) bool
-	SetPreferOpaqueFill(prefer bool) bool
-	Apply(snap *collector.Snapshot, history HistoryViews) bool
-	PageConfig() ui.PageConfig
-	WindowConfig(placement config.WidgetPlacement) app.Config
-	bindSurfaceCallbacks(cfg *app.Config, inv *app.Invalidator, isActive func() bool)
-}
-
 type widgetSlot struct {
-	id   model.WidgetID
-	card widgetCard
-
 	open        bool
 	opening     bool
 	openSeq     uint64
@@ -158,10 +143,10 @@ type widgetSlot struct {
 	moveTimer      *time.Timer
 }
 
-// Manager coordinates the UI-thread lifecycle of Murmur's four independent
-// desktop widgets (CPU, Memory, Network, Disk), synchronizing window creation,
-// first-wake platform shell hints, click-through locking, debounced position
-// persistence, and visibility-aware 1 Hz metric updates.
+// Manager coordinates the UI-thread lifecycle of Murmur's unified desktop
+// summary widget, synchronizing window creation/recreation, first-wake platform
+// shell hints, click-through locking, debounced position persistence, and
+// visibility-aware 1 Hz metric updates.
 //
 // Manager is NOT safe for concurrent use; invoke all methods exclusively on
 // the Viva UI main thread.
@@ -171,30 +156,23 @@ type Manager struct {
 	preferOpaqueFn    func() bool
 	workAreaFn        func() (platform.WorkArea, bool)
 	debounce          time.Duration
-	onPositionChanged func(id model.WidgetID, x, y int)
-	onError           func(id model.WidgetID, err error)
+	onPositionChanged func(x, y int)
+	onError           func(err error)
 
-	cpu  *CPUCard
-	mem  *MemoryCard
-	net  *NetworkCard
-	disk *DiskCard
-	gpu  *GPUCard
+	summary *SummaryCard
+	slot    widgetSlot
 
 	cat     *i18n.Catalog
 	netUnit model.NetUnit
-
-	slots     [widgetCount]widgetSlot
-	openCount int
-	locked    bool
-	dark      bool
+	locked  bool
+	dark    bool
 
 	hasLastSnap bool
 	lastSnap    collector.Snapshot
-	lastHistory HistoryViews
 }
 
-// NewManager creates a UI-thread desktop widget [Manager] owning all four
-// widget cards in closed initial state.
+// NewManager creates a UI-thread desktop widget [Manager] owning a single
+// [SummaryCard] in closed initial state.
 func NewManager(opts Options) *Manager {
 	debounce := opts.PositionDebounce
 	if debounce == 0 {
@@ -202,12 +180,6 @@ func NewManager(opts Options) *Manager {
 	} else if debounce < 0 {
 		debounce = 0
 	}
-
-	cpu := NewCPUCard()
-	mem := NewMemoryCard()
-	net := NewNetworkCard()
-	disk := NewDiskCard()
-	gpu := NewGPUCard()
 
 	preferOpaqueFn := opts.PreferOpaqueSurfaces
 	if preferOpaqueFn == nil {
@@ -218,7 +190,7 @@ func NewManager(opts Options) *Manager {
 		workAreaFn = platform.PrimaryWorkArea
 	}
 
-	m := &Manager{
+	return &Manager{
 		opener:            opts.Opener,
 		platform:          opts.Platform,
 		preferOpaqueFn:    preferOpaqueFn,
@@ -226,76 +198,34 @@ func NewManager(opts Options) *Manager {
 		debounce:          debounce,
 		onPositionChanged: opts.OnPositionChanged,
 		onError:           opts.OnError,
-		cpu:               cpu,
-		mem:               mem,
-		net:               net,
-		disk:              disk,
-		gpu:               gpu,
+		summary:           NewSummaryCard(),
 		cat:               i18n.EN,
 		netUnit:           model.NetUnitBytes,
 		dark:              true,
 	}
-	m.slots = [widgetCount]widgetSlot{
-		{id: model.WidgetCPU, card: cpu},
-		{id: model.WidgetMemory, card: mem},
-		{id: model.WidgetNetwork, card: net},
-		{id: model.WidgetDisk, card: disk},
-		{id: model.WidgetGPU, card: gpu},
-	}
-	return m
 }
 
-func widgetIndex(id model.WidgetID) (int, bool) {
-	switch id {
-	case model.WidgetCPU:
-		return 0, true
-	case model.WidgetMemory:
-		return 1, true
-	case model.WidgetNetwork:
-		return 2, true
-	case model.WidgetDisk:
-		return 3, true
-	case model.WidgetGPU:
-		return 4, true
-	default:
-		return -1, false
-	}
+// SummaryCard returns the managed [SummaryCard] instance.
+func (m *Manager) SummaryCard() *SummaryCard {
+	return m.summary
 }
 
-// CPUCard returns the managed [CPUCard] instance.
-func (m *Manager) CPUCard() *CPUCard { return m.cpu }
-
-// MemoryCard returns the managed [MemoryCard] instance.
-func (m *Manager) MemoryCard() *MemoryCard { return m.mem }
-
-// NetworkCard returns the managed [NetworkCard] instance.
-func (m *Manager) NetworkCard() *NetworkCard { return m.net }
-
-// DiskCard returns the managed [DiskCard] instance.
-func (m *Manager) DiskCard() *DiskCard { return m.disk }
-
-// GPUCard returns the managed [GPUCard] instance.
-func (m *Manager) GPUCard() *GPUCard { return m.gpu }
-
-// Dark reports whether desktop widgets are currently using Murmur's dark
+// Dark reports whether the summary widget is currently using Murmur's dark
 // appearance palette.
 func (m *Manager) Dark() bool {
 	return m.dark
 }
 
-// SetDark switches all five managed widget cards between Murmur's dark and
-// light palettes and invalidates every currently open widget window so colors
-// hot-switch immediately. It reports whether any widget polarity changed.
+// SetDark switches the managed [SummaryCard] between Murmur's dark and light
+// palettes and invalidates the open widget window immediately. It reports
+// whether polarity changed.
 func (m *Manager) SetDark(dark bool) bool {
 	changed := m.dark != dark
 	m.dark = dark
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if slot.card.SetDark(dark) {
-			changed = true
-			if slot.open && slot.invalidator != nil {
-				slot.invalidator.Invalidate()
-			}
+	if m.summary.SetDark(dark) {
+		changed = true
+		if m.slot.open && m.slot.invalidator != nil {
+			m.slot.invalidator.Invalidate()
 		}
 	}
 	return changed
@@ -309,24 +239,21 @@ func (m *Manager) Catalog() *i18n.Catalog {
 	return m.cat
 }
 
-// SetCatalog updates the localization catalog across all four managed widget
-// cards and invalidates every currently open widget window so titles and
-// status strings hot-switch immediately. A nil cat falls back to [i18n.EN].
+// SetCatalog updates the localization catalog on the managed [SummaryCard] and
+// invalidates the widget window immediately when open. A nil cat falls back to
+// [i18n.EN].
 func (m *Manager) SetCatalog(cat *i18n.Catalog) {
 	if cat == nil {
 		cat = i18n.EN
 	}
 	m.cat = cat
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if slot.card.SetCatalog(cat) && slot.open && slot.invalidator != nil {
-			slot.invalidator.Invalidate()
-		}
+	if m.summary.SetCatalog(cat) && m.slot.open && m.slot.invalidator != nil {
+		m.slot.invalidator.Invalidate()
 	}
 }
 
-// NetUnit returns the active network throughput unit used by [NetworkCard],
-// defaulting to [model.NetUnitBytes].
+// NetUnit returns the active network throughput unit, defaulting to
+// [model.NetUnitBytes].
 func (m *Manager) NetUnit() model.NetUnit {
 	if m.netUnit.Valid() {
 		return m.netUnit
@@ -334,21 +261,16 @@ func (m *Manager) NetUnit() model.NetUnit {
 	return model.NetUnitBytes
 }
 
-// SetNetUnit updates the network throughput display unit on [NetworkCard] and
-// invalidates the Network widget window immediately when open and changed.
-// An invalid unit falls back to [model.NetUnitBytes].
+// SetNetUnit updates the network throughput display unit on [SummaryCard] and
+// invalidates the widget window immediately when open and changed. An invalid
+// unit falls back to [model.NetUnitBytes].
 func (m *Manager) SetNetUnit(unit model.NetUnit) {
 	if !unit.Valid() {
 		unit = model.NetUnitBytes
 	}
 	m.netUnit = unit
-	if m.net != nil && m.net.SetNetUnit(unit) {
-		if idx, ok := widgetIndex(model.WidgetNetwork); ok {
-			slot := &m.slots[idx]
-			if slot.open && slot.invalidator != nil {
-				slot.invalidator.Invalidate()
-			}
-		}
+	if m.summary.SetNetUnit(unit) && m.slot.open && m.slot.invalidator != nil {
+		m.slot.invalidator.Invalidate()
 	}
 }
 
@@ -357,598 +279,586 @@ func (m *Manager) Locked() bool {
 	return m.locked
 }
 
-// OpenCount returns the number of currently open desktop widget windows.
+// OpenCount returns 1 when the summary desktop widget window is currently open,
+// or 0 when closed.
 func (m *Manager) OpenCount() int {
-	return m.openCount
-}
-
-// IsOpen reports whether the desktop widget identified by id is currently open.
-func (m *Manager) IsOpen(id model.WidgetID) bool {
-	idx, ok := widgetIndex(id)
-	if !ok {
-		return false
+	if m.slot.open {
+		return 1
 	}
-	return m.slots[idx].open
+	return 0
 }
 
-// PlatformHandle returns the cached OS-native [platform.WindowHandle] for an
-// open, bound widget, or (0, false) if the widget is closed or not yet bound.
-func (m *Manager) PlatformHandle(id model.WidgetID) (platform.WindowHandle, bool) {
-	idx, ok := widgetIndex(id)
-	if !ok {
+// IsOpen reports whether the summary desktop widget window is currently open.
+func (m *Manager) IsOpen() bool {
+	return m.slot.open
+}
+
+// IsGPUVisible reports whether the summary desktop widget is currently open AND
+// displaying GPU telemetry (used for demand-gated GPU sampling).
+func (m *Manager) IsGPUVisible() bool {
+	return m.slot.open && m.summary.Metrics().GPU
+}
+
+// PlatformHandle returns the cached OS-native [platform.WindowHandle] for the
+// open, bound summary widget, or (0, false) if closed or not yet bound.
+func (m *Manager) PlatformHandle() (platform.WindowHandle, bool) {
+	if !m.slot.open || !m.slot.platformHandle.Valid() {
 		return 0, false
 	}
-	slot := &m.slots[idx]
-	if !slot.open || !slot.platformHandle.Valid() {
-		return 0, false
-	}
-	return slot.platformHandle, true
+	return m.slot.platformHandle, true
 }
 
-// SyncConfig reconciles open/closed widget windows, lock state, and position
-// resets against cfg. Newly enabled widgets open at their saved
-// [config.WidgetPlacement] (setting app.Config.Origin when HasPosition is
-// true); newly disabled widgets flush any pending dragged coordinates and
-// close.
-//
-// Because Viva v0.6.10's [app.Window] exposes no in-place move method, an open
-// widget that previously had an explicit saved or dragged position and
-// transitions to HasPosition == false (for example via Settings "Reset Widget
-// Positions") is closed (discarding unsaved drags) and reopened at its
-// staggered [DefaultOrigin].
+// SyncConfig reconciles open/closed state, layout, enabled metrics, lock state,
+// and position resets against cfg:
+//   - When !cfg.SummaryWidgetShouldOpen(), flushes any pending dragged
+//     coordinates and closes the widget window.
+//   - When open and layout or enabled metrics changed, flushes any pending drag
+//     first to preserve the user's current dragged position, closes the window,
+//     applies the new layout/metrics, and reopens at the preserved position (or
+//     [DefaultSummaryOrigin] if never explicitly positioned).
+//   - When open and position was explicitly cleared (HasPosition == false while
+//     slot.hasExplicitPos is true with unchanged geometry), discards pending
+//     drags and reopens at [DefaultSummaryOrigin].
 func (m *Manager) SyncConfig(cfg config.Config) error {
 	normalized := cfg.Clone()
 	normalized.Normalize()
 
+	nextLayout := normalized.WidgetLayout
+	nextMetrics := SummaryMetricsFromConfig(normalized)
+	shouldOpen := normalized.SummaryWidgetShouldOpen()
+
 	var errs []error
 
-	// Close newly disabled widgets first so lock updates do not touch windows
-	// about to close.
-	for i := range m.slots {
-		slot := &m.slots[i]
-		placement := normalized.Widgets[slot.id]
-		if !placement.Enabled && slot.open {
-			m.closeSlot(slot, true)
+	if !shouldOpen {
+		if m.slot.open {
+			m.closeSlot(true)
+		}
+		m.summary.SetLayout(nextLayout)
+		m.summary.SetMetrics(nextMetrics)
+		if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
+			errs = append(errs, err)
+		}
+		m.RefreshAppearance()
+		return errors.Join(errs...)
+	}
+
+	geometryChanged := m.summary.Layout() != nextLayout || m.summary.Metrics() != nextMetrics
+
+	if m.slot.open {
+		switch {
+		case geometryChanged:
+			preservedPos := normalized.WidgetPosition
+			if m.slot.pendingMove {
+				preservedPos = config.WidgetPosition{
+					X:           m.slot.pendingX,
+					Y:           m.slot.pendingY,
+					HasPosition: true,
+				}
+			}
+			m.closeSlot(true)
+			m.summary.SetLayout(nextLayout)
+			m.summary.SetMetrics(nextMetrics)
+			if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
+				errs = append(errs, err)
+			}
+			m.RefreshAppearance()
+			if err := m.openSlot(preservedPos); err != nil {
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
+
+		case !normalized.WidgetPosition.HasPosition && m.slot.hasExplicitPos && !m.slot.pendingMove:
+			// Position was explicitly cleared after any drag settled; reopen at
+			// DefaultSummaryOrigin. If a drag is still pending within the
+			// debounce window, do not discard the in-flight drag on an
+			// unrelated Settings edit.
+			m.closeSlot(false)
+			if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
+				errs = append(errs, err)
+			}
+			m.RefreshAppearance()
+			if err := m.openSlot(config.WidgetPosition{}); err != nil {
+				errs = append(errs, err)
+			}
+			return errors.Join(errs...)
+
+		default:
+			if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
+				errs = append(errs, err)
+			}
+			m.RefreshAppearance()
+			return errors.Join(errs...)
 		}
 	}
 
+	m.summary.SetLayout(nextLayout)
+	m.summary.SetMetrics(nextMetrics)
 	if err := m.SetLocked(normalized.WidgetsLocked); err != nil {
 		errs = append(errs, err)
 	}
 	m.RefreshAppearance()
-
-	for i := range m.slots {
-		slot := &m.slots[i]
-		placement := normalized.Widgets[slot.id]
-		if !placement.Enabled {
-			continue
-		}
-		if slot.open && !placement.HasPosition && slot.hasExplicitPos {
-			// Position was explicitly cleared; discard stale drags and reopen at
-			// OS default placement.
-			m.closeSlot(slot, false)
-		}
-		if !slot.open {
-			if err := m.openSlot(slot, placement); err != nil {
-				errs = append(errs, err)
-			}
-		}
+	if err := m.openSlot(normalized.WidgetPosition); err != nil {
+		errs = append(errs, err)
 	}
-
 	return errors.Join(errs...)
 }
 
-// ResetPositions discards pending unsaved drag positions and reopens all
-// currently open widgets at their staggered [DefaultOrigin] placement. Closed
-// widgets remain closed.
+// ResetPositions discards pending unsaved drag coordinates and reopens the
+// summary widget at [DefaultSummaryOrigin] if currently open. If closed, it is
+// a no-op.
 func (m *Manager) ResetPositions() error {
-	var errs []error
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if !slot.open {
-			continue
-		}
-		m.closeSlot(slot, false)
-		if err := m.openSlot(slot, config.WidgetPlacement{Enabled: true}); err != nil {
-			errs = append(errs, err)
-		}
+	if !m.slot.open {
+		return nil
 	}
-	return errors.Join(errs...)
+	m.closeSlot(false)
+	return m.openSlot(config.WidgetPosition{})
 }
 
-// SetLocked updates click-through lock state across all widgets. For currently
-// open widgets, it updates [platform.WidgetWindowManager.SetClickThrough]
-// (re-applying SendToBottom when unlocking) and invalidates each open page so
-// drag regions and borders reflect the new lock state immediately.
+// SetLocked updates click-through lock state on the summary widget. When open
+// and bound, it updates [platform.WidgetWindowManager.SetClickThrough]
+// (re-applying SendToBottom when unlocking) and invalidates the page so drag
+// regions and borders reflect the new lock state immediately.
 //
 // Even when locked matches the manager's current state, SetLocked retries
-// [platform.WidgetWindowManager.SetClickThrough] on any open bound widget whose
-// previous click-through sync failed.
+// [platform.WidgetWindowManager.SetClickThrough] if the previous platform sync
+// failed.
 func (m *Manager) SetLocked(locked bool) error {
 	lockChanged := m.locked != locked
 	needsSync := lockChanged
-	if !needsSync && m.platform != nil {
-		for i := range m.slots {
-			slot := &m.slots[i]
-			if slot.open && slot.platformHandle.Valid() && (!slot.clickThroughSync || slot.clickThroughVal != locked) {
-				needsSync = true
-				break
-			}
-		}
+	if !needsSync && m.platform != nil && m.slot.open && m.slot.platformHandle.Valid() &&
+		(!m.slot.clickThroughSync || m.slot.clickThroughVal != locked) {
+		needsSync = true
 	}
 	if !needsSync {
 		return nil
 	}
 	m.locked = locked
+	if lockChanged {
+		m.summary.SetLocked(locked)
+	}
+	if !m.slot.open {
+		return nil
+	}
 
 	var errs []error
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if lockChanged {
-			slot.card.SetLocked(locked)
+	if m.platform != nil && m.slot.platformHandle.Valid() && (lockChanged || !m.slot.clickThroughSync || m.slot.clickThroughVal != locked) {
+		if err := m.platform.SetClickThrough(m.slot.platformHandle, locked); err != nil {
+			m.slot.clickThroughSync = false
+			m.reportError(err)
+			errs = append(errs, err)
+		} else {
+			m.slot.clickThroughSync = true
+			m.slot.clickThroughVal = locked
 		}
-		if !slot.open {
-			continue
-		}
-		if m.platform != nil && slot.platformHandle.Valid() && (lockChanged || !slot.clickThroughSync || slot.clickThroughVal != locked) {
-			if err := m.platform.SetClickThrough(slot.platformHandle, locked); err != nil {
-				slot.clickThroughSync = false
-				m.reportError(slot.id, err)
+		if !locked {
+			if err := m.platform.SendToBottom(m.slot.platformHandle); err != nil {
+				m.slot.bottomApplied = false
+				m.reportError(err)
 				errs = append(errs, err)
 			} else {
-				slot.clickThroughSync = true
-				slot.clickThroughVal = locked
-			}
-			if !locked {
-				if err := m.platform.SendToBottom(slot.platformHandle); err != nil {
-					slot.bottomApplied = false
-					m.reportError(slot.id, err)
-					errs = append(errs, err)
-				} else {
-					slot.bottomApplied = true
-				}
+				m.slot.bottomApplied = true
 			}
 		}
-		if lockChanged && slot.invalidator != nil {
-			slot.invalidator.Invalidate()
-		}
+	}
+	if lockChanged && m.slot.invalidator != nil {
+		m.slot.invalidator.Invalidate()
 	}
 	return errors.Join(errs...)
 }
 
 // RefreshAppearance re-queries OS opaque-surface preferences (such as Windows
-// High Contrast or disabled transparency), updates all four widget cards, and
-// invalidates any open widgets whose surface fill state changed. It reports
-// whether any open widget requested a repaint.
+// High Contrast or disabled transparency), updates [SummaryCard], and
+// invalidates the open window if its surface fill state changed. It reports
+// whether a repaint was requested.
 func (m *Manager) RefreshAppearance() bool {
 	preferOpaque := m.preferOpaqueSurfaces()
-	anyDirty := false
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if slot.card.SetPreferOpaqueFill(preferOpaque) && slot.open {
-			if slot.invalidator != nil {
-				slot.invalidator.Invalidate()
-			}
-			anyDirty = true
+	if m.summary.SetPreferOpaqueFill(preferOpaque) && m.slot.open {
+		if m.slot.invalidator != nil {
+			m.slot.invalidator.Invalidate()
 		}
+		return true
 	}
-	return anyDirty
+	return false
 }
 
 // ReattachShellOwners re-applies [platform.WidgetWindowManager.AttachShellOwner]
-// and [platform.WidgetWindowManager.SendToBottom] across all open widgets (for
-// example after Explorer restarts and broadcasts TaskbarCreated). For open
-// widgets whose handle lookup or frame/click-through binding previously failed,
-// ReattachShellOwners resets retry budgets and heals the full platform binding.
+// and [platform.WidgetWindowManager.SendToBottom] on the open summary widget
+// (for example after Explorer restarts and broadcasts TaskbarCreated). When
+// handle lookup or frame/click-through binding previously failed, it resets
+// retry budgets and heals the full platform binding.
 func (m *Manager) ReattachShellOwners() error {
-	if m.platform == nil {
+	if m.platform == nil || !m.slot.open {
 		return nil
 	}
-	var errs []error
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if !slot.open {
-			continue
-		}
-		slot.bindAttempts = 0
-		slot.bindExhausted = false
-		slot.hintAttempts = 0
-		slot.shellOwnerAttempted = false
-		slot.shellOwnerApplied = false
-		slot.bottomApplied = false
-		if err := m.syncPlatformWindow(slot); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	m.slot.bindAttempts = 0
+	m.slot.bindExhausted = false
+	m.slot.hintAttempts = 0
+	m.slot.shellOwnerAttempted = false
+	m.slot.shellOwnerApplied = false
+	m.slot.bottomApplied = false
+	return m.syncPlatformWindow()
 }
 
-// Apply pushes snap and history ONLY to currently open desktop widgets,
-// short-circuiting with zero card work and zero GPU invalidations when all
-// widgets are disabled. It invalidates each open widget whose visible state
-// changed and reports whether any open widget requested a repaint.
-func (m *Manager) Apply(snap *collector.Snapshot, history HistoryViews) bool {
+// PrimeSnapshot updates the manager's cached latest snapshot without formatting
+// or invalidating a closed widget so reopening hydrates fresh telemetry on
+// frame 1 instead of flashing stale data.
+func (m *Manager) PrimeSnapshot(snap collector.Snapshot) {
+	m.lastSnap = snap
+	m.hasLastSnap = true
+}
+
+// Apply pushes snap to the summary widget ONLY when open, short-circuiting with
+// zero card formatting work and zero GPU invalidations while closed. It
+// invalidates the window and returns true only when visible state changed.
+func (m *Manager) Apply(snap *collector.Snapshot) bool {
 	if snap != nil {
 		m.lastSnap = *snap
 		m.hasLastSnap = true
-		m.lastHistory = history
 	}
-	if m.openCount == 0 {
+	if !m.slot.open {
 		return false
 	}
-
-	anyDirty := false
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if !slot.open {
-			continue
+	if m.summary.Apply(snap) {
+		if m.slot.invalidator != nil {
+			m.slot.invalidator.Invalidate()
 		}
-		if slot.card.Apply(snap, history) {
-			if slot.invalidator != nil {
-				slot.invalidator.Invalidate()
-			}
-			anyDirty = true
-		}
+		return true
 	}
-	return anyDirty
+	return false
 }
 
-// FlushDuePositions sweeps all open widgets and commits any debounced position
-// updates whose settle deadline has elapsed. Each widget's OnWake callback also
-// flushes that widget's own due position automatically.
-func (m *Manager) FlushDuePositions() {
-	now := time.Now()
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if slot.open && slot.pendingMove && !now.Before(slot.pendingDue) {
-			m.commitPendingPosition(slot, true)
-		}
+// FlushPendingPositions commits any pending debounced drag position on the open
+// summary widget immediately.
+func (m *Manager) FlushPendingPositions() {
+	if m.slot.open && m.slot.pendingMove {
+		m.commitPendingPosition(true)
 	}
 }
 
-// CloseAll flushes any pending dragged positions, cancels active debounce
-// timers, and closes all open desktop widget windows.
+// CloseAll flushes any pending dragged position, cancels active debounce
+// timers, and closes the summary widget window if open.
 func (m *Manager) CloseAll() {
-	for i := range m.slots {
-		slot := &m.slots[i]
-		if slot.open {
-			m.closeSlot(slot, true)
-		}
+	if m.slot.open {
+		m.closeSlot(true)
 	}
 }
 
-func (m *Manager) openSlot(slot *widgetSlot, placement config.WidgetPlacement) error {
+func (m *Manager) openSlot(pos config.WidgetPosition) error {
 	if m.opener == nil {
-		err := fmt.Errorf("%w: cannot open %s widget", ErrNilWindowOpener, slot.id)
-		m.reportError(slot.id, err)
+		err := fmt.Errorf("%w: cannot open summary widget", ErrNilWindowOpener)
+		m.reportError(err)
 		return err
 	}
 
-	slot.card.SetDark(m.dark)
-	slot.card.SetLocked(m.locked)
-	slot.card.SetTransparent(true)
-	slot.card.SetPreferOpaqueFill(m.preferOpaqueSurfaces())
+	m.summary.SetDark(m.dark)
+	m.summary.SetCatalog(m.Catalog())
+	m.summary.SetNetUnit(m.NetUnit())
+	m.summary.SetLocked(m.locked)
+	m.summary.SetTransparent(true)
+	m.summary.SetPreferOpaqueFill(m.preferOpaqueSurfaces())
 	if m.hasLastSnap {
-		slot.card.Apply(&m.lastSnap, m.lastHistory)
+		m.summary.Apply(&m.lastSnap)
 	}
 
-	seq := slot.openSeq + 1
+	seq := m.slot.openSeq + 1
 	inv := new(app.Invalidator)
 
-	winCfg := slot.card.WindowConfig(placement)
-	hasPos := placement.HasPosition
-	lastX := placement.X
-	lastY := placement.Y
-	if !placement.HasPosition && winCfg.Origin == nil {
-		// slot.id is always a canonical WidgetID seeded by NewManager, so
-		// widgetIndex always resolves a valid slot index.
-		slotIdx, _ := widgetIndex(slot.id)
+	winCfg := m.summary.WindowConfig(pos)
+	hasPos := pos.HasPosition
+	lastX := pos.X
+	lastY := pos.Y
+	if !pos.HasPosition && winCfg.Origin == nil {
 		area, hasArea := m.workArea()
-		pt := DefaultOrigin(slotIdx, winCfg.Width, winCfg.Height, area, hasArea)
+		pt := DefaultSummaryOrigin(m.summary.Layout(), winCfg.Width, winCfg.Height, area, hasArea)
 		winCfg.Origin = &pt
 		hasPos = true
 		lastX = int(math.Round(float64(pt.X)))
 		lastY = int(math.Round(float64(pt.Y)))
 	}
 	winCfg.Invalidator = inv
-	slot.card.bindSurfaceCallbacks(&winCfg, inv, func() bool {
-		return slot.openSeq == seq && slot.open
+	m.summary.bindSurfaceCallbacks(&winCfg, inv, func() bool {
+		return m.slot.openSeq == seq && m.slot.open
 	})
 	winCfg.OnFrameChange = func(frame gfx.Rect) {
-		m.handleFrameChange(slot, seq, frame)
+		m.handleFrameChange(seq, frame)
 	}
 	winCfg.OnWake = func() {
-		m.handleWake(slot, seq)
+		m.handleWake(seq)
 	}
 	winCfg.OnClosed = func() {
-		m.handleClosed(slot, seq)
+		m.handleClosed(seq)
 	}
 
 	// Publish slot metadata before invoking OpenWindow so synchronous callbacks
 	// fired during window creation observe the active slot sequence.
-	slot.openSeq = seq
-	slot.open = true
-	slot.opening = true
-	slot.invalidator = inv
-	slot.resetPlatformState()
-	slot.pendingMove = false
-	slot.hasPos = hasPos
-	slot.hasExplicitPos = placement.HasPosition
-	slot.lastX = lastX
-	slot.lastY = lastY
-	m.openCount++
+	m.slot.openSeq = seq
+	m.slot.open = true
+	m.slot.opening = true
+	m.slot.invalidator = inv
+	m.slot.resetPlatformState()
+	m.slot.pendingMove = false
+	m.slot.hasPos = hasPos
+	m.slot.hasExplicitPos = pos.HasPosition
+	m.slot.lastX = lastX
+	m.slot.lastY = lastY
 
-	win, err := m.opener.OpenWindow(winCfg, slot.card.PageConfig())
-	slot.opening = false
+	win, err := m.opener.OpenWindow(winCfg, m.summary.PageConfig())
+	m.slot.opening = false
 	if err != nil {
-		m.rollbackOpen(slot, seq)
-		wrapped := fmt.Errorf("widget: open %s window: %w", slot.id, err)
-		m.reportError(slot.id, wrapped)
+		m.rollbackOpen(seq)
+		wrapped := fmt.Errorf("widget: open summary window: %w", err)
+		m.reportError(wrapped)
 		return wrapped
 	}
 	if win == nil {
-		m.rollbackOpen(slot, seq)
-		wrapped := fmt.Errorf("%w: %s", ErrNilWindowHandle, slot.id)
-		m.reportError(slot.id, wrapped)
+		m.rollbackOpen(seq)
+		wrapped := fmt.Errorf("%w: summary", ErrNilWindowHandle)
+		m.reportError(wrapped)
 		return wrapped
 	}
 
-	// Guard against the unlikely case where OnClosed fired synchronously inside
-	// OpenWindow: ensure the returned handle is closed so it cannot leak.
-	if slot.openSeq != seq || !slot.open {
+	// Guard against synchronous OnClosed inside OpenWindow so the handle cannot leak.
+	if m.slot.openSeq != seq || !m.slot.open {
 		if !win.Closed() {
 			win.Close()
 		}
 		return nil
 	}
 
-	slot.window = win
-	// Refresh the baseline origin from the window's actual initial frame for
-	// default-placed widgets so any OS/WM clamping of DefaultOrigin does not
-	// trigger a spurious user-drag save on a later OnFrameChange.
-	if !slot.hasExplicitPos {
+	m.slot.window = win
+	// Refresh baseline origin from the actual initial frame for default-placed
+	// widgets so OS/WM clamping of DefaultSummaryOrigin does not trigger a
+	// spurious user-drag save on a later OnFrameChange.
+	if !m.slot.hasExplicitPos {
 		if frame, ok := win.Frame(); ok {
 			if x, y, valid := sanitizeFrameOrigin(frame); valid {
-				slot.hasPos = true
-				slot.lastX = x
-				slot.lastY = y
+				m.slot.hasPos = true
+				m.slot.lastX = x
+				m.slot.lastY = y
 			}
 		}
 	}
-	// Eagerly schedule a wake when platform patching is configured so Viva runs
-	// the widget's first OnWake -> syncPlatformWindow on the very next UI turn
-	// instead of waiting up to 1s for the next sampler tick.
 	if m.platform != nil && inv != nil {
 		inv.Invalidate()
 	}
 	return nil
 }
 
-func (m *Manager) rollbackOpen(slot *widgetSlot, seq uint64) {
-	if slot.openSeq != seq || !slot.open {
+func (m *Manager) rollbackOpen(seq uint64) {
+	if m.slot.openSeq != seq || !m.slot.open {
 		return
 	}
-	slot.stopMoveTimer()
-	slot.openSeq++
-	slot.open = false
-	slot.opening = false
-	slot.window = nil
-	slot.invalidator = nil
-	slot.resetPlatformState()
-	slot.pendingMove = false
-	slot.hasExplicitPos = false
-	m.openCount--
+	m.slot.stopMoveTimer()
+	m.slot.openSeq++
+	m.slot.open = false
+	m.slot.opening = false
+	m.slot.window = nil
+	m.slot.invalidator = nil
+	m.slot.resetPlatformState()
+	m.slot.pendingMove = false
+	m.slot.hasExplicitPos = false
 }
 
-func (m *Manager) closeSlot(slot *widgetSlot, flushPending bool) {
-	if !slot.open {
+func (m *Manager) closeSlot(flushPending bool) {
+	if !m.slot.open {
 		return
 	}
-	slot.stopMoveTimer()
-	if flushPending && slot.pendingMove {
-		m.commitPendingPosition(slot, false)
+	m.slot.stopMoveTimer()
+	if flushPending && m.slot.pendingMove {
+		m.commitPendingPosition(false)
 	} else {
-		slot.pendingMove = false
+		m.slot.pendingMove = false
 	}
 
-	win := slot.window
-	slot.openSeq++
-	slot.open = false
-	slot.opening = false
-	slot.window = nil
-	slot.invalidator = nil
-	slot.resetPlatformState()
-	slot.hasExplicitPos = false
-	m.openCount--
+	win := m.slot.window
+	m.slot.openSeq++
+	m.slot.open = false
+	m.slot.opening = false
+	m.slot.window = nil
+	m.slot.invalidator = nil
+	m.slot.resetPlatformState()
+	m.slot.hasExplicitPos = false
 
 	if win != nil && !win.Closed() {
 		win.Close()
 	}
 }
 
-func (m *Manager) handleWake(slot *widgetSlot, seq uint64) {
-	if slot.openSeq != seq || !slot.open {
+func (m *Manager) handleWake(seq uint64) {
+	if m.slot.openSeq != seq || !m.slot.open {
 		return
 	}
-	if m.platform != nil && slot.needsPlatformSync(m.locked) {
-		_ = m.syncPlatformWindow(slot)
+	if m.platform != nil && m.slot.needsPlatformSync(m.locked) {
+		_ = m.syncPlatformWindow()
 	}
-	if slot.pendingMove && !time.Now().Before(slot.pendingDue) {
-		m.commitPendingPosition(slot, true)
+	if m.slot.pendingMove && !time.Now().Before(m.slot.pendingDue) {
+		m.commitPendingPosition(true)
 	}
 }
 
-func (m *Manager) syncPlatformWindow(slot *widgetSlot) error {
+func (m *Manager) syncPlatformWindow() error {
 	if m.platform == nil {
 		return nil
 	}
-	if !slot.platformHandle.Valid() {
-		if slot.bindExhausted {
+	if !m.slot.platformHandle.Valid() {
+		if m.slot.bindExhausted {
 			return nil
 		}
-		slot.bindAttempts++
-		h, err := m.platform.FindWidgetWindow(slot.card.Title())
+		m.slot.bindAttempts++
+		h, err := m.platform.FindWidgetWindow(m.summary.Title())
 		if err != nil {
-			m.reportError(slot.id, err)
-			if !errors.Is(err, platform.ErrWindowNotFound) || slot.bindAttempts >= maxPlatformBindAttempts {
-				slot.bindExhausted = true
+			m.reportError(err)
+			if !errors.Is(err, platform.ErrWindowNotFound) || m.slot.bindAttempts >= maxPlatformBindAttempts {
+				m.slot.bindExhausted = true
 			}
 			return err
 		}
 		if !h.Valid() {
-			m.reportError(slot.id, platform.ErrInvalidWindowHandle)
-			slot.bindExhausted = true
+			m.reportError(platform.ErrInvalidWindowHandle)
+			m.slot.bindExhausted = true
 			return platform.ErrInvalidWindowHandle
 		}
-		slot.platformHandle = h
-		slot.bindExhausted = false
+		m.slot.platformHandle = h
+		m.slot.bindExhausted = false
 	}
 
-	h := slot.platformHandle
+	h := m.slot.platformHandle
 	var errs []error
 	hadHintErr := false
 
-	if !slot.frameHintsApplied {
+	if !m.slot.frameHintsApplied {
 		if err := m.platform.ApplyWidgetFrameHints(h); err != nil {
 			hadHintErr = true
-			m.reportError(slot.id, err)
+			m.reportError(err)
 			errs = append(errs, err)
 		} else {
-			slot.frameHintsApplied = true
+			m.slot.frameHintsApplied = true
 		}
 	}
-	if !slot.shellOwnerAttempted {
-		slot.shellOwnerAttempted = true
+	if !m.slot.shellOwnerAttempted {
+		m.slot.shellOwnerAttempted = true
 		if err := m.platform.AttachShellOwner(h); err != nil {
-			// Best-effort: Explorer may be restarting or absent in headless runs.
-			m.reportError(slot.id, err)
+			m.reportError(err)
 			errs = append(errs, err)
 		} else {
-			slot.shellOwnerApplied = true
+			m.slot.shellOwnerApplied = true
 		}
 	}
-	if !slot.clickThroughSync || slot.clickThroughVal != m.locked {
+	if !m.slot.clickThroughSync || m.slot.clickThroughVal != m.locked {
 		if err := m.platform.SetClickThrough(h, m.locked); err != nil {
 			hadHintErr = true
-			slot.clickThroughSync = false
-			m.reportError(slot.id, err)
+			m.slot.clickThroughSync = false
+			m.reportError(err)
 			errs = append(errs, err)
 		} else {
-			slot.clickThroughSync = true
-			slot.clickThroughVal = m.locked
+			m.slot.clickThroughSync = true
+			m.slot.clickThroughVal = m.locked
 		}
 	}
-	if !slot.bottomApplied {
+	if !m.slot.bottomApplied {
 		if err := m.platform.SendToBottom(h); err != nil {
 			hadHintErr = true
-			m.reportError(slot.id, err)
+			m.reportError(err)
 			errs = append(errs, err)
 		} else {
-			slot.bottomApplied = true
+			m.slot.bottomApplied = true
 		}
 	}
 
 	if hadHintErr {
-		slot.hintAttempts++
+		m.slot.hintAttempts++
 	} else {
-		slot.hintAttempts = 0
+		m.slot.hintAttempts = 0
 	}
 	return errors.Join(errs...)
 }
 
-func (m *Manager) handleFrameChange(slot *widgetSlot, seq uint64, frame gfx.Rect) {
-	if slot.openSeq != seq || !slot.open {
+func (m *Manager) handleFrameChange(seq uint64, frame gfx.Rect) {
+	if m.slot.openSeq != seq || !m.slot.open {
 		return
 	}
 	x, y, ok := sanitizeFrameOrigin(frame)
 	if !ok {
 		return
 	}
-	if slot.opening {
-		slot.hasPos = true
-		slot.lastX = x
-		slot.lastY = y
+	if m.slot.opening {
+		m.slot.hasPos = true
+		m.slot.lastX = x
+		m.slot.lastY = y
 		return
 	}
-	if slot.hasPos && slot.lastX == x && slot.lastY == y {
+	if m.slot.hasPos && m.slot.lastX == x && m.slot.lastY == y {
 		return
 	}
 
-	slot.hasPos = true
-	slot.hasExplicitPos = true
-	slot.lastX = x
-	slot.lastY = y
-	slot.pendingMove = true
-	slot.pendingX = x
-	slot.pendingY = y
-	slot.moveGen++
-	slot.stopMoveTimer()
+	m.slot.hasPos = true
+	m.slot.hasExplicitPos = true
+	m.slot.lastX = x
+	m.slot.lastY = y
+	m.slot.pendingMove = true
+	m.slot.pendingX = x
+	m.slot.pendingY = y
+	m.slot.moveGen++
+	m.slot.stopMoveTimer()
 
 	if m.debounce <= 0 {
-		m.commitPendingPosition(slot, true)
+		m.commitPendingPosition(true)
 		return
 	}
 
-	slot.pendingDue = time.Now().Add(m.debounce)
-	id := slot.id
-	gen := slot.moveGen
-	inv := slot.invalidator
-	slot.moveTimer = time.AfterFunc(m.debounce, func() {
+	m.slot.pendingDue = time.Now().Add(m.debounce)
+	gen := m.slot.moveGen
+	inv := m.slot.invalidator
+	m.slot.moveTimer = time.AfterFunc(m.debounce, func() {
 		if inv == nil {
 			return
 		}
-		if !inv.Post(func() { m.flushWidgetPosition(id, seq, gen) }) {
+		if !inv.Post(func() { m.flushWidgetPosition(seq, gen) }) {
 			inv.Invalidate()
 		}
 	})
 }
 
-func (m *Manager) flushWidgetPosition(id model.WidgetID, seq, gen uint64) {
-	idx, ok := widgetIndex(id)
-	if !ok {
+func (m *Manager) flushWidgetPosition(seq, gen uint64) {
+	if !m.slot.open || m.slot.openSeq != seq || !m.slot.pendingMove || m.slot.moveGen != gen {
 		return
 	}
-	slot := &m.slots[idx]
-	if !slot.open || slot.openSeq != seq || !slot.pendingMove || slot.moveGen != gen {
-		return
-	}
-	m.commitPendingPosition(slot, true)
+	m.commitPendingPosition(true)
 }
 
-func (m *Manager) commitPendingPosition(slot *widgetSlot, sendToBottom bool) {
-	slot.stopMoveTimer()
-	x, y := slot.pendingX, slot.pendingY
-	slot.pendingMove = false
+func (m *Manager) commitPendingPosition(sendToBottom bool) {
+	m.slot.stopMoveTimer()
+	x, y := m.slot.pendingX, m.slot.pendingY
+	m.slot.pendingMove = false
 
 	if m.onPositionChanged != nil {
-		m.onPositionChanged(slot.id, x, y)
+		m.onPositionChanged(x, y)
 	}
-	if sendToBottom && slot.open && m.platform != nil && slot.platformHandle.Valid() {
-		if err := m.platform.SendToBottom(slot.platformHandle); err != nil {
-			slot.bottomApplied = false
-			m.reportError(slot.id, err)
+	if sendToBottom && m.slot.open && m.platform != nil && m.slot.platformHandle.Valid() {
+		if err := m.platform.SendToBottom(m.slot.platformHandle); err != nil {
+			m.slot.bottomApplied = false
+			m.reportError(err)
 		} else {
-			slot.bottomApplied = true
+			m.slot.bottomApplied = true
 		}
 	}
 }
 
-func (m *Manager) handleClosed(slot *widgetSlot, seq uint64) {
-	if slot.openSeq != seq || !slot.open {
+func (m *Manager) handleClosed(seq uint64) {
+	if m.slot.openSeq != seq || !m.slot.open {
 		return
 	}
-	slot.stopMoveTimer()
-	if slot.pendingMove {
-		m.commitPendingPosition(slot, false)
+	m.slot.stopMoveTimer()
+	if m.slot.pendingMove {
+		m.commitPendingPosition(false)
 	}
-	slot.openSeq++
-	slot.open = false
-	slot.opening = false
-	slot.window = nil
-	slot.invalidator = nil
-	slot.resetPlatformState()
-	slot.hasExplicitPos = false
-	m.openCount--
+	m.slot.openSeq++
+	m.slot.open = false
+	m.slot.opening = false
+	m.slot.window = nil
+	m.slot.invalidator = nil
+	m.slot.resetPlatformState()
+	m.slot.hasExplicitPos = false
 }
 
 func (m *Manager) preferOpaqueSurfaces() bool {
@@ -965,9 +875,9 @@ func (m *Manager) workArea() (platform.WorkArea, bool) {
 	return m.workAreaFn()
 }
 
-func (m *Manager) reportError(id model.WidgetID, err error) {
+func (m *Manager) reportError(err error) {
 	if m.onError != nil && err != nil {
-		m.onError(id, err)
+		m.onError(err)
 	}
 }
 

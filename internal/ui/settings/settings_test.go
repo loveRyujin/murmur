@@ -31,10 +31,12 @@ func openHeadlessSettings(t *testing.T, s *Settings, opts headless.Options) *hea
 func TestNewNormalizesAndIsolatesConfig(t *testing.T) {
 	t.Parallel()
 
-	// Passing an unnormalized zero-value config must yield canonical defaults.
+	// Passing an unnormalized zero-value config must yield canonical defaults
+	// (preserving zero-value bool WidgetVisible=false).
 	s := New(config.Config{}, Callbacks{})
 	got := s.Config()
 	want := config.Default()
+	want.WidgetVisible = false
 	if !got.Equal(want) {
 		t.Fatalf("New(zero).Config() = %+v, want %+v", got, want)
 	}
@@ -272,7 +274,11 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 				"1s",
 				"2s",
 				"5s",
+				"Show Desktop Widget",
+				"Compact Card",
+				"Slim Bar",
 				"CPU",
+				"GPU",
 				"Memory",
 				"Network",
 				"Disk",
@@ -388,6 +394,7 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	t.Parallel()
 
 	initial := config.Default()
+	initial.WidgetPosition = config.WidgetPosition{X: 280, Y: 90, HasPosition: true}
 	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 120, Y: 240, HasPosition: true}
 	initial.Widgets[model.WidgetMemory] = config.WidgetPlacement{Enabled: true, X: 360, Y: 240, HasPosition: true}
 	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false, X: 120, Y: 400, HasPosition: true}
@@ -406,6 +413,40 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		},
 	})
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("EN CheckStrict failed: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("EN layout check failed: %v", err)
+	}
+
+	// Master visibility switch toggles WidgetVisible OFF then ON.
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("ClickLabel(Show Desktop Widget) failed: %v", err)
+	}
+	if s.Config().WidgetVisible || lastCfg.WidgetVisible {
+		t.Fatal("WidgetVisible did not toggle to false")
+	}
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("second ClickLabel(Show Desktop Widget) failed: %v", err)
+	}
+	if !s.Config().WidgetVisible || !lastCfg.WidgetVisible {
+		t.Fatal("WidgetVisible did not toggle back to true")
+	}
+
+	// Layout choice switches Compact Card <-> Slim Bar.
+	if err := session.ClickLabel("Slim Bar"); err != nil {
+		t.Fatalf("ClickLabel(Slim Bar) failed: %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar || lastCfg.WidgetLayout != model.WidgetLayoutBar {
+		t.Fatalf("WidgetLayout = (%v, %v), want WidgetLayoutBar", s.Config().WidgetLayout, lastCfg.WidgetLayout)
+	}
+	if err := session.ClickLabel("Compact Card"); err != nil {
+		t.Fatalf("ClickLabel(Compact Card) failed: %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || lastCfg.WidgetLayout != model.WidgetLayoutCard {
+		t.Fatalf("WidgetLayout = (%v, %v), want WidgetLayoutCard", s.Config().WidgetLayout, lastCfg.WidgetLayout)
+	}
 
 	// Toggle all five widgets independently.
 	toggleChecks := []struct {
@@ -451,6 +492,9 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	}
 
 	afterReset := s.Config()
+	if afterReset.WidgetPosition != (config.WidgetPosition{}) {
+		t.Errorf("summary WidgetPosition not cleared: %+v", afterReset.WidgetPosition)
+	}
 	for _, tc := range toggleChecks {
 		p := afterReset.Widgets[tc.id]
 		if p.HasPosition || p.X != 0 || p.Y != 0 {
@@ -467,8 +511,51 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	if err := session.ClickLabel("Reset Positions"); err != nil {
 		t.Fatalf("second ClickLabel(Reset Positions) failed: %v", err)
 	}
-	if len(events) != 0 {
-		t.Fatalf("redundant reset emitted callbacks %v, want none", events)
+	// Also verify Reset Positions works when ONLY WidgetPosition is set (no legacy per-widget positions).
+	onlySummaryPos := config.Default()
+	onlySummaryPos.WidgetPosition = config.WidgetPosition{X: 400, Y: 120, HasPosition: true}
+	s.SetConfig(onlySummaryPos)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after SetConfig failed: %v", err)
+	}
+	events = nil
+	if err := session.ClickLabel("Reset Positions"); err != nil {
+		t.Fatalf("ClickLabel(Reset Positions) with summary WidgetPosition failed: %v", err)
+	}
+	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
+		t.Fatalf("summary-only reset callback order = %v, want [change reset]", events)
+	}
+	if got := s.Config().WidgetPosition; got != (config.WidgetPosition{}) {
+		t.Fatalf("summary-only reset WidgetPosition = %+v, want zero", got)
+	}
+
+	// Verify ZH Strict mode + layout clean with all new summary widget controls.
+	s.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Frame() failed: %v", err)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict() failed: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH layout check failed: %v", err)
+	}
+	for _, want := range []string{
+		i18n.ZH.SettingsShowWidget,
+		i18n.ZH.SettingsWidgetLayoutLabel,
+		i18n.ZH.SettingsWidgetMetricsLabel,
+		i18n.ZH.WidgetLayoutCardLabel,
+		i18n.ZH.WidgetLayoutBarLabel,
+	} {
+		if err := session.Expect("text", want); err != nil {
+			t.Fatalf("ZH missing %q: %v", want, err)
+		}
+	}
+	if err := session.ClickLabel(i18n.ZH.WidgetLayoutBarLabel); err != nil {
+		t.Fatalf("ZH ClickLabel(%q) failed: %v", i18n.ZH.WidgetLayoutBarLabel, err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar {
+		t.Fatalf("ZH WidgetLayout = %v, want WidgetLayoutBar", s.Config().WidgetLayout)
 	}
 }
 
@@ -774,6 +861,11 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		i18n.ZH.SettingsSectionSampling,
 		i18n.ZH.SettingsSectionWidgets,
 		i18n.ZH.SettingsResetPositions,
+		i18n.ZH.SettingsShowWidget,
+		i18n.ZH.SettingsWidgetLayoutLabel,
+		i18n.ZH.SettingsWidgetMetricsLabel,
+		i18n.ZH.WidgetLayoutCardLabel,
+		i18n.ZH.WidgetLayoutBarLabel,
 		i18n.ZH.SettingsLockWidgets,
 		i18n.ZH.SettingsSectionGeneral,
 		i18n.ZH.SettingsLanguageLabel,

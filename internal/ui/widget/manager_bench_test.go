@@ -9,126 +9,102 @@ import (
 )
 
 func BenchmarkManagerApply(b *testing.B) {
-	snap, hist := benchmarkSnapshot()
+	snap := benchmarkSnapshot()
 
-	b.Run("AllDisabled", func(b *testing.B) {
+	b.Run("Closed", func(b *testing.B) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		}
 	})
 
-	b.Run("TwoOpenSteadyState", func(b *testing.B) {
+	b.Run("CardSteadyState", func(b *testing.B) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 		if err := mgr.SyncConfig(config.Default()); err != nil {
 			b.Fatalf("SyncConfig failed: %v", err)
 		}
-		mgr.Apply(snap, hist)
+		mgr.Apply(snap)
 
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		}
 	})
 
-	b.Run("AllFourOpenSteadyState", func(b *testing.B) {
+	b.Run("BarAllFiveSteadyState", func(b *testing.B) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 		cfg := config.Default()
+		cfg.WidgetLayout = model.WidgetLayoutBar
 		for _, id := range model.AllWidgetIDs() {
 			cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
 		}
 		if err := mgr.SyncConfig(cfg); err != nil {
 			b.Fatalf("SyncConfig failed: %v", err)
 		}
-		mgr.Apply(snap, hist)
+		mgr.Apply(snap)
 
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = mgr.Apply(snap, hist)
-		}
-	})
-
-	b.Run("AllFourOpenRollingTick", func(b *testing.B) {
-		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
-		defer mgr.CloseAll()
-		cfg := config.Default()
-		for _, id := range model.AllWidgetIDs() {
-			cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
-		}
-		if err := mgr.SyncConfig(cfg); err != nil {
-			b.Fatalf("SyncConfig failed: %v", err)
-		}
-		mgr.Apply(snap, hist)
-
-		b.ReportAllocs()
-		for b.Loop() {
-			hist.CPU.Push(42.4)
-			hist.GPU.Push(38.2)
-			hist.Download.Push(12 * 1024)
-			hist.Upload.Push(2 * 1024)
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		}
 	})
 }
 
 func TestManager_ZeroAllocApply(t *testing.T) {
 	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
-	snap, hist := benchmarkSnapshot()
+	snap := benchmarkSnapshot()
 
-	t.Run("AllDisabled", func(t *testing.T) {
+	t.Run("Closed", func(t *testing.T) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 
 		allocs := testing.AllocsPerRun(50, func() {
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		})
 		if allocs != 0 {
-			t.Errorf("Manager.Apply(AllDisabled) allocs = %v, want 0", allocs)
+			t.Errorf("Manager.Apply(Closed) allocs = %v, want 0", allocs)
 		}
 	})
 
-	t.Run("TwoOpenSteadyState", func(t *testing.T) {
+	t.Run("CardSteadyState", func(t *testing.T) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 		if err := mgr.SyncConfig(config.Default()); err != nil {
 			t.Fatalf("SyncConfig failed: %v", err)
 		}
-		mgr.Apply(snap, hist)
+		mgr.Apply(snap)
 
 		allocs := testing.AllocsPerRun(50, func() {
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		})
 		if allocs != 0 {
-			t.Errorf("Manager.Apply(TwoOpenSteadyState) allocs = %v, want 0", allocs)
+			t.Errorf("Manager.Apply(CardSteadyState) allocs = %v, want 0", allocs)
 		}
 	})
 
-	t.Run("AllFourOpenRollingTick", func(t *testing.T) {
+	t.Run("BarAllFiveSteadyState", func(t *testing.T) {
 		mgr := widget.NewManager(widget.Options{Opener: newFakeOpener()})
 		defer mgr.CloseAll()
 		cfg := config.Default()
+		cfg.WidgetLayout = model.WidgetLayoutBar
 		for _, id := range model.AllWidgetIDs() {
 			cfg.Widgets[id] = config.WidgetPlacement{Enabled: true}
 		}
 		if err := mgr.SyncConfig(cfg); err != nil {
 			t.Fatalf("SyncConfig failed: %v", err)
 		}
-		mgr.Apply(snap, hist)
+		mgr.Apply(snap)
 
 		allocs := testing.AllocsPerRun(50, func() {
-			hist.CPU.Push(42.4)
-			hist.GPU.Push(38.2)
-			hist.Download.Push(12 * 1024)
-			hist.Upload.Push(2 * 1024)
-			_ = mgr.Apply(snap, hist)
+			_ = mgr.Apply(snap)
 		})
 		if allocs != 0 {
-			t.Errorf("Manager.Apply(AllFourOpenRollingTick) allocs = %v, want 0", allocs)
+			t.Errorf("Manager.Apply(BarAllFiveSteadyState) allocs = %v, want 0", allocs)
 		}
 	})
 }
