@@ -14,6 +14,7 @@ import (
 	"murmur/internal/collector"
 	"murmur/internal/i18n"
 	"murmur/internal/model"
+	"murmur/internal/platform"
 	"murmur/internal/ui/theme"
 )
 
@@ -59,8 +60,16 @@ func sampleSnapshot() collector.Snapshot {
 				VRAMUsedBytes:   4 * gib,
 				VRAMTotalBytes:  12 * gib,
 				SharedUsedBytes: 512 * (1 << 20),
-				IsDiscrete:      true,
-				Valid:           true,
+				CoreCount:       5888,
+				Engines: [collector.MaxGPUEngines]collector.GPUEngineUsage{
+					{Kind: collector.GPUEngine3D, UtilPercent: 36.5},
+					{Kind: collector.GPUEngineCompute, UtilPercent: 12.0},
+					{Kind: collector.GPUEngineDecode, UtilPercent: 8.0},
+					{Kind: collector.GPUEngineCopy, UtilPercent: 2.0},
+				},
+				EngineCount: 4,
+				IsDiscrete:  true,
+				Valid:       true,
 			},
 			{
 				ID:             "0x000000000000beef",
@@ -167,7 +176,7 @@ func TestTabMethods(t *testing.T) {
 	}{
 		{TabAll, true, "All", false},
 		{TabCPU, true, "CPU", true},
-		{TabGPU, true, "GPU", false},
+		{TabGPU, true, "GPU", platform.SupportsGPUProcessMemory()},
 		{TabMem, true, "Mem", true},
 		{TabNet, true, "Net", false},
 		{TabDisk, true, "Disk", false},
@@ -516,9 +525,10 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 	assertTextsPresent(t, session,
 		"Murmur",
 		"Up 3d 04h 12m",
-		"All", "CPU", "Mem", "Net", "Disk",
+		"All", "CPU", "GPU", "Mem", "Net", "Disk",
 		"8 cores", "42%",
-		"Memory", "44%", "14.2 of 32.0 GB", "Swap 12%",
+		"5888C", "NVIDIA GeForce RTX 4070", "37%", "VRAM 33%", "4.0 / 12.0 GB",
+		"Memory", "44%", "14.2 / 32.0 GB · Swap 12%",
 		"Network", "↓ 12.4 MB/s", "↑ 1.5 MB/s", "192.168.1.42", "en0",
 		"Disk", "75%", "128.0 GB free", "R 45.2 MB/s", "W 840 KB/s",
 	)
@@ -773,7 +783,7 @@ func TestPanelHeadlessZeroAndOfflineSnapshot(t *testing.T) {
 		t.Fatalf("Paint(TabAll): %v", err)
 	}
 	assertTextsPresent(t, session,
-		"Murmur", "Up 0m", "0%", "0 of 0 B", "Swap 0%",
+		"Murmur", "Up 0m", "0%", "0 / 0 B · Swap 0%",
 		"↓ 0 B/s", "↑ 0 B/s", "Offline", "0 B free", "R 0 B/s", "W 0 B/s",
 	)
 }
@@ -1652,8 +1662,14 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 				VRAMUsedBytes:   765 * (1 << 20),
 				VRAMTotalBytes:  0,
 				SharedUsedBytes: 9 * (1 << 30),
-				IsDiscrete:      false,
-				Valid:           true,
+				CoreCount:       20,
+				Engines: [collector.MaxGPUEngines]collector.GPUEngineUsage{
+					{Kind: collector.GPUEngineRenderer, UtilPercent: 18},
+					{Kind: collector.GPUEngineTiler, UtilPercent: 7},
+				},
+				EngineCount: 2,
+				IsDiscrete:  false,
+				Valid:       true,
 			},
 		},
 		Count:       1,
@@ -1668,7 +1684,21 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("TabGPU unified layout not clean: %v", err)
 	}
-	assertTextsPresent(t, session, "Apple M5 Pro", "18.2%", i18n.EN.RowGPUMemory, i18n.EN.RowSharedMemory)
+	assertTextsPresent(t, session, "Apple M5 Pro", "20 cores", "18.2%", "Render", "Tiler", i18n.EN.RowUnifiedGPUMem, i18n.EN.RowSharedMemory)
+	if session.HasText(i18n.EN.RowDedicatedVRAM) {
+		t.Errorf("unified GPU tab unexpectedly rendered %q", i18n.EN.RowDedicatedVRAM)
+	}
+
+	// Switch to TabAll with Apple Silicon unified GPU and verify overview row.
+	p.SetTab(TabAll)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("TabAll unified Frame(): %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("TabAll unified layout not clean: %v", err)
+	}
+	assertTextsPresent(t, session, "20C", "Apple M5 Pro", "Render", "Tiler", i18n.EN.RowUnifiedGPUMem)
+	p.SetTab(TabGPU)
 
 	// Unavailable GPU placeholder in EN & ZH.
 	unavailSnap := sampleSnapshot()
@@ -1686,19 +1716,99 @@ func TestPanelGPUTab_MultiGPUUnifiedUnavailableAndOverviewClick(t *testing.T) {
 	}
 }
 
+func sampleGPUProcesses() collector.ProcessSnapshot {
+	const gib = uint64(1) << 30
+	const mib = uint64(1) << 20
+	ps := sampleProcesses()
+	ps.GPUSupported = true
+	ps.TopGPUCount = 5
+	ps.TopGPU = [collector.MaxTopProcesses]collector.ProcessEntry{
+		{PID: 1001, Name: "Cyberpunk2077.exe", VRAMBytes: 6*gib + 400*mib},
+		{PID: 1002, Name: "dwm.exe", VRAMBytes: 720 * mib},
+		{PID: 1003, Name: "chrome.exe", VRAMBytes: 512 * mib},
+		{PID: 1004, Name: "obs64.exe", VRAMBytes: 380 * mib},
+		{PID: 1005, Name: "Code.exe", VRAMBytes: 210 * mib},
+	}
+	return ps
+}
+
+func TestPanelGPUTab_WindowsVRAMProcessesAndOverflow_ENAndZH(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	p.SetOpen(true)
+	hist := sampleHistories()
+	snap := sampleSnapshot()
+	ps := sampleGPUProcesses()
+	p.ApplyHistories(&snap, hist)
+	p.SetTab(TabGPU)
+
+	// First ApplyProcesses on TabGPU reports changed=true, repeat reports false.
+	if !p.ApplyProcesses(&ps) {
+		t.Fatal("first ApplyProcesses on TabGPU = false, want true")
+	}
+	if p.ApplyProcesses(&ps) {
+		t.Fatal("unchanged ApplyProcesses on TabGPU = true, want false")
+	}
+	// Mutating only TopCPU must not trigger TabGPU repaint.
+	cpuOnly := ps
+	cpuOnly.TopCPU[0].CPUPercent = 99.0
+	if p.ApplyProcesses(&cpuOnly) {
+		t.Fatal("TopCPU-only update on TabGPU = true, want false")
+	}
+	// Mutating TopGPU triggers repaint once.
+	gpuUpdated := cpuOnly
+	gpuUpdated.TopGPU[0].VRAMBytes += 256 << 20
+	if !p.ApplyProcesses(&gpuUpdated) {
+		t.Fatal("TopGPU update on TabGPU = false, want true")
+	}
+
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		p.SetCatalog(cat)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s Frame(): %v", cat.Code, err)
+		}
+		if err := session.Expect("layout", "clean"); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s layout not clean: %v", cat.Code, err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("TabGPU Windows VRAM %s controls not named: %v", cat.Code, err)
+		}
+		assertTextsPresent(t, session,
+			cat.MetricGPU,
+			cat.GPUEngine3D, cat.GPUEngineCompute, cat.GPUEngineDecode, cat.GPUEngineCopy,
+			cat.RowDedicatedVRAM, "33%",
+			cat.SectionTopVRAMProcesses, cat.ProcessUnitVRAM,
+			"Cyberpunk2077.exe", "dwm.exe", "Code.exe",
+		)
+	}
+
+	// ClearProcesses clears GPU process cache cleanly.
+	p.ClearProcesses()
+	if p.gpuProcSupported || p.gpuProcCount != 0 {
+		t.Fatalf("ClearProcesses left GPU procs: supported=%v count=%d", p.gpuProcSupported, p.gpuProcCount)
+	}
+}
+
 func TestPanelGPUTab_SteadyStateZeroAllocs(t *testing.T) {
 	p := New(Actions{})
 	p.SetOpen(true)
 	p.SetTab(TabGPU)
 	hist := sampleHistories()
 	snap := sampleSnapshot()
+	ps := sampleGPUProcesses()
 	p.ApplyHistories(&snap, hist)
+	p.ApplyProcesses(&ps)
 
 	applyAllocs := testing.AllocsPerRun(500, func() {
 		p.ApplyHistories(&snap, hist)
+		if p.ApplyProcesses(&ps) {
+			t.Fatal("unchanged ApplyProcesses on TabGPU returned true")
+		}
 	})
 	if applyAllocs != 0 {
-		t.Fatalf("TabGPU ApplyHistories allocated %.2f allocs/op, want 0", applyAllocs)
+		t.Fatalf("TabGPU ApplyHistories+ApplyProcesses allocated %.2f allocs/op, want 0", applyAllocs)
 	}
 
 	drv, err := app.NewDriver(p.WindowConfig(app.StatusAnchor{}, nil, nil, nil), nil)
