@@ -1861,7 +1861,6 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 	t.Parallel()
 
 	initial := config.Default()
-	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 120, Y: 80, HasPosition: true}
 	initial.Widgets[model.WidgetNetwork] = config.WidgetPlacement{Enabled: false}
 	initial.Widgets[model.WidgetDisk] = config.WidgetPlacement{Enabled: false}
 	initial.Widgets[model.WidgetGPU] = config.WidgetPlacement{Enabled: false}

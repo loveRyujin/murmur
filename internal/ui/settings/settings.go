@@ -41,7 +41,8 @@ var (
 	trayStyleChoices      = [4]model.TrayStyle{model.StyleBars, model.StyleRing, model.StyleTextLoad, model.StyleTextNet}
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
 	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
-	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk, model.WidgetGPU}
+	widgetLayoutChoices   = []model.WidgetLayout{model.WidgetLayoutCard, model.WidgetLayoutBar}
+	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetGPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
 	themeChoices          = []model.ThemeMode{model.ThemeAuto, model.ThemeDark, model.ThemeLight}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
@@ -519,6 +520,10 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 
 func (s *Settings) resetWidgetPositions() {
 	changed := false
+	if s.cfg.WidgetPosition.HasPosition || s.cfg.WidgetPosition.X != 0 || s.cfg.WidgetPosition.Y != 0 {
+		s.cfg.WidgetPosition = config.WidgetPosition{}
+		changed = true
+	}
 	for _, id := range widgetChoices {
 		placement := s.cfg.Widgets[id]
 		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
@@ -540,11 +545,11 @@ func (s *Settings) resetWidgetPositions() {
 
 const (
 	settingsPadX       float32 = 18
-	settingsPadY       float32 = 10
-	settingsSectionGap float32 = 9
-	settingsLabelGap   float32 = 5
+	settingsPadY       float32 = 6
+	settingsSectionGap float32 = 6
+	settingsLabelGap   float32 = 3
 	settingsGroupPadX  float32 = 14
-	settingsRowPadY    float32 = 4
+	settingsRowPadY    float32 = 1
 	sectionLabelSize   float32 = 12
 )
 
@@ -687,9 +692,9 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, 9, func() {
+		s.renderGroup(c, 6, func() {
 			prevStyle := s.cfg.TrayStyle
-			ui.RadioGroup(c).FillWidth().Gap(4).Children(func() {
+			ui.RadioGroup(c).FillWidth().Gap(3).Children(func() {
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
 					s.renderTrayStyleRadio(c, trayStyleChoices[0])
 					s.renderTrayStyleRadio(c, trayStyleChoices[1])
@@ -722,7 +727,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, 9, func() {
+		s.renderGroup(c, 5, func() {
 			prevInterval := s.cfg.SampleIntervalMS
 			changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
 				FillWidth().
@@ -745,19 +750,43 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 		})
 
 		s.renderGroup(c, 2, func() {
-			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
-				s.renderWidgetToggle(c, 0)
-				s.renderWidgetToggle(c, 1)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
+				if ui.Switch(c.Key("widget_visible"), &s.cfg.WidgetVisible, cat.SettingsShowWidget).Changed() {
+					s.notifyChange()
+				}
 			})
 			s.renderHairline(c)
-			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
-				s.renderWidgetToggle(c, 2)
-				s.renderWidgetToggle(c, 3)
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				ui.Text(c, cat.SettingsWidgetLayoutLabel).
+					FontSize(theme.BodyFontSize).
+					Color(s.pal.TextPrimary).
+					Shrink(0)
+
+				prevLayout := s.cfg.WidgetLayout
+				changed := ui.Choice(c.Key("widget_layout"), &s.cfg.WidgetLayout, widgetLayoutChoices, cat.WidgetLayoutLabel).
+					Changed()
+				if changed || s.cfg.WidgetLayout != prevLayout {
+					s.notifyChange()
+				}
 			})
 			s.renderHairline(c)
-			ui.Row(c).FillWidth().PadY(settingsRowPadY).Gap(theme.SectionGap).Children(func() {
-				s.renderWidgetToggle(c, 4)
-				ui.Row(c).Basis(0).Grow(1)
+			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(1).Children(func() {
+				ui.Text(c, cat.SettingsWidgetMetricsLabel).
+					FontSize(theme.CaptionFontSize).
+					Color(s.pal.TextSecondary)
+
+				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderWidgetToggle(c, 0)
+					s.renderWidgetToggle(c, 1)
+				})
+				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderWidgetToggle(c, 2)
+					s.renderWidgetToggle(c, 3)
+				})
+				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderWidgetToggle(c, 4)
+					ui.Row(c).Basis(0).Grow(1)
+				})
 			})
 			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
@@ -815,7 +844,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 				}
 			})
 			s.renderHairline(c)
-			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(6).Children(func() {
+			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(3).Children(func() {
 				prevAutoStart := s.cfg.AutoStart
 				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Changed() {
 					s.handleAutoStartToggle(prevAutoStart)
