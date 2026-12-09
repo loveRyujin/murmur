@@ -2389,7 +2389,15 @@ func TestCoordinator_DragPreservesPositionAndAutoStartErrorBanner(t *testing.T) 
 	}
 	t.Cleanup(session.Close)
 
-	// 1. Trigger an active AutoStart error banner in Settings.
+	// 1. Trigger an active AutoStart error banner in Settings (scroll General into view first).
+	if err := session.Scroll(gfx.ScrollEvent{
+		X:       float32(theme.SettingsWidth) / 2,
+		Y:       float32(theme.SettingsHeight) / 2,
+		DeltaY:  400,
+		Precise: true,
+	}); err != nil {
+		t.Fatalf("Scroll Settings to bottom failed: %v", err)
+	}
 	if err := session.ClickLabel("Launch at Login"); err != nil {
 		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
 	}
@@ -2418,6 +2426,14 @@ func TestCoordinator_DragPreservesPositionAndAutoStartErrorBanner(t *testing.T) 
 	// 3. Perform an unrelated Settings edit (switch tray style to Concentric Rings).
 	// Because Settings received the dragged WidgetPosition via SetWidgetPosition,
 	// its emitted config must preserve WidgetPosition AND keep AutoStartError active.
+	if err := session.Scroll(gfx.ScrollEvent{
+		X:       float32(theme.SettingsWidth) / 2,
+		Y:       float32(theme.SettingsHeight) / 2,
+		DeltaY:  -400,
+		Precise: true,
+	}); err != nil {
+		t.Fatalf("Scroll Settings back to top failed: %v", err)
+	}
 	if err := session.ClickLabel("Concentric Rings"); err != nil {
 		t.Fatalf("ClickLabel(Concentric Rings) failed: %v", err)
 	}

@@ -28,6 +28,31 @@ func openHeadlessSettings(t *testing.T, s *Settings, opts headless.Options) *hea
 	return session
 }
 
+func scrollSettingsToBottom(t *testing.T, session *headless.Session) {
+	t.Helper()
+	if err := session.Scroll(gfx.ScrollEvent{
+		X:       float32(theme.SettingsWidth) / 2,
+		Y:       float32(theme.SettingsHeight) / 2,
+		DeltaY:  400,
+		Precise: true,
+	}); err != nil {
+		t.Fatalf("Scroll to bottom failed: %v", err)
+	}
+}
+
+func clickNodeCenter(t *testing.T, session *headless.Session, label string) {
+	t.Helper()
+	hit, err := session.LocateNode(label)
+	if err != nil {
+		t.Fatalf("LocateNode(%q) failed: %v", label, err)
+	}
+	cx := hit.Bounds.X + hit.Bounds.Width/2
+	cy := hit.Bounds.Y + hit.Bounds.Height/2
+	if err := session.Click(cx, cy); err != nil {
+		t.Fatalf("Click(%q at %.1f,%.1f) failed: %v", label, cx, cy, err)
+	}
+}
+
 func TestNewNormalizesAndIsolatesConfig(t *testing.T) {
 	t.Parallel()
 
@@ -116,12 +141,13 @@ func TestWindowConfigProperties(t *testing.T) {
 	if cfg.WindowControls == nil {
 		t.Fatal("WindowControls callback was not attached")
 	}
+	dark := theme.DarkPalette()
 	enControls := cfg.WindowControls()
 	wantENControls := app.WindowControlsStyle{
-		Foreground:      theme.TextSecondary,
-		Hover:           theme.CardHoverBackground,
-		Pressed:         theme.BorderStrong,
-		Close:           theme.LoadCriticalColor,
+		Foreground:      dark.TextSecondary,
+		Hover:           dark.CardHoverBackground,
+		Pressed:         dark.BorderStrong,
+		Close:           dark.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
 		Maximize:        i18n.EN.WindowMaximize,
@@ -283,11 +309,27 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 				"Network",
 				"Disk",
 				"Lock Desktop Widget (Click-Through)",
-				"Reset Position",
-				"Launch at Login",
 			} {
 				if err := session.Expect("exists", control); err != nil {
 					t.Errorf("control %q not reachable: %v", control, err)
+				}
+			}
+			// On default config (no saved widget position), Reset Position is disabled.
+			if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+				t.Errorf("expected Reset Position disabled on default config: %v", err)
+			}
+			// Scroll to bottom to verify General controls (Theme, Language, Launch at Login) are reachable.
+			scrollSettingsToBottom(t, session)
+			for _, control := range []string{
+				"System",
+				"Dark",
+				"Light",
+				"简体中文",
+				"English",
+				"Launch at Login",
+			} {
+				if err := session.Expect("exists", control); err != nil {
+					t.Errorf("scrolled control %q not reachable: %v", control, err)
 				}
 			}
 		})
@@ -505,18 +547,25 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Clicking Reset Position again when no widget has a saved position
-	// must short-circuit without emitting spurious OnChange/OnResetWidgetPositions.
-	events = nil
-	if err := session.ClickLabel("Reset Position"); err != nil {
-		t.Fatalf("second ClickLabel(Reset Position) failed: %v", err)
+	// After clearing all positions, Reset Position becomes disabled and clicking
+	// it must not emit spurious OnChange/OnResetWidgetPositions callbacks.
+	if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+		t.Fatalf("expected Reset Position disabled after clearing positions: %v", err)
 	}
-	// Also verify Reset Position works when ONLY WidgetPosition is set (no legacy per-widget positions).
+	events = nil
+	clickNodeCenter(t, session, "Reset Position")
+	if len(events) != 0 {
+		t.Fatalf("clicking disabled Reset Position emitted events %v, want none", events)
+	}
+	// Also verify Reset Position re-enables and works when ONLY WidgetPosition is set (no legacy per-widget positions).
 	onlySummaryPos := config.Default()
 	onlySummaryPos.WidgetPosition = config.WidgetPosition{X: 400, Y: 120, HasPosition: true}
 	s.SetConfig(onlySummaryPos)
 	if err := session.Frame(); err != nil {
 		t.Fatalf("Frame() after SetConfig failed: %v", err)
+	}
+	if err := session.Expect("state", "Reset Position", "enabled"); err != nil {
+		t.Fatalf("expected Reset Position re-enabled with saved WidgetPosition: %v", err)
 	}
 	events = nil
 	if err := session.ClickLabel("Reset Position"); err != nil {
@@ -527,6 +576,9 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 	}
 	if got := s.Config().WidgetPosition; got != (config.WidgetPosition{}) {
 		t.Fatalf("summary-only reset WidgetPosition = %+v, want zero", got)
+	}
+	if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+		t.Fatalf("expected Reset Position disabled again after summary-only reset: %v", err)
 	}
 
 	// Verify ZH Strict mode + layout clean with all new summary widget controls.
@@ -581,6 +633,7 @@ func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 
 	// Preview notice is shown on non-Windows preview hosts.
+	scrollSettingsToBottom(t, session)
 	if err := session.Expect("text", "Preview mode:"); err != nil {
 		t.Fatalf("expected preview notice: %v", err)
 	}
@@ -710,6 +763,7 @@ func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 	t.Cleanup(session.Close)
 
 	// Trigger an error so we also verify SetAutoStart clears stale error banners.
+	scrollSettingsToBottom(t, session)
 	if err := session.ClickLabel("Launch at Login"); err != nil {
 		t.Fatalf("ClickLabel failed: %v", err)
 	}
@@ -792,7 +846,9 @@ func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 func TestNilCallbacksSafe(t *testing.T) {
 	t.Parallel()
 
-	s := New(config.Default(), Callbacks{})
+	initial := config.Default()
+	initial.WidgetPosition = config.WidgetPosition{X: 200, Y: 100, HasPosition: true}
+	s := New(initial, Callbacks{})
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 
 	for _, label := range []string{
@@ -801,11 +857,14 @@ func TestNilCallbacksSafe(t *testing.T) {
 		"Network",
 		"Lock Desktop Widget (Click-Through)",
 		"Reset Position",
-		"Launch at Login",
 	} {
 		if err := session.ClickLabel(label); err != nil {
 			t.Fatalf("ClickLabel(%q) with nil callbacks failed: %v", label, err)
 		}
+	}
+	scrollSettingsToBottom(t, session)
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("ClickLabel(Launch at Login) with nil callbacks failed: %v", err)
 	}
 }
 
@@ -831,6 +890,7 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 	}
 
 	// Clicking "简体中文" emits OnChange with model.LangZH.
+	scrollSettingsToBottom(t, session)
 	if err := session.ClickLabel("简体中文"); err != nil {
 		t.Fatalf("ClickLabel(简体中文) failed: %v", err)
 	}
@@ -1072,6 +1132,7 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	}
 
 	// Click Light, Dark, and System in EN.
+	scrollSettingsToBottom(t, session)
 	if err := session.ClickLabel("Light"); err != nil {
 		t.Fatalf("ClickLabel(Light) failed: %v", err)
 	}
@@ -1111,7 +1172,7 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 		Foreground:      light.TextSecondary,
 		Hover:           light.CardHoverBackground,
 		Pressed:         light.BorderStrong,
-		Close:           light.LoadCritical,
+		Close:           light.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
 		Maximize:        i18n.EN.WindowMaximize,
@@ -1157,10 +1218,107 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 			t.Fatalf("light ZH missing %q: %v", want, err)
 		}
 	}
+	scrollSettingsToBottom(t, lightSession)
 	if err := lightSession.ClickLabel(i18n.ZH.ThemeLightLabel); err != nil {
 		t.Fatalf("ZH ClickLabel(%q) failed: %v", i18n.ZH.ThemeLightLabel, err)
 	}
 	if s.Config().Theme != model.ThemeLight {
 		t.Fatalf("after clicking ZH Light: Theme = %v, want ThemeLight", s.Config().Theme)
+	}
+}
+
+func TestHeadlessDesktopWidgetSubControlsDisabledGating(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	subControls := []string{
+		"Compact Card",
+		"Slim Bar",
+		"CPU",
+		"GPU",
+		"Memory",
+		"Network",
+		"Disk",
+		"Lock Desktop Widget (Click-Through)",
+	}
+
+	// Initially WidgetVisible == true: all Desktop Widget sub-controls are enabled.
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "enabled"); err != nil {
+			t.Fatalf("expected %q enabled while WidgetVisible=true: %v", label, err)
+		}
+	}
+
+	// Turn off Show Desktop Widget: sub-controls become disabled and ignore clicks.
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("ClickLabel(Show Desktop Widget off) failed: %v", err)
+	}
+	if s.Config().WidgetVisible {
+		t.Fatal("WidgetVisible did not turn false")
+	}
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "disabled"); err != nil {
+			t.Fatalf("expected %q disabled while WidgetVisible=false: %v", label, err)
+		}
+	}
+
+	changesBeforeDisabledClicks := len(changes)
+	for _, label := range []string{"Slim Bar", "CPU", "Lock Desktop Widget (Click-Through)"} {
+		clickNodeCenter(t, session, label)
+	}
+	if len(changes) != changesBeforeDisabledClicks {
+		t.Fatalf("clicking disabled Desktop Widget sub-controls emitted %d changes, want 0", len(changes)-changesBeforeDisabledClicks)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || !s.Config().Widgets[model.WidgetCPU].Enabled || s.Config().WidgetsLocked {
+		t.Fatalf("disabled sub-controls mutated config: layout=%v cpu=%v locked=%v",
+			s.Config().WidgetLayout, s.Config().Widgets[model.WidgetCPU].Enabled, s.Config().WidgetsLocked)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("EN CheckStrict failed while WidgetVisible=false: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("EN layout dirty while WidgetVisible=false: %v", err)
+	}
+
+	// Verify ZH localization also passes CheckStrict and clean layout while sub-controls are disabled.
+	s.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Frame() while WidgetVisible=false failed: %v", err)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict failed while WidgetVisible=false: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH layout dirty while WidgetVisible=false: %v", err)
+	}
+	s.SetCatalog(i18n.EN)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("EN restore Frame() failed: %v", err)
+	}
+
+	// Turn Show Desktop Widget back ON: all sub-controls re-enable and respond again.
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("ClickLabel(Show Desktop Widget on) failed: %v", err)
+	}
+	if !s.Config().WidgetVisible {
+		t.Fatal("WidgetVisible did not turn back true")
+	}
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "enabled"); err != nil {
+			t.Fatalf("expected %q re-enabled while WidgetVisible=true: %v", label, err)
+		}
+	}
+	if err := session.ClickLabel("Slim Bar"); err != nil {
+		t.Fatalf("ClickLabel(Slim Bar) after re-enable failed: %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar {
+		t.Fatalf("WidgetLayout after re-enable click = %v, want WidgetLayoutBar", s.Config().WidgetLayout)
 	}
 }
