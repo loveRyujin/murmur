@@ -100,42 +100,43 @@ type Callbacks struct {
 //
 // Construct with [New] and use exclusively on the Viva UI main thread.
 type Settings struct {
-	cfg                   config.Config
-	widgetEnabled         [len(widgetChoices)]bool
-	callbacks             Callbacks
-	pal                   theme.Palette
-	theme                 gfx.Theme
-	cat                   *i18n.Catalog
-	inv                   *app.Invalidator
-	iconsLoaded           bool
-	windowIcon            app.WindowIcon
-	iconBitmap            gfx.Bitmap
-	trayPreviews          [len(trayStyleChoices)]gfx.Bitmap
-	trayNetBitsPreview    gfx.Bitmap
-	borderColorFn         func() app.Color
-	windowControlsFn      func() app.WindowControlsStyle
-	intervalCaption       string
-	intervalCaptionMS     int
-	langAutoHitLabel      string
-	trayStyleFocusIdx     int
-	themeFocusIdx         int
-	langFocusIdx          int
-	availableAdapters     []string
-	adapterChoices        []string
-	availableVolumes      []string
-	volumeChoices         []string
-	availableGPUs         []GPUOption
-	gpuChoices            []string
-	selectionLabelFn      func(string) string
-	gpuLabelFn            func(string) string
-	widgetPosLabelFn      func(string) string
-	widgetPosPreset       string
-	languageHitLabelFn    func(model.Language) string
-	autoStartSupported    bool
-	autoStartStatus       string
-	autoStartErrorSummary string
-	autoStartAlertText    string
-	autoStartIsError      bool
+	cfg                    config.Config
+	widgetEnabled          [len(widgetChoices)]bool
+	callbacks              Callbacks
+	pal                    theme.Palette
+	theme                  gfx.Theme
+	cat                    *i18n.Catalog
+	inv                    *app.Invalidator
+	iconsLoaded            bool
+	windowIcon             app.WindowIcon
+	iconBitmap             gfx.Bitmap
+	trayPreviews           [len(trayStyleChoices)]gfx.Bitmap
+	trayNetBitsPreview     gfx.Bitmap
+	borderColorFn          func() app.Color
+	windowControlsFn       func() app.WindowControlsStyle
+	intervalCaption        string
+	intervalCaptionMS      int
+	langAutoHitLabel       string
+	trayStyleFocusIdx      int
+	sampleIntervalFocusIdx int
+	themeFocusIdx          int
+	langFocusIdx           int
+	availableAdapters      []string
+	adapterChoices         []string
+	availableVolumes       []string
+	volumeChoices          []string
+	availableGPUs          []GPUOption
+	gpuChoices             []string
+	selectionLabelFn       func(string) string
+	gpuLabelFn             func(string) string
+	widgetPosLabelFn       func(string) string
+	widgetPosPreset        string
+	languageHitLabelFn     func(model.Language) string
+	autoStartSupported     bool
+	autoStartStatus        string
+	autoStartErrorSummary  string
+	autoStartAlertText     string
+	autoStartIsError       bool
 }
 
 // New initializes a [Settings] model with a normalized clone of initial and
@@ -147,15 +148,16 @@ func New(initial config.Config, cb Callbacks) *Settings {
 
 	pal := theme.DarkPalette()
 	s := &Settings{
-		cfg:                cfg,
-		callbacks:          cb,
-		pal:                pal,
-		theme:              theme.OpaqueThemeFor(pal),
-		cat:                i18n.EN,
-		trayStyleFocusIdx:  -1,
-		themeFocusIdx:      -1,
-		langFocusIdx:       -1,
-		autoStartSupported: platform.AutoStartSupported(),
+		cfg:                    cfg,
+		callbacks:              cb,
+		pal:                    pal,
+		theme:                  theme.OpaqueThemeFor(pal),
+		cat:                    i18n.EN,
+		trayStyleFocusIdx:      -1,
+		sampleIntervalFocusIdx: -1,
+		themeFocusIdx:          -1,
+		langFocusIdx:           -1,
+		autoStartSupported:     platform.AutoStartSupported(),
 	}
 	s.borderColorFn = s.windowBorderColor
 	s.windowControlsFn = s.windowControlsStyle
@@ -241,6 +243,7 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
 	s.trayStyleFocusIdx = -1
+	s.sampleIntervalFocusIdx = -1
 	s.themeFocusIdx = -1
 	s.langFocusIdx = -1
 	s.clearAutoStartError()
@@ -740,9 +743,9 @@ const (
 	settingsLabelGap         float32 = 3
 	settingsGroupPadX        float32 = 14
 	settingsGroupPadY        float32 = 2
-	trayPreviewGroupPadY     float32 = 5
-	trayPreviewPadY          float32 = 5
-	trayPreviewLabelFontSize float32 = 10
+	trayPreviewPadY          float32 = 7
+	sampleCardPadY           float32 = 7
+	trayPreviewLabelFontSize float32 = 10.5
 	settingsRowPadY          float32 = 0
 	sectionLabelSize         float32 = 12
 )
@@ -900,115 +903,134 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, trayPreviewGroupPadY, func() {
-			prevStyle := s.cfg.TrayStyle
-			focusedIdx := -1
-			ui.Row(c).
-				FillWidth().
-				Gap(4).
-				FocusGroup(ui.FocusHorizontal).
-				Children(func() {
-					var boxes [len(trayStyleChoices)]ui.Box
-					hasSelected := false
-					for i, style := range trayStyleChoices {
-						label := cat.TrayStyleLabel(style)
-						btn := ui.RadioBase(c.Key(style.String()), &s.cfg.TrayStyle, style, label).
-							Basis(0).
-							Grow(1).
-							PadX(2).
-							PadY(trayPreviewPadY).
-							Radius(9).
-							Items(ui.Center).
-							Justify(ui.Center).
-							Focus(ui.Look{}.Ring(2, s.pal.LoadNormal))
-						boxes[i] = btn
-						if btn.State().Focused {
-							focusedIdx = i
-							if s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
-								s.cfg.TrayStyle = style
+		prevStyle := s.cfg.TrayStyle
+		focusedIdx := -1
+		ui.Row(c).
+			FillWidth().
+			Gap(8).
+			FocusGroup(ui.FocusHorizontal).
+			Children(func() {
+				var boxes [len(trayStyleChoices)]ui.Box
+				hasSelected := false
+				for i, style := range trayStyleChoices {
+					label := cat.TrayStyleLabel(style)
+					btn := ui.RadioBase(c.Key(style.String()), &s.cfg.TrayStyle, style, label).
+						Basis(0).
+						Grow(1).
+						PadX(4).
+						PadY(trayPreviewPadY).
+						Radius(theme.SettingsGroupRadius).
+						Items(ui.Center).
+						Justify(ui.Center).
+						Focus(ui.Look{}.Ring(2, s.pal.LoadNormal))
+					boxes[i] = btn
+					if btn.State().Focused {
+						focusedIdx = i
+						if s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
+							s.cfg.TrayStyle = style
+						}
+						s.trayStyleFocusIdx = i
+					}
+					active := s.cfg.TrayStyle == style
+					if active {
+						hasSelected = true
+						btn = btn.
+							Border(1.5, s.pal.LoadNormal).
+							Background(s.pal.IconBadgeBg(s.pal.LoadNormal)).
+							Shadow(gfx.ShadowXS)
+					} else {
+						btn = btn.
+							Border(theme.BorderWidth, s.pal.BorderSubtle).
+							Background(s.pal.CardBackgroundSolid).
+							Shadow(gfx.ShadowXS).
+							Hover(ui.Look{}.Background(s.pal.CardHoverBackground).Border(s.pal.BorderStrong)).
+							Pressed(ui.Look{}.Background(s.pal.PressedBg).Border(s.pal.BorderStrong))
+					}
+					preview := s.trayPreviews[i]
+					if style == model.StyleTextNet && s.cfg.NetUnit == model.NetUnitBits {
+						preview = s.trayNetBitsPreview
+					}
+					btn.Children(func() {
+						ui.Column(c).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
+							if preview.Width > 0 && len(preview.Pix) > 0 {
+								ui.Image(c, preview).
+									Size(24, 24).
+									Radius(5).
+									Shrink(0)
 							}
-							s.trayStyleFocusIdx = i
+							txt := ui.Text(c, label).
+								FillWidth().
+								FontSize(trayPreviewLabelFontSize).
+								TextCenter().
+								Ellipsis()
+							if active {
+								txt.Bold().Color(s.pal.TextPrimary)
+							} else {
+								txt.Color(s.pal.TextSecondary)
+							}
+						})
+					})
+				}
+				if focusedIdx < 0 && hasSelected {
+					for i, style := range trayStyleChoices {
+						if s.cfg.TrayStyle == style {
+							continue
 						}
-						active := s.cfg.TrayStyle == style
-						if active {
-							hasSelected = true
-							btn = btn.
-								Border(1.5, s.pal.LoadNormal).
-								Background(s.pal.IconBadgeBg(s.pal.LoadNormal)).
-								Shadow(gfx.ShadowXS)
-						} else {
-							btn = btn.
-								Border(theme.BorderWidth, s.pal.BorderSubtle).
-								Background(s.pal.SegHoverBg).
-								Hover(ui.Look{}.Background(s.pal.CardHoverBackground).Border(s.pal.BorderStrong)).
-								Pressed(ui.Look{}.Background(s.pal.PressedBg).Border(s.pal.BorderStrong))
-						}
-						preview := s.trayPreviews[i]
-						if style == model.StyleTextNet && s.cfg.NetUnit == model.NetUnitBits {
-							preview = s.trayNetBitsPreview
-						}
-						btn.Children(func() {
-							ui.Column(c).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
-								if preview.Width > 0 && len(preview.Pix) > 0 {
-									ui.Image(c, preview).
-										Size(24, 24).
-										Radius(5).
-										Shrink(0)
-								}
-								txt := ui.Text(c, label).
-									FillWidth().
-									FontSize(trayPreviewLabelFontSize).
-									TextCenter().
-									Ellipsis()
-								if active {
-									txt.Bold().Color(s.pal.TextPrimary)
-								} else {
-									txt.Color(s.pal.TextSecondary)
-								}
-							})
+						label := cat.TrayStyleLabel(style)
+						boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
+							Role:    gfx.RoleRadio,
+							Value:   label,
+							SkipTab: true,
 						})
 					}
-					if focusedIdx < 0 && hasSelected {
-						for i, style := range trayStyleChoices {
-							if s.cfg.TrayStyle == style {
-								continue
-							}
-							label := cat.TrayStyleLabel(style)
-							boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
-								Role:    gfx.RoleRadio,
-								Value:   label,
-								SkipTab: true,
-							})
-						}
-					}
-				})
-			if focusedIdx < 0 {
-				s.trayStyleFocusIdx = -1
-			}
-			if s.cfg.TrayStyle != prevStyle {
-				s.notifyChange()
-			}
-		})
+				}
+			})
+		if focusedIdx < 0 {
+			s.trayStyleFocusIdx = -1
+		}
+		if s.cfg.TrayStyle != prevStyle {
+			s.notifyChange()
+		}
 	})
 }
 
 func (s *Settings) renderSampleIntervalSection(c ui.C) {
 	cat := s.catalog()
-	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, theme.IconPulse, s.pal.AccentMemory, cat.SettingsSectionSampling, func() {
-			ui.Text(c, s.sampleIntervalCaptionText()).
-				FontSize(theme.CaptionFontSize).
-				Mono().
-				Color(s.pal.TextMuted)
-		})
+	s.renderGroup(c, sampleCardPadY, func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+			var captionBox ui.Box
+			ui.Row(c).Items(ui.Center).Gap(8).Basis(0).Grow(1).Children(func() {
+				ui.Row(c).
+					Size(22, 22).
+					Radius(6).
+					Background(s.pal.IconBadgeBg(s.pal.AccentMemory)).
+					Items(ui.Center).
+					Justify(ui.Center).
+					Shrink(0).
+					Children(func() {
+						ui.Icon(c, theme.IconPulse).
+							Size(12, 12).
+							Color(s.pal.AccentMemory)
+					})
+				ui.Column(c).Gap(1).Basis(0).Grow(1).Children(func() {
+					ui.Text(c, cat.SettingsSectionSampling).
+						FontSize(theme.BodyFontSize).
+						Weight(gfx.WeightMedium).
+						Color(s.pal.TextPrimary).
+						Ellipsis()
+					captionBox = ui.Text(c, s.sampleIntervalCaptionText()).
+						FontSize(theme.CaptionFontSize).
+						Mono().
+						Color(s.pal.TextMuted).
+						Ellipsis()
+				})
+			})
 
-		s.renderGroup(c, settingsGroupPadY, func() {
 			prevInterval := s.cfg.SampleIntervalMS
-			changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
-				FillWidth().
-				Changed()
-			if changed || s.cfg.SampleIntervalMS != prevInterval {
+			renderSegmentedChoice(c.Key("sample_interval"), s.pal, &s.cfg.SampleIntervalMS, sampleIntervalChoices, nil, sampleIntervalLabel, sampleIntervalLabel, &s.sampleIntervalFocusIdx)
+			if s.cfg.SampleIntervalMS != prevInterval {
 				s.refreshIntervalCaption()
+				captionBox.N().Text = s.sampleIntervalCaptionText()
 				s.notifyChange()
 			}
 		})

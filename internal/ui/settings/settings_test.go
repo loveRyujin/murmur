@@ -1991,8 +1991,11 @@ func TestHeadlessTrayPreviewCardsKeyboardAndViewportFit(t *testing.T) {
 		}
 	}
 
-	// Verify all 4 tray style preview cards expose RoleRadio with accurate Checked/Selected state.
-	for _, style := range trayStyleChoices {
+	// Verify all 4 tray style preview cards expose RoleRadio with accurate Checked/Selected state,
+	// align flush with settingsPadX (18) on the left and SettingsWidth-settingsPadX (462) on the
+	// right (no outer renderGroup nesting), and each card has Width > 100.
+	var cardBounds [len(trayStyleChoices)]gfx.Rect
+	for i, style := range trayStyleChoices {
 		label := i18n.EN.TrayStyleLabel(style)
 		node, ok := session.AccessByRole(gfx.RoleRadio, label)
 		if !ok {
@@ -2002,6 +2005,32 @@ func TestHeadlessTrayPreviewCardsKeyboardAndViewportFit(t *testing.T) {
 		if node.Checked != wantChecked || node.Selected != wantChecked {
 			t.Fatalf("tray style card %q Checked=%v Selected=%v, want %v", label, node.Checked, node.Selected, wantChecked)
 		}
+		hit, err := session.Locate(label)
+		if err != nil {
+			t.Fatalf("Locate tray style card %q: %v", label, err)
+		}
+		cardBounds[i] = hit.Bounds
+		if hit.Bounds.Width <= 100 {
+			t.Fatalf("tray style card %q Width = %.1f, want > 100 (flattened without outer renderGroup)", label, hit.Bounds.Width)
+		}
+		if i > 0 {
+			if hit.Bounds.Y != cardBounds[0].Y || hit.Bounds.Height != cardBounds[0].Height {
+				t.Fatalf("tray style card %q Y/H = (%.1f, %.1f), want aligned row (%.1f, %.1f)",
+					label, hit.Bounds.Y, hit.Bounds.Height, cardBounds[0].Y, cardBounds[0].Height)
+			}
+			if hit.Bounds.X <= cardBounds[i-1].X+cardBounds[i-1].Width {
+				t.Fatalf("tray style card %q X=%.1f overlaps previous card right=%.1f",
+					label, hit.Bounds.X, cardBounds[i-1].X+cardBounds[i-1].Width)
+			}
+		}
+	}
+	if left := cardBounds[0].X; left < settingsPadX-0.5 || left > settingsPadX+0.5 {
+		t.Fatalf("first tray style card left X = %.1f, want flush with settingsPadX (%.1f)", left, settingsPadX)
+	}
+	wantRight := float32(theme.SettingsWidth) - settingsPadX
+	lastCard := cardBounds[len(cardBounds)-1]
+	if right := lastCard.X + lastCard.Width; right < wantRight-0.5 || right > wantRight+0.5 {
+		t.Fatalf("last tray style card right X+W = %.1f, want flush with SettingsWidth-settingsPadX (%.1f)", right, wantRight)
 	}
 
 	// First Tab enters tray style strip directly on the selected card (CPU / Memory %), not Dual Bars.
@@ -2201,5 +2230,156 @@ func TestHeadlessTrayNetPreviewReflectsNetUnit(t *testing.T) {
 	if !hasBitmapID(bytesBmp.ID) || hasBitmapID(bitsBmp.ID) {
 		t.Fatalf("restored NetUnitBytes painted (bytes=%v bits=%v), want (true, false)",
 			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
+	}
+}
+
+func TestHeadlessSampleIntervalKeyboardAndCustomSingleRow(t *testing.T) {
+	t.Parallel()
+
+	// 1. Keyboard roving Tab + Left/Right arrow navigation on Sampling Interval segmented control,
+	// plus external SetConfig reset without jumping back.
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	selectedHit, err := session.Locate("1s")
+	if err != nil {
+		t.Fatalf("Locate(1s): %v", err)
+	}
+	reachedSelected := false
+	for range 20 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to Sampling Interval failed: %v", err)
+		}
+		if session.Snapshot().Focused == selectedHit.ID {
+			reachedSelected = true
+			break
+		}
+		if first, ok := session.AccessByRole(gfx.RoleRadio, "500ms"); ok && first.Focused {
+			t.Fatal("initial Tab into Sampling Interval landed on 500ms instead of selected 1s")
+		}
+	}
+	if !reachedSelected {
+		t.Fatal("Tab traversal never reached selected Sampling Interval segment 1s")
+	}
+	if len(changes) != 0 {
+		t.Fatalf("Tabbing onto Sampling Interval emitted %d spurious OnChange calls, want 0", len(changes))
+	}
+
+	// Arrow Right: 1s -> 2s -> 5s.
+	arrowSteps := []struct {
+		key     string
+		wantMS  int
+		caption string
+	}{
+		{key: "right", wantMS: 2000, caption: "2s (0.5 Hz)"},
+		{key: "right", wantMS: 5000, caption: "5s (0.2 Hz)"},
+		{key: "left", wantMS: 2000, caption: "2s (0.5 Hz)"},
+		{key: "left", wantMS: 1000, caption: "1s (1 Hz)"},
+		{key: "left", wantMS: 500, caption: "500ms (2 Hz)"},
+	}
+	for i, step := range arrowSteps {
+		if err := session.Keys(step.key); err != nil {
+			t.Fatalf("step %d Keys(%s) failed: %v", i, step.key, err)
+		}
+		if got := s.Config().SampleIntervalMS; got != step.wantMS {
+			t.Fatalf("step %d (%s): SampleIntervalMS = %d, want %d", i, step.key, got, step.wantMS)
+		}
+		if len(changes) != i+1 || changes[i].SampleIntervalMS != step.wantMS {
+			t.Fatalf("step %d (%s): OnChange count=%d last=%+v, want %d with %d", i, step.key, len(changes), changes, i+1, step.wantMS)
+		}
+		if err := session.Expect("text", step.caption); err != nil {
+			t.Fatalf("step %d (%s): missing caption %q: %v", i, step.key, step.caption, err)
+		}
+	}
+
+	// External SetConfig while focused resets sampleIntervalFocusIdx cleanly without jumping back.
+	ext := s.Config()
+	ext.SampleIntervalMS = 2000
+	s.SetConfig(ext)
+	if s.sampleIntervalFocusIdx != -1 {
+		t.Fatalf("SetConfig did not reset sampleIntervalFocusIdx: got %d, want -1", s.sampleIntervalFocusIdx)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after external SetConfig failed: %v", err)
+	}
+	if s.Config().SampleIntervalMS != 2000 || len(changes) != len(arrowSteps) {
+		t.Fatalf("external SetConfig jumped back: SampleIntervalMS=%d changes=%d, want (2000, %d)",
+			s.Config().SampleIntervalMS, len(changes), len(arrowSteps))
+	}
+	if err := session.Expect("text", "2s (0.5 Hz)"); err != nil {
+		t.Fatalf("expected updated caption after external SetConfig: %v", err)
+	}
+
+	// 2. Custom sampling interval (750ms) fits cleanly on the single-row Sampling card
+	// with zero overlap or truncation in EN & ZH under both ReferenceText: false and true.
+	for _, tc := range []struct {
+		cat         *i18n.Catalog
+		wantCaption string
+	}{
+		{cat: i18n.EN, wantCaption: "Custom (750ms)"},
+		{cat: i18n.ZH, wantCaption: "自定义 (750ms)"},
+	} {
+		for _, refText := range []bool{false, true} {
+			cfg := config.Default()
+			cfg.SampleIntervalMS = 750
+			cs := New(cfg, Callbacks{})
+			cs.SetCatalog(tc.cat)
+			cs.SetAutoStartSupported(false)
+
+			cSess := openHeadlessSettings(t, cs, headless.Options{Strict: true, ReferenceText: refText})
+			if err := cSess.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict(lang=%s ref=%v): %v", tc.cat.Code, refText, err)
+			}
+			if err := cSess.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout clean(lang=%s ref=%v): %v", tc.cat.Code, refText, err)
+			}
+
+			seg500Hit, err := cSess.Locate("500ms")
+			if err != nil {
+				t.Fatalf("Locate(500ms lang=%s ref=%v): %v", tc.cat.Code, refText, err)
+			}
+
+			snap := cSess.Snapshot()
+			var titleBounds, captionBounds gfx.Rect
+			foundTitle, foundCaption := false, false
+			for _, lbl := range snap.Labels {
+				switch lbl.Value {
+				case tc.cat.SettingsSectionSampling:
+					titleBounds = lbl.Bounds
+					foundTitle = true
+				case tc.wantCaption:
+					captionBounds = lbl.Bounds
+					foundCaption = true
+				}
+			}
+			if !foundTitle {
+				t.Fatalf("lang=%s ref=%v: Sampling title %q truncated or missing", tc.cat.Code, refText, tc.cat.SettingsSectionSampling)
+			}
+			if !foundCaption {
+				t.Fatalf("lang=%s ref=%v: custom sampling caption %q truncated or missing", tc.cat.Code, refText, tc.wantCaption)
+			}
+			if titleBounds.X+titleBounds.Width > seg500Hit.Bounds.X {
+				t.Fatalf("lang=%s ref=%v: Sampling title right=%.1f overlaps 500ms segment X=%.1f",
+					tc.cat.Code, refText, titleBounds.X+titleBounds.Width, seg500Hit.Bounds.X)
+			}
+			if captionBounds.X+captionBounds.Width > seg500Hit.Bounds.X {
+				t.Fatalf("lang=%s ref=%v: custom caption right=%.1f overlaps 500ms segment X=%.1f",
+					tc.cat.Code, refText, captionBounds.X+captionBounds.Width, seg500Hit.Bounds.X)
+			}
+			// Title and caption must stack inside the same single-row card alongside the segmented control.
+			if titleBounds.Y >= captionBounds.Y {
+				t.Fatalf("lang=%s ref=%v: Sampling title Y=%.1f not above caption Y=%.1f",
+					tc.cat.Code, refText, titleBounds.Y, captionBounds.Y)
+			}
+			if captionBounds.Y+captionBounds.Height < seg500Hit.Bounds.Y || titleBounds.Y > seg500Hit.Bounds.Y+seg500Hit.Bounds.Height {
+				t.Fatalf("lang=%s ref=%v: Sampling text (Y=%.1f..%.1f) not aligned on same row as segmented control (Y=%.1f..%.1f)",
+					tc.cat.Code, refText, titleBounds.Y, captionBounds.Y+captionBounds.Height, seg500Hit.Bounds.Y, seg500Hit.Bounds.Y+seg500Hit.Bounds.Height)
+			}
+		}
 	}
 }
