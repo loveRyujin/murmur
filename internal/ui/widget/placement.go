@@ -51,3 +51,66 @@ func DefaultSummaryOrigin(layout model.WidgetLayout, cardWidth, cardHeight int, 
 		Y: float32(marginY),
 	}
 }
+
+// SummaryOriginForCorner computes a deterministic zero-allocation screen origin
+// anchoring the unified summary widget to corner inside area, scaling
+// cardWidth, cardHeight, and the 20px edge margin by area.Scale.
+//
+// Invalid corners fall back to [DefaultSummaryOrigin]. When hasArea is false
+// (or area has non-positive dimensions), deterministic virtual-desktop fallback
+// coordinates are returned for each corner.
+func SummaryOriginForCorner(corner model.WidgetCorner, layout model.WidgetLayout, cardWidth, cardHeight int, area platform.WorkArea, hasArea bool) gfx.Point {
+	if !corner.Valid() {
+		return DefaultSummaryOrigin(layout, cardWidth, cardHeight, area, hasArea)
+	}
+
+	if hasArea && area.Width > 0 && area.Height > 0 {
+		scale := float64(area.Scale)
+		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+			scale = 1
+		}
+		w := max(int(math.Round(float64(cardWidth)*scale)), 1)
+		h := max(int(math.Round(float64(cardHeight)*scale)), 1)
+		margin := int(math.Round(20 * scale))
+
+		maxX := max(area.X, area.X+area.Width-w)
+		maxY := max(area.Y, area.Y+area.Height-h)
+		leftX := min(max(area.X, area.X+margin), maxX)
+		rightX := max(area.X, area.X+area.Width-margin-w)
+		topY := min(max(area.Y, area.Y+margin), maxY)
+		bottomY := max(area.Y, area.Y+area.Height-margin-h)
+
+		switch corner {
+		case model.WidgetCornerTopLeft:
+			return gfx.Point{X: float32(leftX), Y: float32(topY)}
+		case model.WidgetCornerTopRight:
+			return gfx.Point{X: float32(rightX), Y: float32(topY)}
+		case model.WidgetCornerBottomLeft:
+			return gfx.Point{X: float32(leftX), Y: float32(bottomY)}
+		default: // model.WidgetCornerBottomRight
+			return gfx.Point{X: float32(rightX), Y: float32(bottomY)}
+		}
+	}
+
+	const (
+		fallbackW = 1280
+		fallbackH = 800
+		marginX   = 24
+		marginY   = 48
+	)
+	w := max(cardWidth, 1)
+	h := max(cardHeight, 1)
+	rightX := max(marginX, fallbackW-marginX-w)
+	bottomY := max(marginY, fallbackH-marginY-h)
+
+	switch corner {
+	case model.WidgetCornerTopLeft:
+		return gfx.Point{X: float32(marginX), Y: float32(marginY)}
+	case model.WidgetCornerTopRight:
+		return gfx.Point{X: float32(rightX), Y: float32(marginY)}
+	case model.WidgetCornerBottomLeft:
+		return gfx.Point{X: float32(marginX), Y: float32(bottomY)}
+	default: // model.WidgetCornerBottomRight
+		return gfx.Point{X: float32(rightX), Y: float32(bottomY)}
+	}
+}

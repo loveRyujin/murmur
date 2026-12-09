@@ -610,3 +610,41 @@ func AllWidgetLayouts() []WidgetLayout {
 		WidgetLayoutBar,
 	}
 }
+
+// WidgetCorner selects a screen corner preset for snapping Murmur's desktop
+// summary widget without pointer dragging (WCAG 2.5.7 dragging alternative).
+//
+// The zero value is invalid so callers can distinguish unset/custom placement
+// from an explicit corner preset.
+type WidgetCorner uint8
+
+const (
+	_ WidgetCorner = iota
+	WidgetCornerTopLeft
+	WidgetCornerTopRight
+	WidgetCornerBottomLeft
+	WidgetCornerBottomRight
+)
+
+// Valid reports whether c is one of the four supported desktop widget corner
+// presets.
+func (c WidgetCorner) Valid() bool {
+	return c >= WidgetCornerTopLeft && c <= WidgetCornerBottomRight
+}
+
+// String returns the canonical token for c ("top_left", "top_right",
+// "bottom_left", or "bottom_right"), or "unknown" when c is invalid.
+func (c WidgetCorner) String() string {
+	switch c {
+	case WidgetCornerTopLeft:
+		return "top_left"
+	case WidgetCornerTopRight:
+		return "top_right"
+	case WidgetCornerBottomLeft:
+		return "bottom_left"
+	case WidgetCornerBottomRight:
+		return "bottom_right"
+	default:
+		return "unknown"
+	}
+}

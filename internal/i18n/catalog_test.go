@@ -232,6 +232,43 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 			i18n.ZH.SettingsShowWidget, i18n.ZH.SettingsWidgetLayoutLabel, i18n.ZH.SettingsWidgetMetricsLabel,
 			i18n.ZH.WidgetLayoutCardLabel, i18n.ZH.WidgetLayoutBarLabel, i18n.ZH.WidgetFreeShortSuffix)
 	}
+
+	corners := []model.WidgetCorner{
+		model.WidgetCornerTopLeft,
+		model.WidgetCornerTopRight,
+		model.WidgetCornerBottomLeft,
+		model.WidgetCornerBottomRight,
+	}
+	for _, corner := range corners {
+		if got := i18n.EN.WidgetCornerLabel(corner); got == "" {
+			t.Errorf("EN.WidgetCornerLabel(%v) is empty", corner)
+		}
+		if got := i18n.ZH.WidgetCornerLabel(corner); got == "" {
+			t.Errorf("ZH.WidgetCornerLabel(%v) is empty", corner)
+		}
+		if got := nilCat.WidgetCornerLabel(corner); got != i18n.EN.WidgetCornerLabel(corner) {
+			t.Errorf("nil.WidgetCornerLabel(%v) = %q, want %q", corner, got, i18n.EN.WidgetCornerLabel(corner))
+		}
+	}
+	if got := i18n.EN.WidgetCornerLabel(0); got != "" {
+		t.Errorf("EN.WidgetCornerLabel(0) = %q, want empty", got)
+	}
+	if i18n.EN.SettingsWidgetPositionLabel != "Position" ||
+		i18n.EN.WidgetPositionDefault != "Default" ||
+		i18n.EN.WidgetPositionCustom != "Custom" ||
+		i18n.EN.SettingsLanguageAutoHit != "System (Language)" ||
+		i18n.EN.SettingsAutoStartErrorPrefix != "Error: Couldn't update startup" ||
+		i18n.EN.SettingsAutoStartErrorRecovery != "Try again or check Startup Apps permissions." {
+		t.Errorf("unexpected EN widget corner / a11y labels: %+v", i18n.EN)
+	}
+	if i18n.ZH.SettingsWidgetPositionLabel != "挂件位置" ||
+		i18n.ZH.WidgetPositionDefault != "默认位置" ||
+		i18n.ZH.WidgetPositionCustom != "自定义" ||
+		i18n.ZH.SettingsLanguageAutoHit != "跟随系统（界面语言）" ||
+		i18n.ZH.SettingsAutoStartErrorPrefix != "错误：无法更新开机自启" ||
+		i18n.ZH.SettingsAutoStartErrorRecovery != "请重试或检查系统启动应用权限。" {
+		t.Errorf("unexpected ZH widget corner / a11y labels: %+v", i18n.ZH)
+	}
 }
 
 func TestWindowControlLabels(t *testing.T) {
@@ -296,6 +333,7 @@ func TestResolve_ZeroAlloc(t *testing.T) {
 		_ = cat.LanguageLabel(model.LangAuto)
 		_ = cat.ThemeModeLabel(model.ThemeAuto)
 		_ = cat.WidgetLayoutLabel(model.WidgetLayoutCard)
+		_ = cat.WidgetCornerLabel(model.WidgetCornerTopLeft)
 		_ = cat.NetUnitLabel(model.NetUnitBits)
 
 		cat = i18n.Resolve(model.LangEN, model.LangZH)

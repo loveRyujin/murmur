@@ -940,3 +940,33 @@ func TestAllWidgetLayouts(t *testing.T) {
 		t.Fatalf("AllWidgetLayouts() aliased internal backing slice: got %v", got)
 	}
 }
+
+func TestWidgetCorner_ValidAndString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		corner    model.WidgetCorner
+		wantValid bool
+		wantStr   string
+	}{
+		{name: "zero value invalid", corner: 0, wantValid: false, wantStr: "unknown"},
+		{name: "top_left", corner: model.WidgetCornerTopLeft, wantValid: true, wantStr: "top_left"},
+		{name: "top_right", corner: model.WidgetCornerTopRight, wantValid: true, wantStr: "top_right"},
+		{name: "bottom_left", corner: model.WidgetCornerBottomLeft, wantValid: true, wantStr: "bottom_left"},
+		{name: "bottom_right", corner: model.WidgetCornerBottomRight, wantValid: true, wantStr: "bottom_right"},
+		{name: "out of range", corner: model.WidgetCorner(99), wantValid: false, wantStr: "unknown"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.corner.Valid(); got != tc.wantValid {
+				t.Fatalf("WidgetCorner(%d).Valid() = %v, want %v", tc.corner, got, tc.wantValid)
+			}
+			if got := tc.corner.String(); got != tc.wantStr {
+				t.Fatalf("WidgetCorner(%d).String() = %q, want %q", tc.corner, got, tc.wantStr)
+			}
+		})
+	}
+}
