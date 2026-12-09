@@ -6,7 +6,13 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      time: "09:00"
+      timezone: "Asia/Shanghai"
     open-pull-requests-limit: 10
+    reviewers:
+      - loveRyujin
+    assignees:
+      - loveRyujin
     labels:
       - dependencies
       - go
@@ -14,6 +20,8 @@ updates:
       prefix: "chore(deps)"
     groups:
       go-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - minor
           - patch
@@ -23,7 +31,13 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      time: "09:00"
+      timezone: "Asia/Shanghai"
     open-pull-requests-limit: 5
+    reviewers:
+      - loveRyujin
+    assignees:
+      - loveRyujin
     labels:
       - dependencies
       - ci
