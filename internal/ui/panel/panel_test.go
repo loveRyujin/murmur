@@ -2534,3 +2534,71 @@ func TestPanelVisualUpgrade_RingGaugesAndOpaqueFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelOverviewBatteryStrip_WidthFitAt384(t *testing.T) {
+	t.Parallel()
+
+	snap := sampleSnapshot()
+	snap.Battery = collector.BatteryMetrics{
+		Present:          true,
+		Charging:         false,
+		Discharging:      true,
+		Percent:          62,
+		RemainingSeconds: 31 * 60,
+		HasPowerRate:     true,
+		PowerMilliwatts:  5200,
+	}
+
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		for _, refText := range []bool{false, true} {
+			p := New(Actions{})
+			p.SetOpen(true)
+			p.SetCatalog(cat)
+			p.ApplyHistories(&snap, sampleHistories())
+
+			cfg := p.WindowConfig(app.StatusAnchor{}, nil, nil, nil)
+			session, err := headless.Open(cfg, nil, headless.Options{Strict: true, ReferenceText: refText})
+			if err != nil {
+				t.Fatalf("headless.Open(lang=%s ref=%v): %v", cat.Code, refText, err)
+			}
+			t.Cleanup(session.Close)
+
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict(lang=%s ref=%v): %v", cat.Code, refText, err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout clean(lang=%s ref=%v): %v", cat.Code, refText, err)
+			}
+
+			maxX := float32(theme.PanelWidth)
+			bar, ok := session.AccessByRole(gfx.RoleProgressBar, cat.ProgressBatteryLevel)
+			if !ok {
+				t.Fatalf("missing Battery progress bar (lang=%s ref=%v)", cat.Code, refText)
+			}
+			if right := bar.Bounds.X + bar.Bounds.Width; right > maxX {
+				t.Errorf("Battery progress bar (lang=%s ref=%v) right=%.1f > %.1f (bounds=%+v)",
+					cat.Code, refText, right, maxX, bar.Bounds)
+			}
+
+			wantTexts := map[string]bool{
+				cat.MetricBattery:    false,
+				p.batteryPercentText: false,
+				p.batteryMetaText:    false,
+			}
+			for _, txt := range session.Snapshot().Texts {
+				if _, tracked := wantTexts[txt.Value]; tracked {
+					wantTexts[txt.Value] = true
+				}
+				if right := txt.Bounds.X + txt.Bounds.Width; right > maxX {
+					t.Errorf("painted text %q (lang=%s ref=%v) right=%.1f > %.1f (bounds=%+v)",
+						txt.Value, cat.Code, refText, right, maxX, txt.Bounds)
+				}
+			}
+			for want, seen := range wantTexts {
+				if !seen {
+					t.Errorf("expected Battery strip text %q not painted (lang=%s ref=%v)", want, cat.Code, refText)
+				}
+			}
+		}
+	}
+}

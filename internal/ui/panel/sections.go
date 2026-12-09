@@ -234,7 +234,7 @@ func (p *Panel) renderOverviewBatteryStrip(c ui.C) {
 			FillWidth().
 			PadX(tilePadX).
 			PadY(stripPadY).
-			Gap(10).
+			Gap(8).
 			Items(ui.Center).
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, p.pal.BorderSubtle),
@@ -254,8 +254,9 @@ func (p *Panel) renderOverviewBatteryStrip(c ui.C) {
 
 		ui.Progress(c, p.batteryPercent/100).
 			Status(memProgressStatus(p.batteryLevel)).
+			Basis(0).
 			Grow(1).
-			MinWidth(32).
+			MinWidth(20).
 			Height(theme.ProgressTrackHeight).
 			Label(cat.ProgressBatteryLevel)
 

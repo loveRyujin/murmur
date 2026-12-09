@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"errors"
 	"runtime"
 	"testing"
@@ -1069,11 +1070,11 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 func TestRGBAToPremultipliedBGRA(t *testing.T) {
 	t.Parallel()
 
-	if got := rgbaToPremultipliedBGRA(nil); got != nil {
-		t.Fatalf("rgbaToPremultipliedBGRA(nil) = %v, want nil", got)
+	if got := theme.RGBAToPremultipliedBGRA(nil); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(nil) = %v, want nil", got)
 	}
-	if got := rgbaToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
-		t.Fatalf("rgbaToPremultipliedBGRA(short) = %v, want nil", got)
+	if got := theme.RGBAToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(short) = %v, want nil", got)
 	}
 
 	in := []byte{
@@ -1091,13 +1092,13 @@ func TestRGBAToPremultipliedBGRA(t *testing.T) {
 		25, 50, 100, 128,
 	}
 
-	got := rgbaToPremultipliedBGRA(in)
+	got := theme.RGBAToPremultipliedBGRA(in)
 	if len(got) != len(want) {
 		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("rgbaToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
+			t.Fatalf("RGBAToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
 		}
 	}
 }
@@ -2073,5 +2074,132 @@ func TestHeadlessTrayPreviewCardsKeyboardAndViewportFit(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestHeadlessTrayStyleLabelsNeverTruncateAndErrorBannerFits(t *testing.T) {
+	t.Parallel()
+
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		for _, refText := range []bool{false, true} {
+			for _, selectedStyle := range trayStyleChoices {
+				cfg := config.Default()
+				cfg.TrayStyle = selectedStyle
+				s := New(cfg, Callbacks{
+					OnToggleAutoStart: func(bool) error {
+						return errors.New("access denied")
+					},
+				})
+				s.SetCatalog(cat)
+				s.handleAutoStartToggle(false)
+
+				session := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
+				if err := session.CheckStrict(); err != nil {
+					t.Fatalf("CheckStrict(lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+				if err := session.Expect("layout", "clean"); err != nil {
+					t.Fatalf("layout clean(lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+
+				snap := session.Snapshot()
+				// Every tray style card must render its complete unwrapped label with zero ellipsis truncation.
+				for _, style := range trayStyleChoices {
+					wantLabel := cat.TrayStyleLabel(style)
+					foundFull := false
+					for _, lbl := range snap.Labels {
+						if lbl.Value == wantLabel {
+							foundFull = true
+							break
+						}
+					}
+					if !foundFull {
+						var drawn []string
+						for _, lbl := range snap.Labels {
+							if lbl.Value != "" {
+								drawn = append(drawn, lbl.Value)
+							}
+						}
+						t.Fatalf("lang=%s ref=%v selected=%v: tray style %q was truncated or missing in drawn labels: %q",
+							cat.Code, refText, selectedStyle, wantLabel, drawn)
+					}
+				}
+
+				// Verify General controls and active auto-start error banner fit within Y + H <= 740.
+				maxY := float32(theme.SettingsHeight)
+				liveHit, err := session.Locate(cat.SettingsAutoStartStatusLabel)
+				if err != nil {
+					t.Fatalf("Locate(autostart-status lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+				if bottom := liveHit.Bounds.Y + liveHit.Bounds.Height; bottom > maxY {
+					t.Fatalf("autostart error banner (lang=%s ref=%v style=%v) bottom=%.1f > %.1f",
+						cat.Code, refText, selectedStyle, bottom, maxY)
+				}
+				for _, lbl := range snap.Labels {
+					if lbl.Value == "" {
+						continue
+					}
+					if bottom := lbl.Bounds.Y + lbl.Bounds.Height; bottom > maxY {
+						t.Fatalf("drawn label %q (lang=%s ref=%v style=%v) bottom=%.1f > %.1f",
+							lbl.Value, cat.Code, refText, selectedStyle, bottom, maxY)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestHeadlessTrayNetPreviewReflectsNetUnit(t *testing.T) {
+	t.Parallel()
+
+	s := New(config.Default(), Callbacks{})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	netBytesIdx := len(trayStyleChoices) - 1
+	bytesBmp := s.trayPreviews[netBytesIdx]
+	bitsBmp := s.trayNetBitsPreview
+
+	wantBitsID := settingsTrayPreviewBaseID + uint64(len(trayStyleChoices))
+	if bitsBmp.Width != 32 || bitsBmp.Height != 32 || len(bitsBmp.Pix) != 32*32*4 || bitsBmp.ID != wantBitsID {
+		t.Fatalf("trayNetBitsPreview = (size=%dx%d pix=%d id=0x%x), want 32x32 pix=4096 id=0x%x",
+			bitsBmp.Width, bitsBmp.Height, len(bitsBmp.Pix), bitsBmp.ID, wantBitsID)
+	}
+	if bytesBmp.ID == bitsBmp.ID {
+		t.Fatalf("StyleTextNet bytes and bits previews share identical ID 0x%x", bytesBmp.ID)
+	}
+	if bytes.Equal(bytesBmp.Pix, bitsBmp.Pix) {
+		t.Fatal("StyleTextNet bytes and bits previews have identical pixels, want distinct unit labels")
+	}
+
+	hasBitmapID := func(id uint64) bool {
+		for _, lbl := range session.Snapshot().Labels {
+			if lbl.BitmapID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Default NetUnitBytes paints the byte-rate bitmap ID and not the bit-rate ID.
+	if !hasBitmapID(bytesBmp.ID) || hasBitmapID(bitsBmp.ID) {
+		t.Fatalf("NetUnitBytes painted (bytes=%v bits=%v), want (true, false)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
+	}
+
+	// Switch to NetUnitBits via the UI control -> paints the bit-rate bitmap ID.
+	if err := session.ClickLabel(i18n.EN.NetUnitBits); err != nil {
+		t.Fatalf("ClickLabel(bps): %v", err)
+	}
+	if !hasBitmapID(bitsBmp.ID) || hasBitmapID(bytesBmp.ID) {
+		t.Fatalf("NetUnitBits painted (bytes=%v bits=%v), want (false, true)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
+	}
+
+	// Switch back to NetUnitBytes -> restores byte-rate bitmap ID.
+	if err := session.ClickLabel(i18n.EN.NetUnitBytes); err != nil {
+		t.Fatalf("ClickLabel(B/s): %v", err)
+	}
+	if !hasBitmapID(bytesBmp.ID) || hasBitmapID(bitsBmp.ID) {
+		t.Fatalf("restored NetUnitBytes painted (bytes=%v bits=%v), want (true, false)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
 	}
 }

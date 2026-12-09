@@ -14,7 +14,7 @@ func PaintRingGauge(canvas *gfx.Canvas, bounds gfx.Rect, fraction float32, track
 		return
 	}
 
-	r := min(bounds.Width, bounds.Height)*0.5 - strokeWidth*0.5
+	r := min(bounds.Width, bounds.Height)*0.5 - strokeWidth*0.5 - 0.5
 	if r <= 0 {
 		return
 	}

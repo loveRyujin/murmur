@@ -663,12 +663,27 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			bgs := []struct {
+			solidBgs := []struct {
 				name string
 				col  gfx.Color
 			}{
 				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
 				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+			}
+			cardSheenTop := compositeOverOpaque(tc.pal.CardSheenTop, tc.pal.PanelBackgroundSolid)
+			cardSheenBot := compositeOverOpaque(tc.pal.CardSheenBottom, tc.pal.PanelBackgroundSolid)
+			widgetSheenTop := compositeOverOpaque(tc.pal.WidgetSheenTop, tc.pal.PanelBackgroundSolid)
+			widgetSheenBot := compositeOverOpaque(tc.pal.WidgetSheenBottom, tc.pal.PanelBackgroundSolid)
+			allSurfaces := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+				{name: "CardSheenTop", col: cardSheenTop},
+				{name: "CardSheenBottom", col: cardSheenBot},
+				{name: "WidgetSheenTop", col: widgetSheenTop},
+				{name: "WidgetSheenBottom", col: widgetSheenBot},
 			}
 			fgs := []struct {
 				name string
@@ -681,9 +696,11 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 				{name: "LoadWarning", col: tc.pal.LoadWarning},
 				{name: "LoadCritical", col: tc.pal.LoadCritical},
 				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentDownload", col: tc.pal.AccentDownload},
+				{name: "AccentUpload", col: tc.pal.AccentUpload},
 				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
 			}
-			for _, bg := range bgs {
+			for _, bg := range allSurfaces {
 				for _, fg := range fgs {
 					ratio := wcagContrastOverOpaque(fg.col, bg.col)
 					if ratio < minRatio {
@@ -695,7 +712,7 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 
 			// Verify VRAM badge text over VRAMBadgeNormal composited on WidgetBackground
 			// (backed by PanelBackgroundSolid and CardBackgroundSolid) meets WCAG AA >= 4.5:1.
-			for _, base := range bgs {
+			for _, base := range solidBgs {
 				widgetSurf := compositeOverOpaque(tc.pal.WidgetBackground, base.col)
 				vramBadgeSurf := compositeOverOpaque(tc.pal.VRAMBadgeNormal, widgetSurf)
 				ratio := wcagContrastOverOpaque(tc.pal.AccentVRAM, vramBadgeSurf)
@@ -818,8 +835,6 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 
 			// Verify AccentDownload over PillDownloadBg and AccentUpload over PillUploadBg
 			// pass WCAG AA >= 4.5:1 on both translucent glass cards and opaque solid cards.
-			cardSheenTop := compositeOverOpaque(tc.pal.CardSheenTop, tc.pal.PanelBackgroundSolid)
-			cardSheenBot := compositeOverOpaque(tc.pal.CardSheenBottom, tc.pal.PanelBackgroundSolid)
 			for _, surf := range []struct {
 				name string
 				col  gfx.Color
@@ -838,6 +853,32 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 				if ratio := wcagContrastOverOpaque(tc.pal.AccentUpload, upSurf); ratio < minRatio {
 					t.Errorf("%s.AccentUpload on PillUploadBg/%s contrast = %.2f:1, want >= %.1f:1",
 						tc.name, surf.name, ratio, minRatio)
+				}
+			}
+
+			// Verify every metric badge icon accent passes WCAG 1.4.11 non-text >= 3.0:1
+			// over IconBadgeBg(accent) composited across all 6 panel/card/widget surfaces.
+			badgeAccents := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "LoadNormal", col: tc.pal.LoadNormal},
+				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentGPU", col: tc.pal.AccentGPU},
+				{name: "AccentDownload", col: tc.pal.AccentDownload},
+				{name: "AccentUpload", col: tc.pal.AccentUpload},
+				{name: "AccentDisk", col: tc.pal.AccentDisk},
+				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
+				{name: "LoadWarning", col: tc.pal.LoadWarning},
+				{name: "LoadCritical", col: tc.pal.LoadCritical},
+			}
+			for _, surf := range allSurfaces {
+				for _, acc := range badgeAccents {
+					badgeSurf := compositeOverOpaque(tc.pal.IconBadgeBg(acc.col), surf.col)
+					if ratio := wcagContrastOverOpaque(acc.col, badgeSurf); ratio < minNonTextRatio {
+						t.Errorf("%s.%s on IconBadgeBg/%s non-text contrast = %.2f:1, want >= %.1f:1",
+							tc.name, acc.name, surf.name, ratio, minNonTextRatio)
+					}
 				}
 			}
 
@@ -994,5 +1035,43 @@ func TestPaintRingGauge_ZeroAllocs(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("PaintRingGauge allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestRGBAToPremultipliedBGRA(t *testing.T) {
+	t.Parallel()
+
+	if got := theme.RGBAToPremultipliedBGRA(nil); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(nil) = %v, want nil", got)
+	}
+	if got := theme.RGBAToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(short) = %v, want nil", got)
+	}
+
+	in := []byte{
+		// Opaque pixel: R=255, G=128, B=64, A=255 -> B=64, G=128, R=255, A=255
+		255, 128, 64, 255,
+		// Fully transparent pixel: R=255, G=128, B=64, A=0 -> B=0, G=0, R=0, A=0
+		255, 128, 64, 0,
+		// Semi-transparent pixel: R=200, G=100, B=50, A=128
+		// B=(50*128+127)/255=25, G=(100*128+127)/255=50, R=(200*128+127)/255=100, A=128
+		200, 100, 50, 128,
+		// Trailing incomplete pixel bytes should be ignored safely.
+		99, 88,
+	}
+	want := []byte{
+		64, 128, 255, 255,
+		0, 0, 0, 0,
+		25, 50, 100, 128,
+	}
+
+	got := theme.RGBAToPremultipliedBGRA(in)
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("RGBAToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
+		}
 	}
 }

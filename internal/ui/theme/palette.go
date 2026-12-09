@@ -141,12 +141,13 @@ var (
 	TextSecondary = gfx.RGBA(235, 235, 245, 0.68)
 
 	// TextMuted is the Apple tertiary label ink for captions, axis hints, and
-	// section headers, tuned to pass WCAG AA (>= 4.5:1) on dark cards.
-	TextMuted = gfx.RGBA(235, 235, 245, 0.54)
+	// section headers, tuned to pass WCAG AA (>= 4.5:1) on dark cards and
+	// glass sheen surfaces.
+	TextMuted = gfx.RGBA(235, 235, 245, 0.60)
 
 	// LoadNormalColor is Apple System Blue tuned for >= 4.5:1 contrast on dark
-	// card surfaces under normal load (< 70%).
-	LoadNormalColor = gfx.RGB(40, 148, 255)
+	// card and glass sheen surfaces under normal load (< 70%).
+	LoadNormalColor = gfx.RGB(72, 166, 255)
 
 	// LoadWarningColor is Apple System Orange (#FF9F0A) for warning load [70%, 85%).
 	LoadWarningColor = gfx.RGB(255, 159, 10)
@@ -167,21 +168,21 @@ var (
 	// throughput (↑).
 	AccentUpload = gfx.RGB(100, 210, 255)
 
-	// AccentDisk is Apple System Indigo tuned for >= 3.0:1 non-text contrast on
-	// dark card surfaces for storage capacity bars.
-	AccentDisk = gfx.RGB(122, 120, 255)
+	// AccentDisk is Apple System Indigo tuned for >= 3.0:1 non-text contrast
+	// over tinted icon badges on dark card and glass sheen surfaces.
+	AccentDisk = gfx.RGB(142, 140, 255)
 
 	// AccentDiskRead is Apple System Cyan (#64D2FF) for physical disk read
 	// throughput.
 	AccentDiskRead = gfx.RGB(100, 210, 255)
 
 	// AccentDiskWrite is Apple System Indigo tuned for >= 3.0:1 non-text
-	// contrast on dark card surfaces for physical disk write throughput.
-	AccentDiskWrite = gfx.RGB(122, 120, 255)
+	// contrast on dark card and glass sheen surfaces for physical disk writes.
+	AccentDiskWrite = gfx.RGB(142, 140, 255)
 
-	// AccentGPU is Apple System Purple (#BF5AF2) for GPU utilization charts
-	// under normal load.
-	AccentGPU = gfx.RGB(191, 90, 242)
+	// AccentGPU is Apple System Purple tuned for >= 3.0:1 non-text contrast
+	// over tinted icon badges on dark card and glass sheen surfaces.
+	AccentGPU = gfx.RGB(204, 118, 250)
 
 	// ChartSeriesTeal is Apple System Cyan (#64D2FF) for secondary telemetry
 	// series.

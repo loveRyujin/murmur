@@ -111,6 +111,7 @@ type Settings struct {
 	windowIcon            app.WindowIcon
 	iconBitmap            gfx.Bitmap
 	trayPreviews          [len(trayStyleChoices)]gfx.Bitmap
+	trayNetBitsPreview    gfx.Bitmap
 	borderColorFn         func() app.Color
 	windowControlsFn      func() app.WindowControlsStyle
 	intervalCaption       string
@@ -475,7 +476,7 @@ func (s *Settings) ensureIconsLoaded() {
 		return
 	}
 	s.windowIcon, s.iconBitmap = loadSettingsIcons()
-	s.trayPreviews = loadTrayPreviewBitmaps()
+	s.trayPreviews, s.trayNetBitsPreview = loadTrayPreviewBitmaps()
 	s.iconsLoaded = true
 }
 
@@ -733,16 +734,17 @@ func (s *Settings) resetWidgetPositions() {
 }
 
 const (
-	settingsPadX         float32 = 18
-	settingsPadY         float32 = 4
-	settingsSectionGap   float32 = 8
-	settingsLabelGap     float32 = 3
-	settingsGroupPadX    float32 = 14
-	settingsGroupPadY    float32 = 2
-	trayPreviewGroupPadY float32 = 5
-	trayPreviewPadY      float32 = 5
-	settingsRowPadY      float32 = 0
-	sectionLabelSize     float32 = 12
+	settingsPadX             float32 = 18
+	settingsPadY             float32 = 4
+	settingsSectionGap       float32 = 8
+	settingsLabelGap         float32 = 3
+	settingsGroupPadX        float32 = 14
+	settingsGroupPadY        float32 = 2
+	trayPreviewGroupPadY     float32 = 5
+	trayPreviewPadY          float32 = 5
+	trayPreviewLabelFontSize float32 = 10
+	settingsRowPadY          float32 = 0
+	sectionLabelSize         float32 = 12
 )
 
 func (s *Settings) view(c ui.C) {
@@ -903,7 +905,7 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 			focusedIdx := -1
 			ui.Row(c).
 				FillWidth().
-				Gap(6).
+				Gap(4).
 				FocusGroup(ui.FocusHorizontal).
 				Children(func() {
 					var boxes [len(trayStyleChoices)]ui.Box
@@ -913,7 +915,7 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 						btn := ui.RadioBase(c.Key(style.String()), &s.cfg.TrayStyle, style, label).
 							Basis(0).
 							Grow(1).
-							PadX(4).
+							PadX(2).
 							PadY(trayPreviewPadY).
 							Radius(9).
 							Items(ui.Center).
@@ -942,6 +944,9 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 								Pressed(ui.Look{}.Background(s.pal.PressedBg).Border(s.pal.BorderStrong))
 						}
 						preview := s.trayPreviews[i]
+						if style == model.StyleTextNet && s.cfg.NetUnit == model.NetUnitBits {
+							preview = s.trayNetBitsPreview
+						}
 						btn.Children(func() {
 							ui.Column(c).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
 								if preview.Width > 0 && len(preview.Pix) > 0 {
@@ -952,7 +957,7 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 								}
 								txt := ui.Text(c, label).
 									FillWidth().
-									FontSize(theme.CaptionFontSize).
+									FontSize(trayPreviewLabelFontSize).
 									TextCenter().
 									Ellipsis()
 								if active {

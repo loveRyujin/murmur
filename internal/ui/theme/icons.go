@@ -75,10 +75,9 @@ var (
 			gfx.CubicTo(7.23, 14.7, 5.8, 13.27, 5.8, 11.5),
 			gfx.CubicTo(5.8, 9.73, 7.23, 8.3, 9, 8.3),
 			gfx.ClosePath(),
-			// Exhaust fin louvers
-			gfx.MoveTo(15.5, 9), gfx.LineTo(18.5, 9),
-			gfx.MoveTo(15.5, 11.5), gfx.LineTo(18.5, 11.5),
-			gfx.MoveTo(15.5, 14), gfx.LineTo(18.5, 14),
+			// Exhaust fin louvers (widened for crisp 11x11 1x DPI legibility)
+			gfx.MoveTo(15.5, 9.5), gfx.LineTo(18.5, 9.5),
+			gfx.MoveTo(15.5, 13.5), gfx.LineTo(18.5, 13.5),
 			// PCIe connector pins
 			gfx.MoveTo(6.5, 17.5), gfx.LineTo(6.5, 20.5),
 			gfx.MoveTo(11.5, 17.5), gfx.LineTo(11.5, 20.5),
@@ -150,9 +149,9 @@ var (
 			gfx.QuadTo(3, 5, 5.5, 5),
 			gfx.ClosePath(),
 			// Front bezel divider
-			gfx.MoveTo(3, 14), gfx.LineTo(21, 14),
+			gfx.MoveTo(3, 13), gfx.LineTo(21, 13),
 			// Status LED mark
-			gfx.MoveTo(16, 16.5), gfx.LineTo(17.5, 16.5),
+			gfx.MoveTo(16, 16), gfx.LineTo(17.5, 16),
 		},
 	}
 
