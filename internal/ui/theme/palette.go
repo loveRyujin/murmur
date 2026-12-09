@@ -207,6 +207,10 @@ type Palette struct {
 	CardBackground          gfx.Color
 	CardBackgroundSolid     gfx.Color
 	CardHoverBackground     gfx.Color
+	CardSheenTop            gfx.Color
+	CardSheenBottom         gfx.Color
+	WidgetSheenTop          gfx.Color
+	WidgetSheenBottom       gfx.Color
 
 	BorderSubtle         gfx.Color
 	BorderStrong         gfx.Color
@@ -215,16 +219,21 @@ type Palette struct {
 	TrackBackground      gfx.Color
 	HairlineDivider      gfx.Color
 
-	PillButtonBg   gfx.Color
-	PressedBg      gfx.Color
-	CloseHoverBg   gfx.Color
-	SegTrackBg     gfx.Color
-	SegTrackBorder gfx.Color
-	SegActiveBg    gfx.Color
-	SegHoverBg     gfx.Color
-	SegActiveText  gfx.Color
-	RowHoverBg     gfx.Color
-	ProcBarTrackBg gfx.Color
+	PillButtonBg         gfx.Color
+	PressedBg            gfx.Color
+	CloseHoverBg         gfx.Color
+	SegTrackBg           gfx.Color
+	SegTrackBorder       gfx.Color
+	SegActiveBg          gfx.Color
+	SegActiveSheenTop    gfx.Color
+	SegActiveSheenBottom gfx.Color
+	SegHoverBg           gfx.Color
+	SegActiveText        gfx.Color
+	RowHoverBg           gfx.Color
+	ProcBarTrackBg       gfx.Color
+	PillDownloadBg       gfx.Color
+	PillUploadBg         gfx.Color
+	OnlineDot            gfx.Color
 
 	TextPrimary   gfx.Color
 	TextSecondary gfx.Color
@@ -265,6 +274,10 @@ var darkPalette = Palette{
 	CardBackground:          CardBackground,
 	CardBackgroundSolid:     CardBackgroundSolid,
 	CardHoverBackground:     CardHoverBackground,
+	CardSheenTop:            gfx.RGBA(255, 255, 255, 0.095),
+	CardSheenBottom:         gfx.RGBA(255, 255, 255, 0.042),
+	WidgetSheenTop:          gfx.RGBA(54, 54, 58, 0.86),
+	WidgetSheenBottom:       gfx.RGBA(32, 32, 35, 0.80),
 
 	BorderSubtle:         BorderSubtle,
 	BorderStrong:         BorderStrong,
@@ -273,16 +286,21 @@ var darkPalette = Palette{
 	TrackBackground:      TrackBackground,
 	HairlineDivider:      gfx.RGBA(255, 255, 255, 0.08),
 
-	PillButtonBg:   gfx.RGBA(255, 255, 255, 0.08),
-	PressedBg:      gfx.RGBA(255, 255, 255, 0.16),
-	CloseHoverBg:   gfx.RGB(196, 43, 28),
-	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.24),
-	SegTrackBorder: gfx.RGBA(255, 255, 255, 0.06),
-	SegActiveBg:    gfx.RGBA(255, 255, 255, 0.17),
-	SegHoverBg:     gfx.RGBA(255, 255, 255, 0.06),
-	SegActiveText:  gfx.RGB(255, 255, 255),
-	RowHoverBg:     gfx.RGBA(255, 255, 255, 0.045),
-	ProcBarTrackBg: gfx.RGBA(255, 255, 255, 0.08),
+	PillButtonBg:         gfx.RGBA(255, 255, 255, 0.08),
+	PressedBg:            gfx.RGBA(255, 255, 255, 0.16),
+	CloseHoverBg:         gfx.RGB(196, 43, 28),
+	SegTrackBg:           gfx.RGBA(0, 0, 0, 0.24),
+	SegTrackBorder:       gfx.RGBA(255, 255, 255, 0.06),
+	SegActiveBg:          gfx.RGBA(255, 255, 255, 0.17),
+	SegActiveSheenTop:    gfx.RGBA(255, 255, 255, 0.22),
+	SegActiveSheenBottom: gfx.RGBA(255, 255, 255, 0.14),
+	SegHoverBg:           gfx.RGBA(255, 255, 255, 0.06),
+	SegActiveText:        gfx.RGB(255, 255, 255),
+	RowHoverBg:           gfx.RGBA(255, 255, 255, 0.045),
+	ProcBarTrackBg:       gfx.RGBA(255, 255, 255, 0.08),
+	PillDownloadBg:       gfx.RGBA(48, 209, 88, 0.14),
+	PillUploadBg:         gfx.RGBA(100, 210, 255, 0.14),
+	OnlineDot:            gfx.RGB(48, 209, 88),
 
 	TextPrimary:   TextPrimary,
 	TextSecondary: TextSecondary,
@@ -323,6 +341,10 @@ var lightPalette = Palette{
 	CardBackground:          gfx.RGBA(255, 255, 255, 0.72),
 	CardBackgroundSolid:     gfx.RGB(255, 255, 255),
 	CardHoverBackground:     gfx.RGBA(0, 0, 0, 0.075),
+	CardSheenTop:            gfx.RGBA(255, 255, 255, 0.88),
+	CardSheenBottom:         gfx.RGBA(255, 255, 255, 0.66),
+	WidgetSheenTop:          gfx.RGBA(255, 255, 255, 0.92),
+	WidgetSheenBottom:       gfx.RGBA(244, 244, 248, 0.84),
 
 	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.14),
 	BorderStrong:         gfx.RGBA(0, 0, 0, 0.16),
@@ -331,16 +353,21 @@ var lightPalette = Palette{
 	TrackBackground:      gfx.RGBA(0, 0, 0, 0.09),
 	HairlineDivider:      gfx.RGBA(0, 0, 0, 0.08),
 
-	PillButtonBg:   gfx.RGBA(0, 0, 0, 0.04),
-	PressedBg:      gfx.RGBA(0, 0, 0, 0.095),
-	CloseHoverBg:   gfx.RGB(181, 0, 18),
-	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.075),
-	SegTrackBorder: gfx.RGBA(0, 0, 0, 0.06),
-	SegActiveBg:    gfx.RGB(255, 255, 255),
-	SegHoverBg:     gfx.RGBA(0, 0, 0, 0.045),
-	SegActiveText:  gfx.RGBA(0, 0, 0, 0.90),
-	RowHoverBg:     gfx.RGBA(0, 0, 0, 0.04),
-	ProcBarTrackBg: gfx.RGBA(0, 0, 0, 0.08),
+	PillButtonBg:         gfx.RGBA(0, 0, 0, 0.04),
+	PressedBg:            gfx.RGBA(0, 0, 0, 0.095),
+	CloseHoverBg:         gfx.RGB(181, 0, 18),
+	SegTrackBg:           gfx.RGBA(0, 0, 0, 0.075),
+	SegTrackBorder:       gfx.RGBA(0, 0, 0, 0.06),
+	SegActiveBg:          gfx.RGB(255, 255, 255),
+	SegActiveSheenTop:    gfx.RGB(255, 255, 255),
+	SegActiveSheenBottom: gfx.RGB(246, 246, 250),
+	SegHoverBg:           gfx.RGBA(0, 0, 0, 0.045),
+	SegActiveText:        gfx.RGBA(0, 0, 0, 0.90),
+	RowHoverBg:           gfx.RGBA(0, 0, 0, 0.04),
+	ProcBarTrackBg:       gfx.RGBA(0, 0, 0, 0.08),
+	PillDownloadBg:       gfx.RGBA(16, 116, 54, 0.10),
+	PillUploadBg:         gfx.RGBA(0, 113, 164, 0.10),
+	OnlineDot:            gfx.RGB(21, 128, 61),
 
 	TextPrimary:   gfx.RGBA(28, 28, 30, 0.96),
 	TextSecondary: gfx.RGBA(60, 60, 67, 0.84),
@@ -351,7 +378,7 @@ var lightPalette = Palette{
 	LoadCritical: gfx.RGB(181, 0, 18),
 
 	AccentMemory:    gfx.RGB(21, 128, 61),
-	AccentDownload:  gfx.RGB(21, 128, 61),
+	AccentDownload:  gfx.RGB(16, 116, 54),
 	AccentUpload:    gfx.RGB(0, 113, 164),
 	AccentDisk:      gfx.RGB(79, 70, 229),
 	AccentDiskRead:  gfx.RGB(0, 113, 164),
@@ -485,6 +512,15 @@ func (p Palette) VRAMBadgeBg(level LoadLevel) gfx.Color {
 	default:
 		return p.VRAMBadgeNormal
 	}
+}
+
+// IconBadgeBg returns a translucent accent-tinted surface fill for metric and
+// section icon badges (16% opacity in dark mode, 12% in light mode).
+func (p Palette) IconBadgeBg(accent gfx.Color) gfx.Color {
+	if p.IsDark {
+		return accent.WithAlpha(0.16)
+	}
+	return accent.WithAlpha(0.12)
 }
 
 // LoadLevel classifies a percentage utilization metric into one of three
