@@ -10,6 +10,8 @@
 package theme
 
 import (
+	"time"
+
 	"github.com/vivaui/viva/gfx"
 
 	"murmur/internal/collector"
@@ -118,8 +120,10 @@ var (
 	BorderStrong = gfx.RGBA(255, 255, 255, 0.16)
 
 	// ControlTrackInput is the high-contrast track and border ink for unchecked
-	// switches, radios, and input controls on opaque dark settings surfaces.
-	ControlTrackInput = gfx.RGBA(255, 255, 255, 0.24)
+	// switches, radios, and input controls on opaque dark settings surfaces,
+	// tuned to pass WCAG 1.4.11 (>= 3.0:1) even with Viva's 0.80 dark switch
+	// track alpha factor.
+	ControlTrackInput = gfx.RGBA(255, 255, 255, 0.45)
 
 	// WidgetUnlockedBorder is the Apple System Blue halo border displayed on
 	// unlocked desktop widgets while dragging or repositioning is enabled.
@@ -322,7 +326,7 @@ var lightPalette = Palette{
 
 	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.14),
 	BorderStrong:         gfx.RGBA(0, 0, 0, 0.16),
-	ControlTrackInput:    gfx.RGBA(0, 0, 0, 0.22),
+	ControlTrackInput:    gfx.RGBA(0, 0, 0, 0.43),
 	WidgetUnlockedBorder: gfx.RGBA(0, 122, 255, 0.65),
 	TrackBackground:      gfx.RGBA(0, 0, 0, 0.09),
 	HairlineDivider:      gfx.RGBA(0, 0, 0, 0.08),
@@ -691,7 +695,8 @@ func ThemeFor(pal Palette) gfx.Theme {
 	t.SecondaryForeground = pal.TextSecondary
 	t.Accent = pal.CardHoverBackground
 	t.AccentForeground = pal.TextPrimary
-	t.Ring = pal.LoadNormal.WithAlpha(0.60)
+	t.Ring = pal.LoadNormal
+	t.Transition = gfx.Motion{Duration: 150 * time.Millisecond, Easing: gfx.EaseOut}
 	t.Success = pal.AccentDownload
 	t.Warning = pal.LoadWarning
 	t.Danger = pal.LoadCritical
