@@ -1164,7 +1164,7 @@ func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 			ui.Text(c, row.detailText).
 				FontSize(theme.CaptionFontSize).
 				Mono().
-				Color(p.pal.TextMuted).
+				Color(p.pal.TextSecondary).
 				Ellipsis()
 		})
 	}).Clicked() {

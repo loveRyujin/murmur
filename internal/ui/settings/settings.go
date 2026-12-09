@@ -489,7 +489,7 @@ func (s *Settings) windowControlsStyle() app.WindowControlsStyle {
 	return app.WindowControlsStyle{
 		Foreground:      s.pal.TextSecondary,
 		Hover:           s.pal.CardHoverBackground,
-		Pressed:         s.pal.BorderStrong,
+		Pressed:         s.pal.PressedBg,
 		Close:           s.pal.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        cat.WindowMinimize,

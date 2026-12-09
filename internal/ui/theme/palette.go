@@ -318,7 +318,7 @@ var lightPalette = Palette{
 	WidgetBackground:        gfx.RGBA(248, 248, 250, 0.86),
 	CardBackground:          gfx.RGBA(255, 255, 255, 0.72),
 	CardBackgroundSolid:     gfx.RGB(255, 255, 255),
-	CardHoverBackground:     gfx.RGBA(0, 0, 0, 0.055),
+	CardHoverBackground:     gfx.RGBA(0, 0, 0, 0.075),
 
 	BorderSubtle:         gfx.RGBA(0, 0, 0, 0.14),
 	BorderStrong:         gfx.RGBA(0, 0, 0, 0.16),
@@ -327,7 +327,7 @@ var lightPalette = Palette{
 	TrackBackground:      gfx.RGBA(0, 0, 0, 0.09),
 	HairlineDivider:      gfx.RGBA(0, 0, 0, 0.08),
 
-	PillButtonBg:   gfx.RGBA(0, 0, 0, 0.055),
+	PillButtonBg:   gfx.RGBA(0, 0, 0, 0.04),
 	PressedBg:      gfx.RGBA(0, 0, 0, 0.095),
 	CloseHoverBg:   gfx.RGB(181, 0, 18),
 	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.075),

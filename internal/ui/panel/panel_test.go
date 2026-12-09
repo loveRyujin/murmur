@@ -1534,6 +1534,15 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 			if err := session.Expect("named"); err != nil {
 				t.Fatalf("%s: controls not named: %v", tc.name, err)
 			}
+			chevronCount := 0
+			for _, txt := range session.Texts() {
+				if txt == "›" {
+					chevronCount++
+				}
+			}
+			if chevronCount != 5 {
+				t.Errorf("%s: overview chevron count = %d, want 5 (Battery strip must stay chevron-free)", tc.name, chevronCount)
+			}
 			assertTextsPresent(t, session, tc.wantTexts...)
 			for _, bad := range tc.forbidTexts {
 				if strings.Contains(p.batteryMetaText, bad) {

@@ -134,7 +134,7 @@ func TestWindowConfigProperties(t *testing.T) {
 	wantENControls := app.WindowControlsStyle{
 		Foreground:      dark.TextSecondary,
 		Hover:           dark.CardHoverBackground,
-		Pressed:         dark.BorderStrong,
+		Pressed:         dark.PressedBg,
 		Close:           dark.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
@@ -864,12 +864,27 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		}
 	}
 
-	// Clicking "简体中文" emits OnChange with model.LangZH.
+	// Clicking "简体中文" emits OnChange with model.LangZH, and clicking
+	// "Language: System" transitions Language back to model.LangAuto.
 	if err := session.ClickLabel("简体中文"); err != nil {
 		t.Fatalf("ClickLabel(简体中文) failed: %v", err)
 	}
 	if len(changes) != 1 || changes[0].Language != model.LangZH {
 		t.Fatalf("OnChange after selecting 简体中文 = %+v, want single change with LangZH", changes)
+	}
+	if err := session.ClickLabel(i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel); err != nil {
+		t.Fatalf("ClickLabel(Language: System) failed: %v", err)
+	}
+	if len(changes) != 2 || changes[1].Language != model.LangAuto || s.Config().Language != model.LangAuto {
+		t.Fatalf("OnChange after selecting Language: System = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
+	}
+	// Select 简体中文 again before switching catalog to ZH so we can also test
+	// clicking "界面语言: 跟随系统" in ZH.
+	if err := session.ClickLabel("简体中文"); err != nil {
+		t.Fatalf("second ClickLabel(简体中文) failed: %v", err)
+	}
+	if len(changes) != 3 || changes[2].Language != model.LangZH {
+		t.Fatalf("OnChange after second 简体中文 = %+v, want LangZH", changes)
 	}
 
 	// Hot-switching Settings catalog to ZH localizes all sections cleanly.
@@ -912,6 +927,14 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("ZH missing %q: %v", want, err)
 		}
+	}
+
+	// Clicking "界面语言: 跟随系统" in ZH transitions Language back to model.LangAuto.
+	if err := session.ClickLabel(i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel); err != nil {
+		t.Fatalf("ClickLabel(界面语言: 跟随系统) failed: %v", err)
+	}
+	if len(changes) != 4 || changes[3].Language != model.LangAuto || s.Config().Language != model.LangAuto {
+		t.Fatalf("OnChange after selecting ZH Language Auto = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
 	}
 
 	// WindowConfig reflects localized window title.
@@ -1144,7 +1167,7 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	wantControls := app.WindowControlsStyle{
 		Foreground:      light.TextSecondary,
 		Hover:           light.CardHoverBackground,
-		Pressed:         light.BorderStrong,
+		Pressed:         light.PressedBg,
 		Close:           light.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
