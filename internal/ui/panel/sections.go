@@ -1102,7 +1102,7 @@ func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 	if row.isPrimary {
 		btn = btn.Background(p.pal.PrimaryRowBg).
 			Border(theme.BorderWidth, p.pal.PrimaryRowBorder).
-			Pressed(ui.Look{}.Background(p.pal.PressedBg))
+			Pressed(ui.Look{}.Background(p.pal.PrimaryBadgeBg).Border(p.pal.PrimaryRowBorder))
 	} else {
 		btn = btn.Background(p.pal.SegHoverBg).
 			Border(theme.BorderWidth, p.pal.HairlineDivider).
@@ -1446,7 +1446,7 @@ func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box 
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
 	})
 	return hit
 }
@@ -1469,7 +1469,7 @@ func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
 	})
 	return hit
 }
@@ -1492,7 +1492,7 @@ func (p *Panel) clickableDualTile(c ui.C, label string, body func()) ui.Box {
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
 	})
 	return hit
 }
