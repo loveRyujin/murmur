@@ -99,38 +99,39 @@ type Callbacks struct {
 //
 // Construct with [New] and use exclusively on the Viva UI main thread.
 type Settings struct {
-	cfg                config.Config
-	widgetEnabled      [len(widgetChoices)]bool
-	callbacks          Callbacks
-	pal                theme.Palette
-	theme              gfx.Theme
-	cat                *i18n.Catalog
-	inv                *app.Invalidator
-	iconsLoaded        bool
-	windowIcon         app.WindowIcon
-	iconBitmap         gfx.Bitmap
-	borderColorFn      func() app.Color
-	windowControlsFn   func() app.WindowControlsStyle
-	intervalCaption    string
-	intervalCaptionMS  int
-	langAutoHitLabel   string
-	themeFocusIdx      int
-	langFocusIdx       int
-	availableAdapters  []string
-	adapterChoices     []string
-	availableVolumes   []string
-	volumeChoices      []string
-	availableGPUs      []GPUOption
-	gpuChoices         []string
-	selectionLabelFn   func(string) string
-	gpuLabelFn         func(string) string
-	widgetPosLabelFn   func(string) string
-	widgetPosPreset    string
-	languageHitLabelFn func(model.Language) string
-	autoStartSupported bool
-	autoStartStatus    string
-	autoStartAlertText string
-	autoStartIsError   bool
+	cfg                   config.Config
+	widgetEnabled         [len(widgetChoices)]bool
+	callbacks             Callbacks
+	pal                   theme.Palette
+	theme                 gfx.Theme
+	cat                   *i18n.Catalog
+	inv                   *app.Invalidator
+	iconsLoaded           bool
+	windowIcon            app.WindowIcon
+	iconBitmap            gfx.Bitmap
+	borderColorFn         func() app.Color
+	windowControlsFn      func() app.WindowControlsStyle
+	intervalCaption       string
+	intervalCaptionMS     int
+	langAutoHitLabel      string
+	themeFocusIdx         int
+	langFocusIdx          int
+	availableAdapters     []string
+	adapterChoices        []string
+	availableVolumes      []string
+	volumeChoices         []string
+	availableGPUs         []GPUOption
+	gpuChoices            []string
+	selectionLabelFn      func(string) string
+	gpuLabelFn            func(string) string
+	widgetPosLabelFn      func(string) string
+	widgetPosPreset       string
+	languageHitLabelFn    func(model.Language) string
+	autoStartSupported    bool
+	autoStartStatus       string
+	autoStartErrorSummary string
+	autoStartAlertText    string
+	autoStartIsError      bool
 }
 
 // New initializes a [Settings] model with a normalized clone of initial and
@@ -236,9 +237,7 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.refreshIntervalCaption()
 	s.themeFocusIdx = -1
 	s.langFocusIdx = -1
-	s.autoStartStatus = ""
-	s.autoStartAlertText = ""
-	s.autoStartIsError = false
+	s.clearAutoStartError()
 	s.invalidate()
 }
 
@@ -444,9 +443,7 @@ func buildSelectionChoices(available []string, current string) []string {
 // the Preferences window is currently open.
 func (s *Settings) SetAutoStart(enabled bool) {
 	s.cfg.AutoStart = enabled
-	s.autoStartStatus = ""
-	s.autoStartAlertText = ""
-	s.autoStartIsError = false
+	s.clearAutoStartError()
 	s.invalidate()
 }
 
@@ -571,25 +568,35 @@ func (s *Settings) refreshCatalogLabels() {
 	s.refreshAutoStartAlertText()
 }
 
+func (s *Settings) clearAutoStartError() {
+	s.autoStartStatus = ""
+	s.autoStartErrorSummary = ""
+	s.autoStartAlertText = ""
+	s.autoStartIsError = false
+}
+
 func (s *Settings) refreshAutoStartAlertText() {
 	if !s.autoStartIsError {
+		s.autoStartErrorSummary = ""
 		s.autoStartAlertText = ""
 		return
 	}
 	cat := s.catalog()
-	if s.autoStartStatus == "" {
-		if cat.Lang == model.LangZH {
-			s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + "。" + cat.SettingsAutoStartErrorRecovery
+	if cat.Lang == model.LangZH {
+		s.autoStartErrorSummary = cat.SettingsAutoStartErrorPrefix + "，" + cat.SettingsAutoStartErrorRecovery
+		if s.autoStartStatus == "" {
+			s.autoStartAlertText = s.autoStartErrorSummary
 			return
 		}
-		s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + ". " + cat.SettingsAutoStartErrorRecovery
+		s.autoStartAlertText = s.autoStartErrorSummary + "（" + s.autoStartStatus + "）"
 		return
 	}
-	if cat.Lang == model.LangZH {
-		s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + "（" + s.autoStartStatus + "）。" + cat.SettingsAutoStartErrorRecovery
+	s.autoStartErrorSummary = cat.SettingsAutoStartErrorPrefix + ". " + cat.SettingsAutoStartErrorRecovery
+	if s.autoStartStatus == "" {
+		s.autoStartAlertText = s.autoStartErrorSummary
 		return
 	}
-	s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + " (" + s.autoStartStatus + "). " + cat.SettingsAutoStartErrorRecovery
+	s.autoStartAlertText = s.autoStartErrorSummary + " (" + s.autoStartStatus + ")"
 }
 
 func (s *Settings) formatWidgetPositionLabel(preset string) string {
@@ -682,9 +689,7 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 			return
 		}
 	}
-	s.autoStartStatus = ""
-	s.autoStartAlertText = ""
-	s.autoStartIsError = false
+	s.clearAutoStartError()
 	s.notifyChange()
 }
 
@@ -1069,11 +1074,19 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					}).
 					Children(func() {
 						switch {
-						case s.autoStartIsError && s.autoStartAlertText != "":
-							ui.Paragraph(c, s.autoStartAlertText, 2).
+						case s.autoStartIsError && s.autoStartErrorSummary != "":
+							ui.Text(c, s.autoStartErrorSummary).
 								FillWidth().
 								FontSize(theme.CaptionFontSize).
-								Color(s.pal.LoadCritical)
+								Color(s.pal.LoadCritical).
+								Ellipsis()
+							if s.autoStartStatus != "" {
+								ui.Text(c, s.autoStartStatus).
+									FillWidth().
+									FontSize(theme.CaptionFontSize).
+									Color(s.pal.LoadCritical).
+									Ellipsis()
+							}
 						case !s.autoStartSupported:
 							ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
 								FillWidth().

@@ -594,157 +594,191 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 	t.Parallel()
 
-	var (
-		toggleCalls []bool
-		toggleErr   error
-		changeCalls []config.Config
-	)
-
-	s := New(config.Default(), Callbacks{
-		OnChange: func(cfg config.Config) {
-			changeCalls = append(changeCalls, cfg)
-		},
-		OnToggleAutoStart: func(enabled bool) error {
-			toggleCalls = append(toggleCalls, enabled)
-			return toggleErr
-		},
-	})
-	s.SetAutoStartSupported(false)
-	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
-
-	// Preview notice is shown on non-Windows preview hosts, and persistent
-	// live-region status node is already mounted with Value == "".
-	if err := session.Expect("text", "Preview mode:"); err != nil {
-		t.Fatalf("expected preview notice: %v", err)
-	}
-	findLiveStatus := func(sess *headless.Session, label string) (gfx.Hit, bool) {
-		for _, h := range sess.Snapshot().Hits {
-			if h.Role == gfx.RoleStatus && h.Live == gfx.LiveAssertive && h.Label == label && !h.Focusable {
-				return h, true
-			}
+	for _, refText := range []bool{false, true} {
+		name := "NativeText"
+		if refText {
+			name = "ReferenceText"
 		}
-		return gfx.Hit{}, false
-	}
-	initialLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
-	if !ok || initialLive.Value != "" {
-		t.Fatalf("initial persistent live status = (%+v, ok=%v), want RoleStatus+LiveAssertive with empty Value", initialLive, ok)
-	}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	// 1. Failing enable attempt rolls back AutoStart, skips OnChange, keeps
-	// the switch unchecked visually, and updates the SAME persistent live node
-	// with identical Bounds.
-	toggleErr = errors.New(`platform: write autostart value "Murmur": access is denied by user policy`)
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if len(toggleCalls) != 1 || !toggleCalls[0] {
-		t.Fatalf("OnToggleAutoStart calls = %v, want [true]", toggleCalls)
-	}
-	if s.Config().AutoStart {
-		t.Fatal("AutoStart should have rolled back to false on enable error")
-	}
-	if len(changeCalls) != 0 {
-		t.Fatalf("OnChange should not fire on failed auto-start enable, got %d calls", len(changeCalls))
-	}
-	if got := s.AutoStartError(); got != toggleErr.Error() {
-		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
-	}
-	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
-		t.Fatalf("Launch at Login switch should remain unchecked after enable rollback: %v", err)
-	}
-	if err := session.Expect("text", "access is denied"); err != nil {
-		t.Fatalf("inline auto-start error not rendered: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty while displaying auto-start error: %v", err)
-	}
-	errLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
-	wantErrVal := i18n.EN.SettingsAutoStartErrorPrefix + " (" + toggleErr.Error() + "). " + i18n.EN.SettingsAutoStartErrorRecovery
-	if !ok || errLive.ID != initialLive.ID || errLive.Bounds != initialLive.Bounds || errLive.Value != wantErrVal {
-		t.Fatalf("error live status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
-			errLive, ok, initialLive.ID, initialLive.Bounds, wantErrVal)
-	}
+			var (
+				toggleCalls []bool
+				toggleErr   error
+				changeCalls []config.Config
+			)
 
-	// 2. Subsequent successful enable commits AutoStart, clears error, fires OnChange,
-	// and resets the SAME live node Value back to "".
-	toggleErr = nil
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("second ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if !s.Config().AutoStart {
-		t.Fatal("AutoStart should be true after successful enable")
-	}
-	if len(changeCalls) != 1 || !changeCalls[0].AutoStart {
-		t.Fatalf("OnChange calls after enable = %+v, want 1 call with AutoStart=true", changeCalls)
-	}
-	if got := s.AutoStartError(); got != "" {
-		t.Fatalf("AutoStartError() = %q, want empty after recovery", got)
-	}
-	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
-		t.Fatalf("Launch at Login switch should be checked after enable: %v", err)
-	}
-	if err := session.Expect("no-text", "access is denied"); err != nil {
-		t.Fatalf("stale auto-start error remained visible: %v", err)
-	}
-	recoveredLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
-	if !ok || recoveredLive.ID != initialLive.ID || recoveredLive.Bounds != initialLive.Bounds || recoveredLive.Value != "" {
-		t.Fatalf("recovered live status = (%+v, ok=%v), want same ID %v & Bounds %+v with empty Value",
-			recoveredLive, ok, initialLive.ID, initialLive.Bounds)
-	}
+			s := New(config.Default(), Callbacks{
+				OnChange: func(cfg config.Config) {
+					changeCalls = append(changeCalls, cfg)
+				},
+				OnToggleAutoStart: func(enabled bool) error {
+					toggleCalls = append(toggleCalls, enabled)
+					return toggleErr
+				},
+			})
+			s.SetAutoStartSupported(false)
+			session := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
 
-	// 3. Failing disable attempt rolls back AutoStart to true, skips OnChange,
-	// keeps the switch visually checked, and renders the inline error.
-	toggleErr = errors.New(`platform: delete autostart value "Murmur": registry key locked`)
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("disable-fail ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if len(toggleCalls) != 3 || toggleCalls[2] {
-		t.Fatalf("OnToggleAutoStart calls = %v, want [true true false]", toggleCalls)
-	}
-	if !s.Config().AutoStart {
-		t.Fatal("AutoStart should have rolled back to true on disable error")
-	}
-	if len(changeCalls) != 1 {
-		t.Fatalf("OnChange should not fire on failed auto-start disable, got %d calls", len(changeCalls))
-	}
-	if got := s.AutoStartError(); got != toggleErr.Error() {
-		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
-	}
-	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
-		t.Fatalf("Launch at Login switch should remain checked after disable rollback: %v", err)
-	}
-	if err := session.Expect("text", "registry key locked"); err != nil {
-		t.Fatalf("inline disable error not rendered: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty while displaying disable error: %v", err)
-	}
+			// Preview notice is shown on non-Windows preview hosts, and persistent
+			// live-region status node is already mounted with Value == "".
+			if err := session.Expect("text", "Preview mode:"); err != nil {
+				t.Fatalf("expected preview notice: %v", err)
+			}
+			findLiveStatus := func(sess *headless.Session, label string) (gfx.Hit, bool) {
+				for _, h := range sess.Snapshot().Hits {
+					if h.Role == gfx.RoleStatus && h.Live == gfx.LiveAssertive && h.Label == label && !h.Focusable {
+						return h, true
+					}
+				}
+				return gfx.Hit{}, false
+			}
+			initialLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			if !ok || initialLive.Value != "" {
+				t.Fatalf("initial persistent live status = (%+v, ok=%v), want RoleStatus+LiveAssertive with empty Value", initialLive, ok)
+			}
 
-	// 4. Subsequent successful disable commits AutoStart=false and clears error.
-	toggleErr = nil
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("disable-recovery ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if s.Config().AutoStart {
-		t.Fatal("AutoStart should be false after successful disable")
-	}
-	if len(changeCalls) != 2 || changeCalls[1].AutoStart {
-		t.Fatalf("OnChange calls after disable = %+v, want 2nd call with AutoStart=false", changeCalls)
-	}
-	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
-		t.Fatalf("Launch at Login switch should be unchecked after disable: %v", err)
-	}
+			// 1. Failing enable attempt rolls back AutoStart, skips OnChange, keeps
+			// the switch unchecked visually, renders both summary+recovery and error
+			// detail visibly, and updates the SAME persistent live node with identical Bounds.
+			toggleErr = errors.New(`platform: write autostart value "Murmur": access is denied by user policy`)
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if len(toggleCalls) != 1 || !toggleCalls[0] {
+				t.Fatalf("OnToggleAutoStart calls = %v, want [true]", toggleCalls)
+			}
+			if s.Config().AutoStart {
+				t.Fatal("AutoStart should have rolled back to false on enable error")
+			}
+			if len(changeCalls) != 0 {
+				t.Fatalf("OnChange should not fire on failed auto-start enable, got %d calls", len(changeCalls))
+			}
+			if got := s.AutoStartError(); got != toggleErr.Error() {
+				t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+			}
+			if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+				t.Fatalf("Launch at Login switch should remain unchecked after enable rollback: %v", err)
+			}
+			for _, want := range []string{
+				i18n.EN.SettingsAutoStartErrorPrefix,
+				i18n.EN.SettingsAutoStartErrorRecovery,
+				"access is denied",
+			} {
+				if err := session.Expect("text", want); err != nil {
+					t.Fatalf("inline auto-start error missing %q: %v", want, err)
+				}
+			}
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict failed while displaying auto-start error: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty while displaying auto-start error: %v", err)
+			}
+			errLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			wantErrVal := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (" + toggleErr.Error() + ")"
+			if !ok || errLive.ID != initialLive.ID || errLive.Bounds != initialLive.Bounds || errLive.Value != wantErrVal {
+				t.Fatalf("error live status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
+					errLive, ok, initialLive.ID, initialLive.Bounds, wantErrVal)
+			}
 
-	// 5. Switching to supported platform notice updates inline helper text cleanly.
-	s.SetAutoStartSupported(true)
-	if err := session.Frame(); err != nil {
-		t.Fatalf("Frame() failed: %v", err)
-	}
-	if err := session.Expect("text", "User-mode Windows startup"); err != nil {
-		t.Fatalf("expected Windows supported notice: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty with supported notice: %v", err)
+			// 2. Subsequent successful enable commits AutoStart, clears error, fires OnChange,
+			// and resets the SAME live node Value back to "".
+			toggleErr = nil
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("second ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if !s.Config().AutoStart {
+				t.Fatal("AutoStart should be true after successful enable")
+			}
+			if len(changeCalls) != 1 || !changeCalls[0].AutoStart {
+				t.Fatalf("OnChange calls after enable = %+v, want 1 call with AutoStart=true", changeCalls)
+			}
+			if got := s.AutoStartError(); got != "" {
+				t.Fatalf("AutoStartError() = %q, want empty after recovery", got)
+			}
+			if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+				t.Fatalf("Launch at Login switch should be checked after enable: %v", err)
+			}
+			if err := session.Expect("no-text", "access is denied"); err != nil {
+				t.Fatalf("stale auto-start error remained visible: %v", err)
+			}
+			recoveredLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			if !ok || recoveredLive.ID != initialLive.ID || recoveredLive.Bounds != initialLive.Bounds || recoveredLive.Value != "" {
+				t.Fatalf("recovered live status = (%+v, ok=%v), want same ID %v & Bounds %+v with empty Value",
+					recoveredLive, ok, initialLive.ID, initialLive.Bounds)
+			}
+
+			// 3. Failing disable attempt rolls back AutoStart to true, skips OnChange,
+			// keeps the switch visually checked, and renders the inline error.
+			toggleErr = errors.New(`platform: delete autostart value "Murmur": registry key locked`)
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("disable-fail ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if len(toggleCalls) != 3 || toggleCalls[2] {
+				t.Fatalf("OnToggleAutoStart calls = %v, want [true true false]", toggleCalls)
+			}
+			if !s.Config().AutoStart {
+				t.Fatal("AutoStart should have rolled back to true on disable error")
+			}
+			if len(changeCalls) != 1 {
+				t.Fatalf("OnChange should not fire on failed auto-start disable, got %d calls", len(changeCalls))
+			}
+			if got := s.AutoStartError(); got != toggleErr.Error() {
+				t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+			}
+			if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+				t.Fatalf("Launch at Login switch should remain checked after disable rollback: %v", err)
+			}
+			for _, want := range []string{
+				i18n.EN.SettingsAutoStartErrorPrefix,
+				i18n.EN.SettingsAutoStartErrorRecovery,
+				"registry key locked",
+			} {
+				if err := session.Expect("text", want); err != nil {
+					t.Fatalf("inline disable error missing %q: %v", want, err)
+				}
+			}
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict failed while displaying disable error: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty while displaying disable error: %v", err)
+			}
+			disableErrLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			wantDisableVal := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (" + toggleErr.Error() + ")"
+			if !ok || disableErrLive.ID != initialLive.ID || disableErrLive.Bounds != initialLive.Bounds || disableErrLive.Value != wantDisableVal {
+				t.Fatalf("disable error live status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
+					disableErrLive, ok, initialLive.ID, initialLive.Bounds, wantDisableVal)
+			}
+
+			// 4. Subsequent successful disable commits AutoStart=false and clears error.
+			toggleErr = nil
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("disable-recovery ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if s.Config().AutoStart {
+				t.Fatal("AutoStart should be false after successful disable")
+			}
+			if len(changeCalls) != 2 || changeCalls[1].AutoStart {
+				t.Fatalf("OnChange calls after disable = %+v, want 2nd call with AutoStart=false", changeCalls)
+			}
+			if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+				t.Fatalf("Launch at Login switch should be unchecked after disable: %v", err)
+			}
+
+			// 5. Switching to supported platform notice updates inline helper text cleanly.
+			s.SetAutoStartSupported(true)
+			if err := session.Frame(); err != nil {
+				t.Fatalf("Frame() failed: %v", err)
+			}
+			if err := session.Expect("text", "User-mode Windows startup"); err != nil {
+				t.Fatalf("expected Windows supported notice: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty with supported notice: %v", err)
+			}
+		})
 	}
 }
 
@@ -1676,20 +1710,21 @@ func TestHeadlessResetTargetSizeCornerPresetAndAutoStartAlertA11y(t *testing.T) 
 		t.Fatalf("AutoStartError() = %q, want raw %q", got, "access denied")
 	}
 
-	wantENAlert := i18n.EN.SettingsAutoStartErrorPrefix + " (access denied). " + i18n.EN.SettingsAutoStartErrorRecovery
+	wantENAlert := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (access denied)"
 	afterErrStatus, ok := findStatusHit(session, i18n.EN.SettingsAutoStartStatusLabel)
 	if !ok || afterErrStatus.ID != baseStatus.ID || afterErrStatus.Bounds != baseStatus.Bounds || afterErrStatus.Value != wantENAlert {
 		t.Fatalf("in-place error status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
 			afterErrStatus, ok, baseStatus.ID, baseStatus.Bounds, wantENAlert)
 	}
 
-	// Verify EN/ZH localization, Switch.Invalid, and <= 740px fit (RefText true & false).
+	// Verify EN/ZH localization, visible summary+recovery+detail text, Switch.Invalid,
+	// and <= 740px fit (RefText true & false).
 	for _, tc := range []struct {
 		cat       *i18n.Catalog
 		wantAlert string
 	}{
 		{cat: i18n.EN, wantAlert: wantENAlert},
-		{cat: i18n.ZH, wantAlert: i18n.ZH.SettingsAutoStartErrorPrefix + "（access denied）。" + i18n.ZH.SettingsAutoStartErrorRecovery},
+		{cat: i18n.ZH, wantAlert: i18n.ZH.SettingsAutoStartErrorPrefix + "，" + i18n.ZH.SettingsAutoStartErrorRecovery + "（access denied）"},
 	} {
 		s.SetCatalog(tc.cat)
 		for _, refText := range []bool{false, true} {
@@ -1699,6 +1734,15 @@ func TestHeadlessResetTargetSizeCornerPresetAndAutoStartAlertA11y(t *testing.T) 
 			}
 			if err := checkSession.Expect("layout", "clean"); err != nil {
 				t.Fatalf("error alert layout clean(%s, ref=%v) failed: %v", tc.cat.Code, refText, err)
+			}
+			for _, want := range []string{
+				tc.cat.SettingsAutoStartErrorPrefix,
+				tc.cat.SettingsAutoStartErrorRecovery,
+				"access denied",
+			} {
+				if err := checkSession.Expect("text", want); err != nil {
+					t.Errorf("error alert (%s, ref=%v) missing visible text %q: %v", tc.cat.Code, refText, want, err)
+				}
 			}
 
 			snap := checkSession.Snapshot()
@@ -1748,7 +1792,7 @@ func TestHeadlessResetTargetSizeCornerPresetAndAutoStartAlertA11y(t *testing.T) 
 	if err := session.Frame(); err != nil {
 		t.Fatalf("empty-error ZH Frame() failed: %v", err)
 	}
-	wantEmptyZH := i18n.ZH.SettingsAutoStartErrorPrefix + "。" + i18n.ZH.SettingsAutoStartErrorRecovery
+	wantEmptyZH := i18n.ZH.SettingsAutoStartErrorPrefix + "，" + i18n.ZH.SettingsAutoStartErrorRecovery
 	emptyStatusZH, ok := findStatusHit(session, i18n.ZH.SettingsAutoStartStatusLabel)
 	if !ok || emptyStatusZH.ID != baseStatus.ID || emptyStatusZH.Bounds != baseStatus.Bounds || emptyStatusZH.Value != wantEmptyZH {
 		t.Fatalf("empty-error ZH status = (%+v, ok=%v), want same ID & Bounds with Value %q", emptyStatusZH, ok, wantEmptyZH)

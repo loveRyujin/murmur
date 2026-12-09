@@ -258,8 +258,8 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 		i18n.EN.WidgetPositionCustom != "Custom" ||
 		i18n.EN.SettingsLanguageAutoHit != "System (Language)" ||
 		i18n.EN.SettingsAutoStartStatusLabel != "Startup status" ||
-		i18n.EN.SettingsAutoStartErrorPrefix != "Error: Couldn't update startup" ||
-		i18n.EN.SettingsAutoStartErrorRecovery != "Try again or check Startup Apps permissions." {
+		i18n.EN.SettingsAutoStartErrorPrefix != "Error: Startup update failed" ||
+		i18n.EN.SettingsAutoStartErrorRecovery != "Retry or check Startup Apps." {
 		t.Errorf("unexpected EN widget corner / a11y labels: %+v", i18n.EN)
 	}
 	if i18n.ZH.SettingsWidgetPositionLabel != "挂件位置" ||
@@ -267,8 +267,8 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 		i18n.ZH.WidgetPositionCustom != "自定义" ||
 		i18n.ZH.SettingsLanguageAutoHit != "跟随系统（界面语言）" ||
 		i18n.ZH.SettingsAutoStartStatusLabel != "开机自启状态" ||
-		i18n.ZH.SettingsAutoStartErrorPrefix != "错误：无法更新开机自启" ||
-		i18n.ZH.SettingsAutoStartErrorRecovery != "请重试或检查系统启动应用权限。" {
+		i18n.ZH.SettingsAutoStartErrorPrefix != "错误：开机自启更新失败" ||
+		i18n.ZH.SettingsAutoStartErrorRecovery != "请重试或检查启动应用权限。" {
 		t.Errorf("unexpected ZH widget corner / a11y labels: %+v", i18n.ZH)
 	}
 }
