@@ -131,7 +131,7 @@ Whenever writing, refactoring, or reviewing Go code, consult the following autho
    # 1. Push the verified branch from the worktree:
    git -C ~/.herdr/worktrees/murmur/<type>-<short-slug> push -u origin <type>/<short-slug>
 
-   # 2. Open a Pull Request summarizing scope, test/bench gates, and 3-model review resolution:
+   # 2. Open a Pull Request summarizing scope, test/bench gates, and review resolution (self-review or 3-model review):
    gh pr create --base main --head <type>/<short-slug> --title "<type>(<scope>): <summary>" --body "..."
 
    # 3. Merge remotely on GitHub preserving atomic commits and deleting the remote branch:
@@ -174,11 +174,37 @@ Every commit message MUST follow the [Conventional Commits](https://www.conventi
 
 ---
 
-## 5. Mandatory Multi-Model Cross-Review
+## 5. Code Review: Self-Review vs. Multi-Model Cross-Review
 
-Single-model self-review is insufficient. Before finalizing or merging any code change, the root coordinator MUST orchestrate an independent **multi-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles. Pure documentation PRs meeting strict eligibility may skip this panel under [Docs-Only Fast Track](#docs-only-fast-track).
+Every change MUST be reviewed before opening or merging a Pull Request, using one of two review tiers based on scope and risk. Users may always explicitly override the review tier in either direction (for example, requesting a 3-model cross-review for a small edit, or approving self-review for a scoped change).
 
-### Required Review Panel (Visible In-Workspace Split Panes)
+### Tier 1 — Self-Review (Simple / Low-Risk Changes)
+
+For small, localized, low-risk changes, the coordinator or worker performs a direct self-review (inspecting the full diff, verifying architectural invariants, and running all applicable verification checks) without dispatching external review panes.
+
+- **Eligible Changes**:
+  - Pure documentation updates under [Docs-Only Fast Track](#docs-only-fast-track).
+  - Version bumps in `viva.toml`.
+  - Minor config, Dependabot (`.github/dependabot.yml`), or linter tweaks.
+  - Copy/i18n fixes and minor UI layout polish.
+  - Simple, well-tested single-package fixes or refactors.
+- **Disqualifiers (Must Escalate to Tier 2)**: Self-review is NOT allowed if the change touches concurrency/threading/mailbox paths, `0 allocs/op` hot paths, OS-specific `internal/platform` syscalls or CGO boundaries, CI/release workflow logic or permissions (`.github/workflows/**`), security-sensitive code, or multi-package architecture.
+- **Self-Review Requirements**: Inspect `git diff main...HEAD` line by line, verify all applicable Phase 3 gates (`make check`, `make lint`, or Docs-Only Fast Track checks), and record the self-review outcome in the PR summary.
+
+### Tier 2 — Mandatory 3-Model Cross-Review (Non-Trivial / High-Risk Changes)
+
+For non-trivial or high-risk changes, single-model self-review is insufficient. Before finalizing or merging the change, the root coordinator MUST orchestrate an independent **3-model cross-review** in read-only mode across heterogeneous AI agents inside the active Herdr worktree space panes (`herdr-app do pane.split` / `tab.new` + `herdr-core`) to catch blind spots from multiple angles.
+
+- **Required When Touching Any Of**:
+  - New features or multi-package/architectural changes.
+  - Concurrency, `SnapshotMailbox`, or coordinator state machines.
+  - `0 allocs/op` hot paths (sampling consumers, ring buffers, chart/tray redraw paths).
+  - `internal/platform` Win32/macOS/CGO code.
+  - Non-trivial `.github/workflows/**` or `Makefile` changes.
+  - Security-sensitive changes (permissions, credentials, UAC/user-mode boundaries).
+  - Any change where the user explicitly requests a multi-model cross-review.
+
+#### Required Review Panel (Visible In-Workspace Split Panes)
 
 Dispatch the following three heterogeneous reviewers in parallel inside **split panes of the active Herdr worktree space** (`herdr-app do pane.split` beside the worker pane so all reviewers are live and watchable without floating overlays):
 
@@ -211,7 +237,7 @@ Dispatch the following three heterogeneous reviewers in parallel inside **split 
      "Perform an independent architectural and code quality review of git diff main...HEAD. Check adherence to AGENTS.md and docs/architecture.md, verify test adequacy, and list concrete issues by severity (P0/P1/P2) without modifying files."
    ```
 
-### Review Triage & Resolution Protocol
+#### Review Triage & Resolution Protocol
 1. **Read-Only Isolation**: Reviewers MUST run in non-mutating modes (`codex review --base main`, `grok-build agent -p --trust --mode ask ...`, `agy --mode plan --model claude-opus-5-5-high -p=...`) so parallel reviews never conflict on disk.
 2. **Upstream Timeout Resilience**: If a reviewer's upstream API produces no output for >3 minutes, cancel and retry once (capped at 2 minutes of no output); if it remains unresponsive, proceed with the remaining 2 completed heterogeneous reviewers and note the upstream timeout in the PR description.
 3. **Synthesize & Deduplicate**: Aggregate findings from all three models into a unified severity list:
@@ -232,5 +258,5 @@ Before declaring any development task complete, verify every item below (eligibl
 - [ ] **Modern Go & Architecture**: Implementation follows modern Go conventions (`go fix -diff ./...` is clean) and honors main-thread UI rules, `0 allocs` hot paths, and `CGO_ENABLED=0` user-mode constraints.
 - [ ] **Tests & Builds**: `make check` (`go vet ./...`, `go fix -diff ./...`, `go tool viva vet ./...`, `go test -race ./...` on macOS/Linux or `CGO_ENABLED=0` `go test -v ./...` on Windows matching CI unless `CGO_ENABLED=1 TEST_FLAGS="-race -v"` is passed, host build, and `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`) and `make lint` all pass (or Docs-Only Fast Track checks).
 - [ ] **Semantic & Atomic Commits**: Changes are split into small, single-purpose, bisect-safe commits (`go mod tidy -diff` clean on every commit) with Conventional Commit messages (`<type>(<scope>): <summary>`).
-- [ ] **Multi-Model Review**: Cross-reviews across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus were executed in Herdr worktree split panes, and all `P0`/`P1` issues are resolved (or Docs-Only Fast Track checks).
+- [ ] **Code Review**: Appropriate Section 5 review tier completed — either Tier 1 self-review (diff, invariants, and verification checks for eligible simple/low-risk changes) or Tier 2 3-model cross-review across OpenAI (`codex/gpt-6.2-sol` high), Grok (`grok-4.7-high`), and Claude Opus in Herdr worktree split panes with all `P0`/`P1` issues resolved.
 - [ ] **Remote GitHub PR Merge**: Branch was pushed to `origin`, merged remotely via GitHub PR (`gh pr create` + `gh pr merge --merge --delete-branch`), local `main` fast-forwarded via `git pull --ff-only`, and the worktree + Herdr space cleaned up.
