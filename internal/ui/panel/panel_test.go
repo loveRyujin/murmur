@@ -1353,14 +1353,21 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 		if err := session.Expect("named"); err != nil {
 			t.Fatalf("WithoutBattery EN controls not named: %v", err)
 		}
-		chevronCount := 0
-		for _, txt := range session.Texts() {
-			if txt == "›" {
-				chevronCount++
+		for _, label := range []string{
+			i18n.EN.OpenCPUTab,
+			i18n.EN.OpenGPUTab,
+			i18n.EN.OpenMemTab,
+			i18n.EN.OpenNetTab,
+			i18n.EN.OpenDiskTab,
+		} {
+			if _, ok := session.AccessByRole(gfx.RoleButton, label); !ok {
+				t.Fatalf("overview EN missing clickable tile button %q", label)
 			}
 		}
-		if chevronCount != 5 {
-			t.Fatalf("overview EN chevron count = %d, want 5", chevronCount)
+		for _, txt := range session.Texts() {
+			if txt == "›" {
+				t.Fatal("overview EN unexpectedly rendered legacy text chevron \"›\"")
+			}
 		}
 		if session.HasText(i18n.EN.MetricBattery) {
 			t.Fatalf("WithoutBattery rendered %q text unexpectedly", i18n.EN.MetricBattery)
@@ -1379,14 +1386,21 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 		if err := session.Expect("named"); err != nil {
 			t.Fatalf("WithoutBattery ZH controls not named: %v", err)
 		}
-		zhChevronCount := 0
-		for _, txt := range session.Texts() {
-			if txt == "›" {
-				zhChevronCount++
+		for _, label := range []string{
+			i18n.ZH.OpenCPUTab,
+			i18n.ZH.OpenGPUTab,
+			i18n.ZH.OpenMemTab,
+			i18n.ZH.OpenNetTab,
+			i18n.ZH.OpenDiskTab,
+		} {
+			if _, ok := session.AccessByRole(gfx.RoleButton, label); !ok {
+				t.Fatalf("overview ZH missing clickable tile button %q", label)
 			}
 		}
-		if zhChevronCount != 5 {
-			t.Fatalf("overview ZH chevron count = %d, want 5", zhChevronCount)
+		for _, txt := range session.Texts() {
+			if txt == "›" {
+				t.Fatal("overview ZH unexpectedly rendered legacy text chevron \"›\"")
+			}
 		}
 		if session.HasText(i18n.ZH.MetricBattery) {
 			t.Fatalf("WithoutBattery ZH rendered %q text unexpectedly", i18n.ZH.MetricBattery)
@@ -1534,14 +1548,19 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 			if err := session.Expect("named"); err != nil {
 				t.Fatalf("%s: controls not named: %v", tc.name, err)
 			}
-			chevronCount := 0
-			for _, txt := range session.Texts() {
-				if txt == "›" {
-					chevronCount++
+			for _, label := range []string{
+				tc.cat.OpenCPUTab,
+				tc.cat.OpenGPUTab,
+				tc.cat.OpenMemTab,
+				tc.cat.OpenNetTab,
+				tc.cat.OpenDiskTab,
+			} {
+				if _, ok := session.AccessByRole(gfx.RoleButton, label); !ok {
+					t.Errorf("%s: overview missing clickable tile button %q", tc.name, label)
 				}
 			}
-			if chevronCount != 5 {
-				t.Errorf("%s: overview chevron count = %d, want 5 (Battery strip must stay chevron-free)", tc.name, chevronCount)
+			if _, ok := session.AccessByRole(gfx.RoleButton, tc.cat.MetricBattery); ok {
+				t.Errorf("%s: Battery strip must not register as a clickable overview tile button", tc.name)
 			}
 			assertTextsPresent(t, session, tc.wantTexts...)
 			for _, bad := range tc.forbidTexts {
@@ -2441,6 +2460,75 @@ func TestPanelA11yCleanChartsRolesAndTabStops(t *testing.T) {
 				}
 				if err := session.Expect("layout", "clean"); err != nil {
 					t.Fatalf("layout clean(dark=%v lang=%s tab=%v): %v", dark, cat.Code, tab, err)
+				}
+			}
+		}
+	}
+}
+
+func TestPanelVisualUpgrade_RingGaugesAndOpaqueFallback(t *testing.T) {
+	t.Parallel()
+
+	p := New(Actions{})
+	if p.appIcon.Width <= 0 || len(p.appIcon.Pix) == 0 || p.appIcon.ID != panelIconBitmapID {
+		t.Fatalf("appIcon = %+v, want decoded 64px bitmap with ID 0x%x", p.appIcon, panelIconBitmapID)
+	}
+	p.SetOpen(true)
+
+	snap := sampleSnapshot()
+	snap.Battery = collector.BatteryMetrics{
+		Present:          true,
+		Charging:         false,
+		Discharging:      true,
+		Percent:          62,
+		RemainingSeconds: 2*3600 + 15*60,
+		HasPowerRate:     true,
+		PowerMilliwatts:  12400,
+	}
+	ps := sampleProcesses()
+	p.ApplyHistories(&snap, sampleHistories())
+	p.ApplyProcesses(&ps)
+
+	cfg := p.WindowConfig(app.StatusAnchor{}, nil, nil, nil)
+	session := openHeadlessPanel(t, p, nil, nil, nil)
+
+	for _, backdrop := range []bool{true, false} {
+		if cfg.OnBackdropChange != nil {
+			cfg.OnBackdropChange(backdrop)
+		}
+		for _, dark := range []bool{true, false} {
+			p.SetDark(dark)
+			for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+				p.SetCatalog(cat)
+				for _, tab := range allTabs {
+					p.SetTab(tab)
+					if err := session.Frame(); err != nil {
+						t.Fatalf("Frame(backdrop=%v dark=%v lang=%s tab=%v): %v", backdrop, dark, cat.Code, tab, err)
+					}
+					if err := session.CheckStrict(); err != nil {
+						t.Fatalf("CheckStrict(backdrop=%v dark=%v lang=%s tab=%v): %v", backdrop, dark, cat.Code, tab, err)
+					}
+					if err := session.Expect("layout", "clean"); err != nil {
+						t.Fatalf("layout clean(backdrop=%v dark=%v lang=%s tab=%v): %v", backdrop, dark, cat.Code, tab, err)
+					}
+					if tab == TabAll {
+						settingsHit, err := session.Locate(cat.PanelSettingsButton)
+						if err != nil {
+							t.Fatalf("Locate(Settings, lang=%s): %v", cat.Code, err)
+						}
+						if settingsHit.Bounds.Width < 24 || settingsHit.Bounds.Height < 24 {
+							t.Fatalf("Settings pill size (lang=%s) = %.1fx%.1f, want >= 24x24",
+								cat.Code, settingsHit.Bounds.Width, settingsHit.Bounds.Height)
+						}
+						memBar, ok := session.AccessByRole(gfx.RoleProgressBar, cat.ProgressMemoryUsage)
+						if !ok || !memBar.Range.Set || math.Abs(memBar.Range.Now-44.4) > 0.5 {
+							t.Fatalf("TabAll Memory ring hit = (%+v, ok=%v), want ~44.4", memBar, ok)
+						}
+						diskBar, ok := session.AccessByRole(gfx.RoleProgressBar, cat.ProgressDiskUsage)
+						if !ok || !diskBar.Range.Set || math.Abs(diskBar.Range.Now-75.0) > 0.5 {
+							t.Fatalf("TabAll Disk ring hit = (%+v, ok=%v), want ~75.0", diskBar, ok)
+						}
+					}
 				}
 			}
 		}

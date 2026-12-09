@@ -181,6 +181,7 @@ type Panel struct {
 
 	pal            theme.Palette
 	theme          ui.Theme
+	appIcon        gfx.Bitmap
 	backdropActive bool
 	backdropFn     func() app.BackdropStyle
 	cat            *i18n.Catalog
@@ -200,8 +201,10 @@ type Panel struct {
 	zeroValues [collector.HistoryPoints]float32
 	zeroSingle [1][]float32
 
-	drawCPUChartFn func(*ui.DrawContext)
-	drawGPUChartFn func(*ui.DrawContext)
+	drawCPUChartFn         func(*ui.DrawContext)
+	drawGPUChartFn         func(*ui.DrawContext)
+	drawOverviewMemRingFn  func(*ui.DrawContext)
+	drawOverviewDiskRingFn func(*ui.DrawContext)
 
 	cpuChart   *chart.AreaChartView
 	cpuSeries  [1]chart.Series
@@ -359,6 +362,7 @@ func New(actions Actions) *Panel {
 	p := &Panel{
 		pal:             pal,
 		theme:           theme.ThemeFor(pal),
+		appIcon:         loadPanelIcon(),
 		backdropActive:  true,
 		cat:             i18n.EN,
 		actions:         actions,
@@ -374,6 +378,8 @@ func New(actions Actions) *Panel {
 	p.backdropFn = p.windowBackdrop
 	p.drawCPUChartFn = p.drawCPUChart
 	p.drawGPUChartFn = p.drawGPUChart
+	p.drawOverviewMemRingFn = p.drawOverviewMemRing
+	p.drawOverviewDiskRingFn = p.drawOverviewDiskRing
 	p.adapterLabelFn = p.formatAdapterChoice
 	p.netAdapterChoicesBuf[0] = ""
 	p.netAdapterChoiceCount = 1
@@ -1594,6 +1600,14 @@ func (p *Panel) drawCPUChart(d *ui.DrawContext) {
 
 func (p *Panel) drawGPUChart(d *ui.DrawContext) {
 	paintReadOnlyAreaChart(d, p.gpuChart)
+}
+
+func (p *Panel) drawOverviewMemRing(d *ui.DrawContext) {
+	theme.PaintRingGauge(d.Canvas, d.Rect, p.memPercent/100, p.pal.TrackBackground, p.memAccentColor, 3.5)
+}
+
+func (p *Panel) drawOverviewDiskRing(d *ui.DrawContext) {
+	theme.PaintRingGauge(d.Canvas, d.Rect, p.diskPercent/100, p.pal.TrackBackground, p.diskVolumeBarColor(p.diskLevel), 3)
 }
 
 func paintReadOnlyAreaChart(d *ui.DrawContext, v *chart.AreaChartView) {
