@@ -572,11 +572,23 @@ func (s *Settings) refreshCatalogLabels() {
 }
 
 func (s *Settings) refreshAutoStartAlertText() {
-	if !s.autoStartIsError || s.autoStartStatus == "" {
+	if !s.autoStartIsError {
 		s.autoStartAlertText = ""
 		return
 	}
 	cat := s.catalog()
+	if s.autoStartStatus == "" {
+		if cat.Lang == model.LangZH {
+			s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + "。" + cat.SettingsAutoStartErrorRecovery
+			return
+		}
+		s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + ". " + cat.SettingsAutoStartErrorRecovery
+		return
+	}
+	if cat.Lang == model.LangZH {
+		s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + "（" + s.autoStartStatus + "）。" + cat.SettingsAutoStartErrorRecovery
+		return
+	}
 	s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + " (" + s.autoStartStatus + "). " + cat.SettingsAutoStartErrorRecovery
 }
 
@@ -610,6 +622,12 @@ func widgetCornerForPreset(preset string) (model.WidgetCorner, bool) {
 		return model.WidgetCornerBottomRight, true
 	default:
 		return 0, false
+	}
+}
+
+func (s *Settings) clearCornerPresetIfSaved() {
+	if s.hasSavedWidgetPosition() {
+		s.widgetPosPreset = ""
 	}
 }
 
@@ -950,6 +968,7 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 					Disabled(widgetSubDisabled).
 					Changed()
 				if !widgetSubDisabled && (changed || s.cfg.WidgetLayout != prevLayout) {
+					s.clearCornerPresetIfSaved()
 					s.notifyChange()
 				}
 			})
@@ -991,6 +1010,7 @@ func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
 			placement := s.cfg.Widgets[id]
 			placement.Enabled = s.widgetEnabled[idx]
 			s.cfg.Widgets[id] = placement
+			s.clearCornerPresetIfSaved()
 			s.notifyChange()
 		}
 	})
@@ -1034,29 +1054,38 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					s.handleAutoStartToggle(prevAutoStart)
 				}
 
-				switch {
-				case s.autoStartIsError && s.autoStartAlertText != "":
-					alertCtx := c.Key("autostart-alert")
-					ui.Paragraph(alertCtx, s.autoStartAlertText, 2).
-						FillWidth().
-						FontSize(theme.CaptionFontSize).
-						Color(s.pal.LoadCritical).
-						HitWith(ui.ID(alertCtx), s.autoStartAlertText, gfx.HitOptions{
-							Role:      gfx.RoleStatus,
-							Live:      gfx.LiveAssertive,
-							SkipFocus: true,
-						})
-				case !s.autoStartSupported:
-					ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
-						FillWidth().
-						FontSize(theme.CaptionFontSize).
-						Color(s.pal.TextSecondary)
-				default:
-					ui.Paragraph(c, cat.SettingsAutoStartSupported, 2).
-						FillWidth().
-						FontSize(theme.CaptionFontSize).
-						Color(s.pal.TextMuted)
+				alertVal := ""
+				if s.autoStartIsError && s.autoStartAlertText != "" {
+					alertVal = s.autoStartAlertText
 				}
+				ui.Column(c.Key("autostart-status")).
+					FillWidth().
+					Height(36).
+					HitWith(ui.ID(c.Key("autostart-alert")), cat.SettingsAutoStartStatusLabel, gfx.HitOptions{
+						Role:      gfx.RoleStatus,
+						Value:     alertVal,
+						Live:      gfx.LiveAssertive,
+						SkipFocus: true,
+					}).
+					Children(func() {
+						switch {
+						case s.autoStartIsError && s.autoStartAlertText != "":
+							ui.Paragraph(c, s.autoStartAlertText, 2).
+								FillWidth().
+								FontSize(theme.CaptionFontSize).
+								Color(s.pal.LoadCritical)
+						case !s.autoStartSupported:
+							ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
+								FillWidth().
+								FontSize(theme.CaptionFontSize).
+								Color(s.pal.TextSecondary)
+						default:
+							ui.Paragraph(c, cat.SettingsAutoStartSupported, 2).
+								FillWidth().
+								FontSize(theme.CaptionFontSize).
+								Color(s.pal.TextMuted)
+						}
+					})
 			})
 		})
 	})

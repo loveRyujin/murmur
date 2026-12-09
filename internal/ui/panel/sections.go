@@ -3,6 +3,7 @@ package panel
 import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/chart"
 
 	"murmur/internal/collector"
 	"murmur/internal/model"
@@ -631,10 +632,7 @@ func (p *Panel) renderCPUTab(c ui.C) {
 				Color(p.cpuHeroColor1DP)
 		})
 
-		ui.Slot(c).
-			FillWidth().
-			Height(cpuDetailChartHeight).
-			Draw(p.drawCPUChartFn)
+		p.renderDetailChart(c, cat.ChartCPUHistory, p.cpuChart, cpuDetailChartHeight)
 
 		if p.coreBarCount > 0 {
 			p.renderCoreBars(c, coreBarTallHeight)
@@ -723,10 +721,7 @@ func (p *Panel) renderGPUTab(c ui.C) {
 		if showProcs {
 			chartH = gpuDetailCompactChartH
 		}
-		ui.Slot(c).
-			FillWidth().
-			Height(chartH).
-			Draw(p.drawGPUChartFn)
+		p.renderDetailChart(c, cat.ChartGPUHistory, p.gpuChart, chartH)
 
 		if p.gpuEngineCount > 0 {
 			p.renderGPUEngineBars(c)
@@ -823,10 +818,7 @@ func (p *Panel) renderMemTab(c ui.C) {
 				Color(p.memHeroColor1DP)
 		})
 
-		ui.Slot(c).
-			FillWidth().
-			Height(memDetailChartHeight).
-			Draw(p.drawMemChartFn)
+		p.renderDetailChart(c, cat.ChartMemoryHistory, p.memChart, memDetailChartHeight)
 
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
 			ui.Text(c, p.memOfText).
@@ -944,10 +936,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 			})
 		})
 
-		ui.Slot(c).
-			FillWidth().
-			Height(netDetailChartH).
-			Draw(p.drawNetChartFn)
+		p.renderDetailChart(c, cat.ChartNetworkHistory, p.netChart, netDetailChartH)
 	})
 
 	p.growingCard(c, func() {
@@ -995,6 +984,7 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 				active := activeUnit == item.unit
 				btn := ui.Row(itemCtx).
 					Center().
+					MinHeight(24).
 					PadX(7).
 					PadY(3).
 					Radius(segItemRadius).
@@ -1087,10 +1077,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 		if p.diskVolumeCount > 0 {
 			chartH = diskDetailChartH
 		}
-		ui.Slot(c).
-			FillWidth().
-			Height(chartH).
-			Draw(p.drawDiskChartFn)
+		p.renderDetailChart(c, cat.ChartDiskHistory, p.diskChart, chartH)
 
 		if p.diskVolumeCount > 0 {
 			ui.Column(c).FillWidth().Gap(tightGap).Children(func() {
@@ -1148,7 +1135,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 		}
 
 		ui.Scroll(c).FillWidth().Basis(0).Grow(1).Scrollbars().Children(func() {
-			ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
+			ui.Column(c).FillWidth().Pad(2).Gap(compactGap).Children(func() {
 				for i := range p.diskVolumeCount {
 					row := &p.diskVolumes[i]
 					p.renderVolumeRow(c, i, row)
@@ -1458,6 +1445,21 @@ func (p *Panel) renderCoreBars(c ui.C, barHeight float32) {
 				})
 		}
 	})
+}
+
+func (p *Panel) renderDetailChart(c ui.C, label string, v *chart.AreaChartView, height float32) {
+	box := chart.View(c, label, v).
+		FillWidth().
+		Height(height).
+		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal))
+	// chart.View wraps PaintAreaChart in ui.Control, which emits an outer slot hit
+	// under the same ID as PaintAreaChart's inner plot hit. Marking the outer slot
+	// hit presentational leaves the plot hit as the single focusable, value-bearing
+	// accessibility node for that ID while keeping pointer tracking and focus rings.
+	box.HitWith(box.N().ID, label, gfx.HitOptions{Role: gfx.RoleGroup, Presentational: true})
+	if box.State().Focused {
+		p.detailChartFocused = true
+	}
 }
 
 func (p *Panel) panelCard(c ui.C, body func()) ui.Box {

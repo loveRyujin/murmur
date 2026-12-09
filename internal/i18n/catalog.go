@@ -186,6 +186,7 @@ type Catalog struct {
 	LangZHLabel                    string
 	LangENLabel                    string
 	SettingsLaunchAtLogin          string
+	SettingsAutoStartStatusLabel   string
 	SettingsAutoStartPreview       string
 	SettingsAutoStartSupported     string
 	SettingsAutoStartErrorPrefix   string
@@ -356,6 +357,7 @@ var enCatalog = Catalog{
 	LangZHLabel:                    "简体中文",
 	LangENLabel:                    "English",
 	SettingsLaunchAtLogin:          "Launch at Login",
+	SettingsAutoStartStatusLabel:   "Startup status",
 	SettingsAutoStartPreview:       "Preview mode: saved to config; Windows HKCU startup applies on Windows.",
 	SettingsAutoStartSupported:     "User-mode Windows startup (HKCU Run, no admin rights required).",
 	SettingsAutoStartErrorPrefix:   "Error: Couldn't update startup",
@@ -526,6 +528,7 @@ var zhCatalog = Catalog{
 	LangZHLabel:                    "简体中文",
 	LangENLabel:                    "English",
 	SettingsLaunchAtLogin:          "开机自启动",
+	SettingsAutoStartStatusLabel:   "开机自启状态",
 	SettingsAutoStartPreview:       "预览模式：已写入配置；Windows HKCU 开机自启将在 Windows 上生效。",
 	SettingsAutoStartSupported:     "用户态 Windows 开机自启（HKCU Run，无需管理员权限）。",
 	SettingsAutoStartErrorPrefix:   "错误：无法更新开机自启",

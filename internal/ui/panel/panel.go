@@ -189,21 +189,19 @@ type Panel struct {
 	lastSnap    collector.Snapshot
 	lastHistory HistoryViews
 
-	open            bool
-	activeTab       Tab
-	tabStripFocused bool
-	hasFocusedTab   bool
-	lastFocusedTab  Tab
-	netUnitFocusIdx int
+	open               bool
+	activeTab          Tab
+	tabStripFocused    bool
+	hasFocusedTab      bool
+	lastFocusedTab     Tab
+	netUnitFocusIdx    int
+	detailChartFocused bool
 
 	zeroValues [collector.HistoryPoints]float32
 	zeroSingle [1][]float32
 
-	drawCPUChartFn  func(*ui.DrawContext)
-	drawGPUChartFn  func(*ui.DrawContext)
-	drawMemChartFn  func(*ui.DrawContext)
-	drawNetChartFn  func(*ui.DrawContext)
-	drawDiskChartFn func(*ui.DrawContext)
+	drawCPUChartFn func(*ui.DrawContext)
+	drawGPUChartFn func(*ui.DrawContext)
 
 	cpuChart   *chart.AreaChartView
 	cpuSeries  [1]chart.Series
@@ -376,9 +374,6 @@ func New(actions Actions) *Panel {
 	p.backdropFn = p.windowBackdrop
 	p.drawCPUChartFn = p.drawCPUChart
 	p.drawGPUChartFn = p.drawGPUChart
-	p.drawMemChartFn = p.drawMemChart
-	p.drawNetChartFn = p.drawNetChart
-	p.drawDiskChartFn = p.drawDiskChart
 	p.adapterLabelFn = p.formatAdapterChoice
 	p.netAdapterChoicesBuf[0] = ""
 	p.netAdapterChoiceCount = 1
@@ -1551,6 +1546,8 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 
 // Page declares the Viva UI tree for the multi-tab detail popup panel.
 func (p *Panel) Page(c ui.C) {
+	p.detailChartFocused = false
+
 	if ui.Shortcut(c, 0, "escape") && p.actions.OnClose != nil {
 		p.actions.OnClose()
 	}
@@ -1578,10 +1575,11 @@ func (p *Panel) Page(c ui.C) {
 	})
 
 	// Bind page-wide Left/Right tab shortcuts only while keyboard focus is
-	// outside horizontal roving controls (segmented tab strip and Net unit
-	// radio toggle). Checked after the tree so focus changes take effect on the
-	// same frame and never steal arrow keys from FocusGroup(FocusHorizontal).
-	if !p.tabStripFocused && p.netUnitFocusIdx < 0 {
+	// outside horizontal roving controls (segmented tab strip, Net unit radio
+	// toggle, and focusable detail history charts). Checked after the tree so
+	// focus changes take effect on the same frame and never steal arrow keys
+	// from FocusGroup(FocusHorizontal) or chart history inspection.
+	if !p.tabStripFocused && p.netUnitFocusIdx < 0 && !p.detailChartFocused {
 		if ui.Shortcut(c, 0, "left") {
 			p.stepTab(-1)
 		} else if ui.Shortcut(c, 0, "right") {
@@ -1596,18 +1594,6 @@ func (p *Panel) drawCPUChart(d *ui.DrawContext) {
 
 func (p *Panel) drawGPUChart(d *ui.DrawContext) {
 	paintReadOnlyAreaChart(d, p.gpuChart)
-}
-
-func (p *Panel) drawMemChart(d *ui.DrawContext) {
-	paintReadOnlyAreaChart(d, p.memChart)
-}
-
-func (p *Panel) drawNetChart(d *ui.DrawContext) {
-	paintReadOnlyAreaChart(d, p.netChart)
-}
-
-func (p *Panel) drawDiskChart(d *ui.DrawContext) {
-	paintReadOnlyAreaChart(d, p.diskChart)
 }
 
 func paintReadOnlyAreaChart(d *ui.DrawContext, v *chart.AreaChartView) {

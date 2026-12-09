@@ -56,9 +56,10 @@ func DefaultSummaryOrigin(layout model.WidgetLayout, cardWidth, cardHeight int, 
 // anchoring the unified summary widget to corner inside area, scaling
 // cardWidth, cardHeight, and the 20px edge margin by area.Scale.
 //
-// Invalid corners fall back to [DefaultSummaryOrigin]. When hasArea is false
-// (or area has non-positive dimensions), deterministic virtual-desktop fallback
-// coordinates are returned for each corner.
+// Invalid corners fall back to [DefaultSummaryOrigin]. On Windows, area comes
+// from live SPI_GETWORKAREA + DPI scale; on platforms where PrimaryWorkArea is
+// unavailable (non-Windows previews, hasArea == false or non-positive area),
+// deterministic 1280x800 logical fallback coordinates are returned per corner.
 func SummaryOriginForCorner(corner model.WidgetCorner, layout model.WidgetLayout, cardWidth, cardHeight int, area platform.WorkArea, hasArea bool) gfx.Point {
 	if !corner.Valid() {
 		return DefaultSummaryOrigin(layout, cardWidth, cardHeight, area, hasArea)

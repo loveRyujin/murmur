@@ -2205,43 +2205,99 @@ func TestPanelA11yCleanChartsRolesAndTabStops(t *testing.T) {
 
 	session := openHeadlessPanel(t, p, nil, nil, nil)
 
-	// 1. No focusable chart hits exist on any tab (removes phantom focus stops beneath overview tiles).
-	chartLabels := map[string]bool{
-		i18n.EN.ChartCPUHistory:     true,
-		i18n.EN.ChartGPUHistory:     true,
-		i18n.EN.ChartMemoryHistory:  true,
-		i18n.EN.ChartNetworkHistory: true,
-		i18n.EN.ChartDiskHistory:    true,
+	// 1. TabAll has zero focusable chart hits beneath overview tiles, while detail
+	// tabs preserve keyboard-focusable history inspection charts (Home/Right inspect
+	// samples without switching panel tabs).
+	p.SetTab(TabAll)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame(TabAll): %v", err)
 	}
-	for _, tab := range allTabs {
-		p.SetTab(tab)
-		if err := session.Frame(); err != nil {
-			t.Fatalf("Frame(%v): %v", tab, err)
+	for _, hit := range session.Snapshot().Hits {
+		if !hit.ID.IsZero() && hit.Focusable && (hit.Label == i18n.EN.ChartCPUHistory || hit.Label == i18n.EN.ChartGPUHistory) {
+			t.Errorf("TabAll unexpectedly has focusable chart hit %q (id=%v)", hit.Label, hit.ID)
 		}
-		for _, hit := range session.Snapshot().Hits {
-			if !hit.ID.IsZero() && hit.Focusable && chartLabels[hit.Label] {
-				t.Errorf("tab %v has focusable chart hit %q (id=%v)", tab, hit.Label, hit.ID)
-			}
+	}
+	// Verify Settings pillGhostButton target size >= 24x24px.
+	settingsHit, err := session.Locate(i18n.EN.PanelSettingsButton)
+	if err != nil {
+		t.Fatalf("Locate(Settings): %v", err)
+	}
+	if settingsHit.Bounds.Width < 24 || settingsHit.Bounds.Height < 24 {
+		t.Fatalf("Settings pillGhostButton size = %.1fx%.1f, want >= 24x24", settingsHit.Bounds.Width, settingsHit.Bounds.Height)
+	}
+
+	// On TabCPU, Tab to CPU History chart -> Home & Right inspect samples and stay on TabCPU.
+	p.SetTab(TabCPU)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame(TabCPU): %v", err)
+	}
+	cpuChartHit, err := session.Locate(i18n.EN.ChartCPUHistory)
+	if err != nil {
+		t.Fatalf("Locate(ChartCPUHistory) on TabCPU: %v", err)
+	}
+	focusedChart := false
+	for range 10 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to CPU History chart: %v", err)
 		}
+		if session.Snapshot().Focused == cpuChartHit.ID {
+			focusedChart = true
+			break
+		}
+	}
+	if !focusedChart {
+		t.Fatalf("could not focus ChartCPUHistory on TabCPU via Tab; tree:\n%s", strings.Join(session.Tree(""), "\n"))
+	}
+	if err := session.Keys("home"); err != nil {
+		t.Fatalf("Keys(home) on ChartCPUHistory: %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("Home inside ChartCPUHistory switched tab to %v", p.Tab())
+	}
+	valAtHome := ""
+	for _, h := range session.Snapshot().Hits {
+		if h.ID == cpuChartHit.ID && h.Value != "" {
+			valAtHome = h.Value
+		}
+	}
+	if valAtHome == "" {
+		t.Fatalf("expected non-empty sample value on ChartCPUHistory after Home; tree:\n%s", strings.Join(session.Tree(""), "\n"))
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Keys(right) on ChartCPUHistory: %v", err)
+	}
+	if p.Tab() != TabCPU {
+		t.Fatalf("Right arrow inside ChartCPUHistory leaked to tab switch: Tab() = %v, want TabCPU", p.Tab())
+	}
+	valAfterRight := ""
+	for _, h := range session.Snapshot().Hits {
+		if h.ID == cpuChartHit.ID && h.Value != "" {
+			valAfterRight = h.Value
+		}
+	}
+	if valAfterRight == "" || valAfterRight == valAtHome {
+		t.Fatalf("Right arrow on ChartCPUHistory did not advance inspected sample: home=%q right=%q", valAtHome, valAfterRight)
 	}
 
 	// 2. SegmentedBar initial Tab lands directly on p.activeTab when not TabAll,
 	// and Right arrow moves immediately from there.
+	// Blur focus back to Settings first by opening a fresh session on TabMem.
+	memSession := openHeadlessPanel(t, p, nil, nil, nil)
 	p.SetTab(TabMem)
-	if err := session.Frame(); err != nil {
+	if err := memSession.Frame(); err != nil {
 		t.Fatalf("Frame(TabMem): %v", err)
 	}
 	// First Tab -> Settings; second Tab -> active tab ("Mem").
 	for range 2 {
-		if err := session.Keys("tab"); err != nil {
+		if err := memSession.Keys("tab"); err != nil {
 			t.Fatalf("Keys(tab): %v", err)
 		}
 	}
-	memCtrl, ok := session.AccessByRole(gfx.RoleTab, "Mem")
+	memCtrl, ok := memSession.AccessByRole(gfx.RoleTab, "Mem")
 	if !ok || !memCtrl.Focused {
 		t.Fatalf("expected Tab into segmented bar to focus active tab Mem; got %+v (ok=%v)", memCtrl, ok)
 	}
-	if err := session.Keys("right"); err != nil {
+	if err := memSession.Keys("right"); err != nil {
 		t.Fatalf("Keys(right) from Mem tab: %v", err)
 	}
 	if p.Tab() != TabNet {
@@ -2249,32 +2305,42 @@ func TestPanelA11yCleanChartsRolesAndTabStops(t *testing.T) {
 	}
 
 	// 3. NetUnit toggle on TabNet: exposes RoleRadio + Checked/Selected, Tab lands
-	// on active unit, arrows switch unit without leaking to Panel tab shortcuts.
+	// on active unit, arrows switch unit without leaking to Panel tab shortcuts,
+	// and both pills + Switch to Auto pillGhostButton meet >= 24x24px target size.
 	p.SetNetUnit(model.NetUnitBits)
 	p.SetTab(TabNet)
-	if err := session.Frame(); err != nil {
+	if err := memSession.Frame(); err != nil {
 		t.Fatalf("Frame(TabNet): %v", err)
 	}
-	bytesRadio, ok := session.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBytes)
+	bytesRadio, ok := memSession.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBytes)
 	if !ok || bytesRadio.Checked || bytesRadio.Selected {
 		t.Fatalf("B/s radio when NetUnitBits active = (%+v, ok=%v), want unchecked/unselected RoleRadio", bytesRadio, ok)
 	}
-	bitsRadio, ok := session.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBits)
+	bitsRadio, ok := memSession.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBits)
 	if !ok || !bitsRadio.Checked || !bitsRadio.Selected {
 		t.Fatalf("bps radio when NetUnitBits active = (%+v, ok=%v), want checked+selected RoleRadio", bitsRadio, ok)
 	}
+	for _, unitLabel := range []string{i18n.EN.NetUnitBytes, i18n.EN.NetUnitBits} {
+		h, locErr := memSession.Locate(unitLabel)
+		if locErr != nil {
+			t.Fatalf("Locate(%q): %v", unitLabel, locErr)
+		}
+		if h.Bounds.Width < 24 || h.Bounds.Height < 24 {
+			t.Fatalf("NetUnit pill %q size = %.1fx%.1f, want >= 24x24", unitLabel, h.Bounds.Width, h.Bounds.Height)
+		}
+	}
 	// Tab forward from Net tab -> NIC Select -> NetUnit toggle (must land on active "bps").
 	for range 2 {
-		if err := session.Keys("tab"); err != nil {
+		if err := memSession.Keys("tab"); err != nil {
 			t.Fatalf("Keys(tab) to NetUnit toggle: %v", err)
 		}
 	}
-	bitsRadio, _ = session.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBits)
+	bitsRadio, _ = memSession.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBits)
 	if !bitsRadio.Focused {
-		t.Fatalf("expected Tab into NetUnit toggle to land on active bps radio; focused tree:\n%s", strings.Join(session.Tree(""), "\n"))
+		t.Fatalf("expected Tab into NetUnit toggle to land on active bps radio; focused tree:\n%s", strings.Join(memSession.Tree(""), "\n"))
 	}
 	// Left arrow switches unit from bps -> B/s AND stays on TabNet (no tab leak!).
-	if err := session.Keys("left"); err != nil {
+	if err := memSession.Keys("left"); err != nil {
 		t.Fatalf("Keys(left) on NetUnit toggle: %v", err)
 	}
 	if p.Tab() != TabNet {
@@ -2287,36 +2353,77 @@ func TestPanelA11yCleanChartsRolesAndTabStops(t *testing.T) {
 		t.Fatalf("OnSelectNetUnit events = %v, want [bytes]", unitEvents)
 	}
 	// Right arrow switches unit back from B/s -> bps AND stays on TabNet.
-	if err := session.Keys("right"); err != nil {
+	if err := memSession.Keys("right"); err != nil {
 		t.Fatalf("Keys(right) on NetUnit toggle: %v", err)
 	}
 	if p.Tab() != TabNet || p.NetUnit() != model.NetUnitBits {
 		t.Fatalf("after Right arrow on NetUnit toggle: Tab=%v NetUnit=%v, want (TabNet, NetUnitBits)", p.Tab(), p.NetUnit())
 	}
 
+	// Verify pinned-offline "Switch to Auto" pillGhostButton target size >= 24x24px.
+	offlineSnap := snap
+	offlineSnap.Network.PinnedOffline = true
+	p.ApplyHistories(&offlineSnap, sampleHistories())
+	if err := memSession.Frame(); err != nil {
+		t.Fatalf("Frame(TabNet pinned offline): %v", err)
+	}
+	switchAutoHit, err := memSession.Locate(i18n.EN.NetSwitchToAuto)
+	if err != nil {
+		t.Fatalf("Locate(Switch to Auto): %v", err)
+	}
+	if switchAutoHit.Bounds.Width < 24 || switchAutoHit.Bounds.Height < 24 {
+		t.Fatalf("Switch to Auto pillGhostButton size = %.1fx%.1f, want >= 24x24", switchAutoHit.Bounds.Width, switchAutoHit.Bounds.Height)
+	}
+	p.ApplyHistories(&snap, sampleHistories())
+
 	// 4. VolumeRow on TabDisk: exposes RoleRadio + Checked/Selected on primary only,
-	// and clicking the already-primary volume never toggles it off.
+	// clicking the already-primary volume never toggles it off, and selecting a
+	// non-primary volume via keyboard Tab + Space invokes OnSelectPrimaryVolume.
 	p.SetTab(TabDisk)
-	if err := session.Frame(); err != nil {
+	if err := memSession.Frame(); err != nil {
 		t.Fatalf("Frame(TabDisk): %v", err)
 	}
-	primaryVol, ok := session.AccessByRole(gfx.RoleRadio, "/")
+	primaryVol, ok := memSession.AccessByRole(gfx.RoleRadio, "/")
 	if !ok || !primaryVol.Checked || !primaryVol.Selected {
 		t.Fatalf("primary volume radio = (%+v, ok=%v), want RoleRadio checked+selected", primaryVol, ok)
 	}
-	workVol, ok := session.AccessByRole(gfx.RoleRadio, "/Volumes/Work")
+	workVol, ok := memSession.AccessByRole(gfx.RoleRadio, "/Volumes/Work")
 	if !ok || workVol.Checked || workVol.Selected {
 		t.Fatalf("non-primary volume radio = (%+v, ok=%v), want RoleRadio unchecked/unselected", workVol, ok)
 	}
-	if err := session.ClickLabel("/"); err != nil {
+	if err := memSession.ClickLabel("/"); err != nil {
 		t.Fatalf("ClickLabel(/): %v", err)
 	}
-	primaryVol, ok = session.AccessByRole(gfx.RoleRadio, "/")
+	primaryVol, ok = memSession.AccessByRole(gfx.RoleRadio, "/")
 	if !ok || !primaryVol.Checked || !primaryVol.Selected {
 		t.Fatalf("after clicking already-primary volume, radio = (%+v, ok=%v), want still checked+selected", primaryVol, ok)
 	}
 	if len(volumeEvents) != 1 || volumeEvents[0] != "/" {
 		t.Fatalf("OnSelectPrimaryVolume events = %v, want [/]", volumeEvents)
+	}
+	// Keyboard Tab from "/" -> "/Volumes/Work" and activate with Space.
+	workHit, err := memSession.Locate("/Volumes/Work")
+	if err != nil {
+		t.Fatalf("Locate(/Volumes/Work): %v", err)
+	}
+	focusedWork := false
+	for range 10 {
+		if err := memSession.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to /Volumes/Work: %v", err)
+		}
+		if memSession.Snapshot().Focused == workHit.ID {
+			focusedWork = true
+			break
+		}
+	}
+	if !focusedWork {
+		t.Fatalf("could not focus /Volumes/Work via Tab; tree:\n%s", strings.Join(memSession.Tree(""), "\n"))
+	}
+	if err := memSession.Keys("space"); err != nil {
+		t.Fatalf("Keys(space) on /Volumes/Work: %v", err)
+	}
+	if len(volumeEvents) != 2 || volumeEvents[1] != "/Volumes/Work" {
+		t.Fatalf("OnSelectPrimaryVolume after keyboard Space on /Volumes/Work = %v, want [/ /Volumes/Work]", volumeEvents)
 	}
 
 	// 5. Verify CheckStrict and clean layout across all 6 tabs in Dark/Light & EN/ZH.
