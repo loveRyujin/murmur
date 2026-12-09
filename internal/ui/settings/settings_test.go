@@ -257,7 +257,7 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 			for _, wantText := range []string{
 				"Menu Bar & Tray Icon",
 				"Sampling",
-				"Desktop Widgets",
+				"Desktop Widget",
 				"General",
 			} {
 				if err := session.Expect("text", wantText); err != nil {
@@ -282,8 +282,8 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 				"Memory",
 				"Network",
 				"Disk",
-				"Lock Desktop Widgets (Click-Through)",
-				"Reset Positions",
+				"Lock Desktop Widget (Click-Through)",
+				"Reset Position",
 				"Launch at Login",
 			} {
 				if err := session.Expect("exists", control); err != nil {
@@ -473,19 +473,19 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Toggle Lock Desktop Widgets (Click-Through).
-	if err := session.ClickLabel("Lock Desktop Widgets (Click-Through)"); err != nil {
+	// Toggle Lock Desktop Widget (Click-Through).
+	if err := session.ClickLabel("Lock Desktop Widget (Click-Through)"); err != nil {
 		t.Fatalf("ClickLabel(Lock) failed: %v", err)
 	}
 	if !s.Config().WidgetsLocked || !lastCfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked did not toggle to true")
 	}
 
-	// Reset Positions clears saved coordinates while preserving Enabled flags
+	// Reset Position clears saved coordinates while preserving Enabled flags
 	// and fires OnChange before OnResetWidgetPositions.
 	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("ClickLabel(Reset Positions) failed: %v", err)
+	if err := session.ClickLabel("Reset Position"); err != nil {
+		t.Fatalf("ClickLabel(Reset Position) failed: %v", err)
 	}
 	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
 		t.Fatalf("reset callback order = %v, want [change reset]", events)
@@ -505,13 +505,13 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Clicking Reset Positions again when no widget has a saved position
+	// Clicking Reset Position again when no widget has a saved position
 	// must short-circuit without emitting spurious OnChange/OnResetWidgetPositions.
 	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("second ClickLabel(Reset Positions) failed: %v", err)
+	if err := session.ClickLabel("Reset Position"); err != nil {
+		t.Fatalf("second ClickLabel(Reset Position) failed: %v", err)
 	}
-	// Also verify Reset Positions works when ONLY WidgetPosition is set (no legacy per-widget positions).
+	// Also verify Reset Position works when ONLY WidgetPosition is set (no legacy per-widget positions).
 	onlySummaryPos := config.Default()
 	onlySummaryPos.WidgetPosition = config.WidgetPosition{X: 400, Y: 120, HasPosition: true}
 	s.SetConfig(onlySummaryPos)
@@ -519,8 +519,8 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		t.Fatalf("Frame() after SetConfig failed: %v", err)
 	}
 	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("ClickLabel(Reset Positions) with summary WidgetPosition failed: %v", err)
+	if err := session.ClickLabel("Reset Position"); err != nil {
+		t.Fatalf("ClickLabel(Reset Position) with summary WidgetPosition failed: %v", err)
 	}
 	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
 		t.Fatalf("summary-only reset callback order = %v, want [change reset]", events)
@@ -781,7 +781,7 @@ func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 	if err := session.Expect("state", "Disk", "checked"); err != nil {
 		t.Fatalf("expected Disk switch checked after SetConfig: %v", err)
 	}
-	if err := session.Expect("state", "Lock Desktop Widgets (Click-Through)", "checked"); err != nil {
+	if err := session.Expect("state", "Lock Desktop Widget (Click-Through)", "checked"); err != nil {
 		t.Fatalf("expected Lock switch checked after SetConfig: %v", err)
 	}
 	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
@@ -799,8 +799,8 @@ func TestNilCallbacksSafe(t *testing.T) {
 		"Concentric Rings",
 		"500ms",
 		"Network",
-		"Lock Desktop Widgets (Click-Through)",
-		"Reset Positions",
+		"Lock Desktop Widget (Click-Through)",
+		"Reset Position",
 		"Launch at Login",
 	} {
 		if err := session.ClickLabel(label); err != nil {
@@ -824,7 +824,7 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("EN layout check failed: %v", err)
 	}
-	for _, want := range []string{"Language", "Follow System", "简体中文", "English"} {
+	for _, want := range []string{"Language", "System", "简体中文", "English"} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("EN missing %q: %v", want, err)
 		}
@@ -1065,7 +1065,7 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("EN layout check failed: %v", err)
 	}
-	for _, want := range []string{"Theme", "System", "Dark", "Light", "Language", "Follow System"} {
+	for _, want := range []string{"Theme", "System", "Dark", "Light", "Language"} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("EN missing %q: %v", want, err)
 		}

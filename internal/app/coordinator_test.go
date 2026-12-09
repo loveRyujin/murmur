@@ -2038,8 +2038,8 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 	}
 	summaryWin.triggerWake()
 
-	// 3. Toggle Lock Desktop Widgets (Click-Through) ON via Settings.
-	if posts := clickAndDrain("Lock Desktop Widgets (Click-Through)"); posts != 1 {
+	// 3. Toggle Lock Desktop Widget (Click-Through) ON via Settings.
+	if posts := clickAndDrain("Lock Desktop Widget (Click-Through)"); posts != 1 {
 		t.Fatalf("ClickLabel(Lock) drained %d posts, want 1", posts)
 	}
 	if !coord.Widgets().Locked() {
@@ -2049,20 +2049,20 @@ func TestCoordinator_SettingsCallbacksDeferWidgetWindowOpsOutOfPaint(t *testing.
 		t.Fatal("expected deferred Platform.SetClickThrough calls after lock toggle")
 	}
 
-	// 4. Drag summary widget to create a saved position, then click Reset Positions.
+	// 4. Drag summary widget to create a saved position, then click Reset Position.
 	summaryWin.triggerFrameChange(gfx.Rect{X: 380, Y: 210, Width: theme.SummaryCardWidth, Height: 174})
 	if err := session.Frame(); err != nil {
 		t.Fatalf("session.Frame() before reset: %v", err)
 	}
 	opensBeforeReset := rt.countWindowsByTitle(widget.TitleSummary)
-	if posts := clickAndDrain("Reset Positions"); posts != 1 {
-		t.Fatalf("ClickLabel(Reset Positions) drained %d posts, want 1", posts)
+	if posts := clickAndDrain("Reset Position"); posts != 1 {
+		t.Fatalf("ClickLabel(Reset Position) drained %d posts, want 1", posts)
 	}
 	if got := rt.countWindowsByTitle(widget.TitleSummary); got != opensBeforeReset+1 {
-		t.Fatalf("summary reopen count after Reset Positions = %d, want +1", got-opensBeforeReset)
+		t.Fatalf("summary reopen count after Reset Position = %d, want +1", got-opensBeforeReset)
 	}
 	if p := coord.Config().WidgetPosition; p.HasPosition || p.X != 0 || p.Y != 0 {
-		t.Fatalf("summary saved position after Reset Positions = %+v, want cleared", p)
+		t.Fatalf("summary saved position after Reset Position = %+v, want cleared", p)
 	}
 
 	if len(violations) != 0 {

@@ -106,6 +106,7 @@ type Settings struct {
 	windowControlsFn   func() app.WindowControlsStyle
 	intervalCaption    string
 	intervalCaptionMS  int
+	langAutoHitLabel   string
 	availableAdapters  []string
 	adapterChoices     []string
 	availableVolumes   []string
@@ -114,6 +115,7 @@ type Settings struct {
 	gpuChoices         []string
 	selectionLabelFn   func(string) string
 	gpuLabelFn         func(string) string
+	languageHitLabelFn func(model.Language) string
 	autoStartSupported bool
 	autoStartStatus    string
 	autoStartIsError   bool
@@ -139,11 +141,13 @@ func New(initial config.Config, cb Callbacks) *Settings {
 	s.windowControlsFn = s.windowControlsStyle
 	s.selectionLabelFn = s.formatSelectionLabel
 	s.gpuLabelFn = s.formatGPULabel
+	s.languageHitLabelFn = s.languageHitLabel
 	s.syncWidgetEnabledFromConfig()
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
+	s.refreshCatalogLabels()
 	return s
 }
 
@@ -183,6 +187,7 @@ func (s *Settings) SetCatalog(cat *i18n.Catalog) {
 	}
 	s.cat = cat
 	s.refreshIntervalCaption()
+	s.refreshCatalogLabels()
 	s.invalidate()
 }
 
@@ -502,6 +507,18 @@ func (s *Settings) syncWidgetEnabledFromConfig() {
 func (s *Settings) refreshIntervalCaption() {
 	s.intervalCaptionMS = s.cfg.SampleIntervalMS
 	s.intervalCaption = formatSampleIntervalCaption(s.catalog(), s.cfg.SampleIntervalMS)
+}
+
+func (s *Settings) refreshCatalogLabels() {
+	cat := s.catalog()
+	s.langAutoHitLabel = cat.SettingsLanguageLabel + ": " + cat.LangAutoLabel
+}
+
+func (s *Settings) languageHitLabel(lang model.Language) string {
+	if lang == model.LangAuto {
+		return s.langAutoHitLabel
+	}
+	return s.catalog().LanguageLabel(lang)
 }
 
 func (s *Settings) sampleIntervalCaptionText() string {
@@ -837,9 +854,8 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevTheme := s.cfg.Theme
-				changed := ui.Choice(c.Key("theme"), &s.cfg.Theme, themeChoices, cat.ThemeModeLabel).
-					Changed()
-				if changed || s.cfg.Theme != prevTheme {
+				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, cat.ThemeModeLabel, cat.ThemeModeLabel)
+				if s.cfg.Theme != prevTheme {
 					s.notifyChange()
 				}
 			})
@@ -851,9 +867,8 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevLang := s.cfg.Language
-				changed := ui.Choice(c.Key("language"), &s.cfg.Language, languageChoices, cat.LanguageLabel).
-					Changed()
-				if changed || s.cfg.Language != prevLang {
+				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, cat.LanguageLabel, s.languageHitLabelFn)
+				if s.cfg.Language != prevLang {
 					s.notifyChange()
 				}
 			})
@@ -899,6 +914,44 @@ func (s *Settings) renderGroup(c ui.C, padY float32, body func()) {
 
 func (s *Settings) renderHairline(c ui.C) {
 	ui.Container(c).FillWidth().Height(1).Background(s.pal.HairlineDivider)
+}
+
+func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, textLabel, hitLabel func(T) string) {
+	ui.Row(c).
+		Height(theme.ControlHeight).
+		Pad(2).
+		Gap(2).
+		Radius(theme.ControlRadius).
+		Background(pal.SegTrackBg).
+		Border(theme.BorderWidth, pal.BorderSubtle).
+		FocusGroup(ui.FocusHorizontal).
+		Children(func() {
+			for i, opt := range choices {
+				active := *value == opt
+				btn := ui.RadioBase(c.KeyInt(i), value, opt, hitLabel(opt)).
+					FillHeight().
+					PadX(theme.ControlPaddingX).
+					Radius(theme.ControlRadius - 2).
+					Justify(ui.Center).
+					Items(ui.Center)
+				if active {
+					btn = btn.Background(pal.SegActiveBg)
+				} else {
+					btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
+						Pressed(ui.Look{}.Background(pal.PressedBg))
+				}
+				btn.Children(func() {
+					txt := ui.Text(c, textLabel(opt)).
+						FontSize(theme.BodyFontSize).
+						Weight(gfx.WeightMedium)
+					if active {
+						txt.Color(pal.SegActiveText)
+					} else {
+						txt.Color(pal.TextSecondary)
+					}
+				})
+			}
+		})
 }
 
 func appColor(c gfx.Color) app.Color {
