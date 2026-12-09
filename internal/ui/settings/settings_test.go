@@ -1967,3 +1967,111 @@ func TestSettingsWarmPaintZeroAllocs(t *testing.T) {
 		t.Fatalf("warm Settings paint with active auto-start alert allocated %.2f allocs/op, want 0", allocs)
 	}
 }
+
+func TestHeadlessTrayPreviewCardsKeyboardAndViewportFit(t *testing.T) {
+	t.Parallel()
+
+	initial := config.Default()
+	initial.TrayStyle = model.StyleTextLoad
+	var changes []config.Config
+	s := New(initial, Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// Verify all 4 representative 32x32 tray preview bitmaps loaded with distinct IDs.
+	for i, bmp := range s.trayPreviews {
+		wantID := settingsTrayPreviewBaseID + uint64(i)
+		if bmp.Width != 32 || bmp.Height != 32 || len(bmp.Pix) != 32*32*4 || bmp.ID != wantID {
+			t.Fatalf("trayPreviews[%d] = (size=%dx%d pix=%d id=0x%x), want 32x32 pix=4096 id=0x%x",
+				i, bmp.Width, bmp.Height, len(bmp.Pix), bmp.ID, wantID)
+		}
+	}
+
+	// Verify all 4 tray style preview cards expose RoleRadio with accurate Checked/Selected state.
+	for _, style := range trayStyleChoices {
+		label := i18n.EN.TrayStyleLabel(style)
+		node, ok := session.AccessByRole(gfx.RoleRadio, label)
+		if !ok {
+			t.Fatalf("tray style card %q missing RoleRadio access node", label)
+		}
+		wantChecked := style == model.StyleTextLoad
+		if node.Checked != wantChecked || node.Selected != wantChecked {
+			t.Fatalf("tray style card %q Checked=%v Selected=%v, want %v", label, node.Checked, node.Selected, wantChecked)
+		}
+	}
+
+	// First Tab enters tray style strip directly on the selected card (CPU / Memory %), not Dual Bars.
+	selectedHit, err := session.Locate(i18n.EN.TrayStyleLabel(model.StyleTextLoad))
+	if err != nil {
+		t.Fatalf("Locate(StyleTextLoad): %v", err)
+	}
+	if err := session.Keys("tab"); err != nil {
+		t.Fatalf("Keys(tab) into tray preview strip: %v", err)
+	}
+	if session.Snapshot().Focused != selectedHit.ID {
+		t.Fatalf("initial Tab focused %v, want selected StyleTextLoad (%v)", session.Snapshot().Focused, selectedHit.ID)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("initial Tab into tray preview strip emitted %d spurious changes", len(changes))
+	}
+
+	// Right arrow moves StyleTextLoad -> StyleTextNet; Left arrow moves StyleTextNet -> StyleTextLoad -> StyleRing.
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Keys(right) on tray preview strip: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleTextNet || len(changes) != 1 || changes[0].TrayStyle != model.StyleTextNet {
+		t.Fatalf("after Right: TrayStyle=%v changes=%d, want (StyleTextNet, 1)", s.Config().TrayStyle, len(changes))
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left)(1) on tray preview strip: %v", err)
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left)(2) on tray preview strip: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleRing || len(changes) != 3 || changes[2].TrayStyle != model.StyleRing {
+		t.Fatalf("after 2x Left: TrayStyle=%v changes=%d, want (StyleRing, 3)", s.Config().TrayStyle, len(changes))
+	}
+
+	// External SetConfig while focused must not cause a spurious selection jump on next Frame.
+	ext := s.Config()
+	ext.TrayStyle = model.StyleBars
+	s.SetConfig(ext)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after external SetConfig: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleBars || len(changes) != 3 {
+		t.Fatalf("external SetConfig jumped back: TrayStyle=%v changes=%d, want (StyleBars, 3)", s.Config().TrayStyle, len(changes))
+	}
+
+	// Verify the full 36px autostart-status live region fits Y + H <= 740 in EN & ZH
+	// under Dark & Light and ReferenceText false & true.
+	for _, dark := range []bool{true, false} {
+		for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+			for _, refText := range []bool{false, true} {
+				vs := New(config.Default(), Callbacks{})
+				vs.SetDark(dark)
+				vs.SetCatalog(cat)
+				vs.SetAutoStartSupported(false)
+				vSess := openHeadlessSettings(t, vs, headless.Options{Strict: true, ReferenceText: refText})
+				if err := vSess.CheckStrict(); err != nil {
+					t.Fatalf("CheckStrict(dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				if err := vSess.Expect("layout", "clean"); err != nil {
+					t.Fatalf("layout clean(dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				liveHit, err := vSess.Locate(cat.SettingsAutoStartStatusLabel)
+				if err != nil {
+					t.Fatalf("Locate(autostart-status dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				bottom := liveHit.Bounds.Y + liveHit.Bounds.Height
+				if bottom > float32(theme.SettingsHeight) {
+					t.Fatalf("autostart-status live region (dark=%v lang=%s ref=%v) bottom=%.1f > %d (bounds=%+v)",
+						dark, cat.Code, refText, bottom, theme.SettingsHeight, liveHit.Bounds)
+				}
+			}
+		}
+	}
+}

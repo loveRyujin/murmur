@@ -45,6 +45,7 @@ var (
 	widgetPositionChoices = []string{"default", "top_left", "top_right", "bottom_left", "bottom_right"}
 	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetGPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
 	themeChoices          = []model.ThemeMode{model.ThemeAuto, model.ThemeDark, model.ThemeLight}
+	themeChoiceIcons      = []gfx.Icon{theme.IconMonitor, theme.IconMoon, theme.IconSun}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
 )
 
@@ -109,11 +110,13 @@ type Settings struct {
 	iconsLoaded           bool
 	windowIcon            app.WindowIcon
 	iconBitmap            gfx.Bitmap
+	trayPreviews          [len(trayStyleChoices)]gfx.Bitmap
 	borderColorFn         func() app.Color
 	windowControlsFn      func() app.WindowControlsStyle
 	intervalCaption       string
 	intervalCaptionMS     int
 	langAutoHitLabel      string
+	trayStyleFocusIdx     int
 	themeFocusIdx         int
 	langFocusIdx          int
 	availableAdapters     []string
@@ -148,6 +151,7 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		pal:                pal,
 		theme:              theme.OpaqueThemeFor(pal),
 		cat:                i18n.EN,
+		trayStyleFocusIdx:  -1,
 		themeFocusIdx:      -1,
 		langFocusIdx:       -1,
 		autoStartSupported: platform.AutoStartSupported(),
@@ -235,6 +239,7 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
+	s.trayStyleFocusIdx = -1
 	s.themeFocusIdx = -1
 	s.langFocusIdx = -1
 	s.clearAutoStartError()
@@ -470,6 +475,7 @@ func (s *Settings) ensureIconsLoaded() {
 		return
 	}
 	s.windowIcon, s.iconBitmap = loadSettingsIcons()
+	s.trayPreviews = loadTrayPreviewBitmaps()
 	s.iconsLoaded = true
 }
 
@@ -727,14 +733,16 @@ func (s *Settings) resetWidgetPositions() {
 }
 
 const (
-	settingsPadX       float32 = 18
-	settingsPadY       float32 = 4
-	settingsSectionGap float32 = 8
-	settingsLabelGap   float32 = 3
-	settingsGroupPadX  float32 = 14
-	settingsGroupPadY  float32 = 2
-	settingsRowPadY    float32 = 0
-	sectionLabelSize   float32 = 12
+	settingsPadX         float32 = 18
+	settingsPadY         float32 = 4
+	settingsSectionGap   float32 = 8
+	settingsLabelGap     float32 = 3
+	settingsGroupPadX    float32 = 14
+	settingsGroupPadY    float32 = 2
+	trayPreviewGroupPadY float32 = 5
+	trayPreviewPadY      float32 = 5
+	settingsRowPadY      float32 = 0
+	sectionLabelSize     float32 = 12
 )
 
 func (s *Settings) view(c ui.C) {
@@ -784,7 +792,7 @@ func (s *Settings) renderTitlebar(c ui.C) {
 func (s *Settings) renderNetworkDiskSection(c ui.C) {
 	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, cat.SettingsSectionNetworkDisk, nil)
+		s.renderSectionHeader(c, theme.IconNetwork, s.pal.AccentDownload, cat.SettingsSectionNetworkDisk, nil)
 
 		s.renderGroup(c, settingsGroupPadY, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
@@ -855,12 +863,26 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 	})
 }
 
-func (s *Settings) renderSectionHeader(c ui.C, title string, trailing func()) {
+func (s *Settings) renderSectionHeader(c ui.C, icon gfx.Icon, accent gfx.Color, title string, trailing func()) {
 	ui.Row(c).FillWidth().PadX(6).Justify(ui.Between).Items(ui.Center).Gap(theme.ItemGap).Children(func() {
-		ui.Text(c, title).
-			FontSize(sectionLabelSize).
-			Bold().
-			Color(s.pal.TextSecondary)
+		ui.Row(c).Items(ui.Center).Gap(6).Children(func() {
+			ui.Row(c).
+				Size(18, 18).
+				Radius(5).
+				Background(s.pal.IconBadgeBg(accent)).
+				Items(ui.Center).
+				Justify(ui.Center).
+				Shrink(0).
+				Children(func() {
+					ui.Icon(c, icon).
+						Size(11, 11).
+						Color(accent)
+				})
+			ui.Text(c, title).
+				FontSize(sectionLabelSize).
+				Bold().
+				Color(s.pal.TextSecondary)
+		})
 		if trailing != nil {
 			trailing()
 		}
@@ -870,24 +892,94 @@ func (s *Settings) renderSectionHeader(c ui.C, title string, trailing func()) {
 func (s *Settings) renderTrayStyleSection(c ui.C) {
 	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, cat.SettingsSectionTray, func() {
+		s.renderSectionHeader(c, theme.IconTray, s.pal.LoadNormal, cat.SettingsSectionTray, func() {
 			ui.Text(c, cat.SettingsLiveApplyHint).
 				FontSize(theme.CaptionFontSize).
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, settingsGroupPadY, func() {
+		s.renderGroup(c, trayPreviewGroupPadY, func() {
 			prevStyle := s.cfg.TrayStyle
-			ui.RadioGroup(c).FillWidth().Gap(2).Children(func() {
-				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-					s.renderTrayStyleRadio(c, trayStyleChoices[0])
-					s.renderTrayStyleRadio(c, trayStyleChoices[1])
+			focusedIdx := -1
+			ui.Row(c).
+				FillWidth().
+				Gap(6).
+				FocusGroup(ui.FocusHorizontal).
+				Children(func() {
+					var boxes [len(trayStyleChoices)]ui.Box
+					hasSelected := false
+					for i, style := range trayStyleChoices {
+						label := cat.TrayStyleLabel(style)
+						btn := ui.RadioBase(c.Key(style.String()), &s.cfg.TrayStyle, style, label).
+							Basis(0).
+							Grow(1).
+							PadX(4).
+							PadY(trayPreviewPadY).
+							Radius(9).
+							Items(ui.Center).
+							Justify(ui.Center).
+							Focus(ui.Look{}.Ring(2, s.pal.LoadNormal))
+						boxes[i] = btn
+						if btn.State().Focused {
+							focusedIdx = i
+							if s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
+								s.cfg.TrayStyle = style
+							}
+							s.trayStyleFocusIdx = i
+						}
+						active := s.cfg.TrayStyle == style
+						if active {
+							hasSelected = true
+							btn = btn.
+								Border(1.5, s.pal.LoadNormal).
+								Background(s.pal.IconBadgeBg(s.pal.LoadNormal)).
+								Shadow(gfx.ShadowXS)
+						} else {
+							btn = btn.
+								Border(theme.BorderWidth, s.pal.BorderSubtle).
+								Background(s.pal.SegHoverBg).
+								Hover(ui.Look{}.Background(s.pal.CardHoverBackground).Border(s.pal.BorderStrong)).
+								Pressed(ui.Look{}.Background(s.pal.PressedBg).Border(s.pal.BorderStrong))
+						}
+						preview := s.trayPreviews[i]
+						btn.Children(func() {
+							ui.Column(c).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(4).Children(func() {
+								if preview.Width > 0 && len(preview.Pix) > 0 {
+									ui.Image(c, preview).
+										Size(24, 24).
+										Radius(5).
+										Shrink(0)
+								}
+								txt := ui.Text(c, label).
+									FillWidth().
+									FontSize(theme.CaptionFontSize).
+									TextCenter().
+									Ellipsis()
+								if active {
+									txt.Bold().Color(s.pal.TextPrimary)
+								} else {
+									txt.Color(s.pal.TextSecondary)
+								}
+							})
+						})
+					}
+					if focusedIdx < 0 && hasSelected {
+						for i, style := range trayStyleChoices {
+							if s.cfg.TrayStyle == style {
+								continue
+							}
+							label := cat.TrayStyleLabel(style)
+							boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
+								Role:    gfx.RoleRadio,
+								Value:   label,
+								SkipTab: true,
+							})
+						}
+					}
 				})
-				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
-					s.renderTrayStyleRadio(c, trayStyleChoices[2])
-					s.renderTrayStyleRadio(c, trayStyleChoices[3])
-				})
-			})
+			if focusedIdx < 0 {
+				s.trayStyleFocusIdx = -1
+			}
 			if s.cfg.TrayStyle != prevStyle {
 				s.notifyChange()
 			}
@@ -895,16 +987,10 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 	})
 }
 
-func (s *Settings) renderTrayStyleRadio(c ui.C, style model.TrayStyle) {
-	ui.Row(c).Basis(0).Grow(1).Children(func() {
-		ui.Radio(c.Key(style.String()), &s.cfg.TrayStyle, style, s.catalog().TrayStyleLabel(style))
-	})
-}
-
 func (s *Settings) renderSampleIntervalSection(c ui.C) {
 	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, cat.SettingsSectionSampling, func() {
+		s.renderSectionHeader(c, theme.IconPulse, s.pal.AccentMemory, cat.SettingsSectionSampling, func() {
 			ui.Text(c, s.sampleIntervalCaptionText()).
 				FontSize(theme.CaptionFontSize).
 				Mono().
@@ -928,7 +1014,7 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 	cat := s.catalog()
 	widgetSubDisabled := !s.cfg.WidgetVisible
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, cat.SettingsSectionWidgets, func() {
+		s.renderSectionHeader(c, theme.IconWidget, s.pal.AccentGPU, cat.SettingsSectionWidgets, func() {
 			if ui.Button(c, cat.SettingsResetPositions).Small().Outline().Disabled(!s.hasSavedWidgetPosition()).Clicked() {
 				s.resetWidgetPositions()
 			}
@@ -1024,7 +1110,7 @@ func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
 func (s *Settings) renderGeneralSection(c ui.C) {
 	cat := s.catalog()
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
-		s.renderSectionHeader(c, cat.SettingsSectionGeneral, nil)
+		s.renderSectionHeader(c, theme.IconSliders, s.pal.AccentDisk, cat.SettingsSectionGeneral, nil)
 
 		s.renderGroup(c, settingsGroupPadY, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
@@ -1034,7 +1120,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevTheme := s.cfg.Theme
-				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, cat.ThemeModeLabel, cat.ThemeModeLabel, &s.themeFocusIdx)
+				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, themeChoiceIcons, cat.ThemeModeLabel, cat.ThemeModeLabel, &s.themeFocusIdx)
 				if s.cfg.Theme != prevTheme {
 					s.notifyChange()
 				}
@@ -1047,7 +1133,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevLang := s.cfg.Language
-				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, cat.LanguageLabel, s.languageHitLabelFn, &s.langFocusIdx)
+				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, nil, cat.LanguageLabel, s.languageHitLabelFn, &s.langFocusIdx)
 				if s.cfg.Language != prevLang {
 					s.notifyChange()
 				}
@@ -1110,6 +1196,7 @@ func (s *Settings) renderGroup(c ui.C, padY float32, body func()) {
 		Background(s.pal.CardBackgroundSolid).
 		Radius(theme.SettingsGroupRadius).
 		Border(theme.BorderWidth, s.pal.BorderSubtle).
+		Shadow(gfx.ShadowXS).
 		PadX(settingsGroupPadX).
 		PadY(padY).
 		Children(body)
@@ -1119,7 +1206,7 @@ func (s *Settings) renderHairline(c ui.C) {
 	ui.Container(c).FillWidth().Height(1).Background(s.pal.HairlineDivider)
 }
 
-func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, textLabel, hitLabel func(T) string, lastFocusedIdx *int) {
+func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, icons []gfx.Icon, textLabel, hitLabel func(T) string, lastFocusedIdx *int) {
 	focusedIdx := -1
 	focusRing := pal.LoadNormal
 	ui.Row(c).
@@ -1157,20 +1244,36 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 				active := *value == opt
 				if active {
 					hasSelected = true
-					btn = btn.Background(pal.SegActiveBg)
+					btn = btn.
+						Gradient(ui.ToBottom, pal.SegActiveSheenTop, pal.SegActiveSheenBottom).
+						Shadow(gfx.ShadowXS)
 				} else {
 					btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
 						Pressed(ui.Look{}.Background(pal.PressedBg))
 				}
+				textCol := pal.TextSecondary
+				if active {
+					textCol = pal.SegActiveText
+				}
+				hasIcon := i < len(icons) && icons[i].ViewBox > 0
 				btn.Children(func() {
-					txt := ui.Text(c, textLabel(opt)).
-						FontSize(theme.BodyFontSize).
-						Weight(gfx.WeightMedium)
-					if active {
-						txt.Color(pal.SegActiveText)
-					} else {
-						txt.Color(pal.TextSecondary)
+					if hasIcon {
+						ui.Row(c).Items(ui.Center).Gap(5).Children(func() {
+							ui.Icon(c, icons[i]).
+								Size(12, 12).
+								Color(textCol).
+								Shrink(0)
+							ui.Text(c, textLabel(opt)).
+								FontSize(theme.BodyFontSize).
+								Weight(gfx.WeightMedium).
+								Color(textCol)
+						})
+						return
 					}
+					ui.Text(c, textLabel(opt)).
+						FontSize(theme.BodyFontSize).
+						Weight(gfx.WeightMedium).
+						Color(textCol)
 				})
 			}
 			if focusedIdx < 0 && hasSelected {
