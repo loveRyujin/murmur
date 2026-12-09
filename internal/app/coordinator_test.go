@@ -2536,3 +2536,113 @@ func TestCoordinatorPanelEscapeClosesAsyncAndRespectsNoTray(t *testing.T) {
 		}
 	})
 }
+
+func TestCoordinator_SnapWidgetCornerDefersOutOfPaintAndPreservesAutoStartError(t *testing.T) {
+	t.Parallel()
+
+	autoStart := &fakeAutoStart{
+		supported: true,
+		enabled:   false,
+		setErr:    errors.New("registry access denied"),
+	}
+	var savedConfigs []config.Config
+	var saveMu sync.Mutex
+
+	initial := config.Default()
+	// Include a legacy per-widget position to verify corner snap normalizes/clears it.
+	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 99, Y: 88, HasPosition: true}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig: func() (config.Config, error) { return initial, nil },
+		SaveConfig: func(cfg config.Config) error {
+			saveMu.Lock()
+			savedConfigs = append(savedConfigs, cfg.Clone())
+			saveMu.Unlock()
+			return nil
+		},
+		AutoStart:            autoStart,
+		PositionDebounce:     -1,
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Open headless Settings session wired to coord.Settings().
+	inv := new(vivaapp.Invalidator)
+	settingsCfg := coord.Settings().WindowConfig(inv, nil, nil)
+	session, err := headless.Open(settingsCfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open(settings): %v", err)
+	}
+	t.Cleanup(session.Close)
+
+	// Trigger AutoStart error banner so we verify corner snap preserves it.
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("ClickLabel(Launch at Login): %v", err)
+	}
+	if got := coord.Settings().AutoStartError(); got != "registry access denied" {
+		t.Fatalf("AutoStartError() = %q, want %q", got, "registry access denied")
+	}
+
+	summaryBefore := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryBefore == nil {
+		t.Fatal("summary widget window missing")
+	}
+
+	// Select "Bottom-Right" from Position dropdown inside Settings Page.View.
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("ClickLabel(Position): %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("ClickLabel(Bottom-Right): %v", err)
+	}
+
+	// Strict Viva discipline: widget window must NOT be closed/reopened synchronously inside Page.View.
+	if summaryBefore.Closed() {
+		t.Fatal("Position corner snap mutated/closed widget window synchronously inside Page.View")
+	}
+
+	// Drain posted widget op -> widget closes & reopens at corner, config updates & persists,
+	// legacy per-widget coords cleared, Settings keeps corner label AND preserves AutoStartError.
+	if got := rt.drainPosts(); got == 0 {
+		t.Fatal("expected corner snap to schedule deferred widget op via Runtime.Post")
+	}
+	if !summaryBefore.Closed() {
+		t.Fatal("deferred corner snap did not close previous summary widget window")
+	}
+	summaryAfter := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryAfter == nil || summaryAfter == summaryBefore || summaryAfter.Closed() {
+		t.Fatal("deferred corner snap did not reopen summary widget window")
+	}
+	gotCfg := coord.Config()
+	if !gotCfg.WidgetPosition.HasPosition {
+		t.Fatalf("coord.Config().WidgetPosition = %+v, want HasPosition=true", gotCfg.WidgetPosition)
+	}
+	if legacy := gotCfg.Widgets[model.WidgetCPU]; legacy.HasPosition || legacy.X != 0 || legacy.Y != 0 {
+		t.Fatalf("legacy per-widget position not cleared after corner snap: %+v", legacy)
+	}
+	if got := coord.Settings().AutoStartError(); got != "registry access denied" {
+		t.Fatalf("AutoStartError() cleared by corner snap: got %q", got)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("session.Frame() after corner snap: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("Settings Position select did not retain Bottom-Right label: %v", err)
+	}
+
+	// Flush async saver and verify persisted config contains the snapped position.
+	if err := coord.FlushConfig(context.Background()); err != nil {
+		t.Fatalf("FlushConfig: %v", err)
+	}
+	saveMu.Lock()
+	lastSaved := savedConfigs[len(savedConfigs)-1]
+	saveMu.Unlock()
+	if lastSaved.WidgetPosition != gotCfg.WidgetPosition {
+		t.Fatalf("persisted WidgetPosition = %+v, want %+v", lastSaved.WidgetPosition, gotCfg.WidgetPosition)
+	}
+}

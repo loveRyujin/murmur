@@ -42,6 +42,7 @@ var (
 	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
 	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
 	widgetLayoutChoices   = []model.WidgetLayout{model.WidgetLayoutCard, model.WidgetLayoutBar}
+	widgetPositionChoices = []string{"default", "top_left", "top_right", "bottom_left", "bottom_right"}
 	widgetChoices         = [5]model.WidgetID{model.WidgetCPU, model.WidgetGPU, model.WidgetMemory, model.WidgetNetwork, model.WidgetDisk}
 	themeChoices          = []model.ThemeMode{model.ThemeAuto, model.ThemeDark, model.ThemeLight}
 	languageChoices       = []model.Language{model.LangAuto, model.LangZH, model.LangEN}
@@ -77,6 +78,12 @@ type Callbacks struct {
 	// configuration through OnChange. It MUST NOT block or synchronously
 	// close/reopen native windows (defer via app.Application.Post).
 	OnResetWidgetPositions func()
+
+	// OnSnapWidgetCorner runs synchronously inside Viva's Page.View pass when
+	// the user selects a screen corner preset from the desktop widget Position
+	// selector. Implementations MUST NOT block or synchronously close/reopen
+	// native widget windows (defer via app.Application.Post).
+	OnSnapWidgetCorner func(model.WidgetCorner)
 
 	// OnToggleAutoStart runs synchronously inside Viva's Page.View pass when the
 	// user toggles "Launch at Login". Implementations MUST remain fast,
@@ -117,9 +124,12 @@ type Settings struct {
 	gpuChoices         []string
 	selectionLabelFn   func(string) string
 	gpuLabelFn         func(string) string
+	widgetPosLabelFn   func(string) string
+	widgetPosPreset    string
 	languageHitLabelFn func(model.Language) string
 	autoStartSupported bool
 	autoStartStatus    string
+	autoStartAlertText string
 	autoStartIsError   bool
 }
 
@@ -145,8 +155,10 @@ func New(initial config.Config, cb Callbacks) *Settings {
 	s.windowControlsFn = s.windowControlsStyle
 	s.selectionLabelFn = s.formatSelectionLabel
 	s.gpuLabelFn = s.formatGPULabel
+	s.widgetPosLabelFn = s.formatWidgetPositionLabel
 	s.languageHitLabelFn = s.languageHitLabel
 	s.syncWidgetEnabledFromConfig()
+	s.syncWidgetPosPresetFromConfig(true)
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
@@ -214,8 +226,10 @@ func (s *Settings) Config() config.Config {
 func (s *Settings) SetConfig(cfg config.Config) {
 	next := cfg.Clone()
 	next.Normalize()
+	posChanged := s.cfg.WidgetPosition != next.WidgetPosition
 	s.cfg = next
 	s.syncWidgetEnabledFromConfig()
+	s.syncWidgetPosPresetFromConfig(posChanged)
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
@@ -223,6 +237,7 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.themeFocusIdx = -1
 	s.langFocusIdx = -1
 	s.autoStartStatus = ""
+	s.autoStartAlertText = ""
 	s.autoStartIsError = false
 	s.invalidate()
 }
@@ -234,10 +249,43 @@ func (s *Settings) SetConfig(cfg config.Config) {
 func (s *Settings) SetWidgetPosition(pos config.WidgetPosition) {
 	pos.X = min(max(pos.X, config.MinWidgetCoord), config.MaxWidgetCoord)
 	pos.Y = min(max(pos.Y, config.MinWidgetCoord), config.MaxWidgetCoord)
-	if s.cfg.WidgetPosition == pos {
+	nextPreset := ""
+	if !pos.HasPosition && !s.hasLegacyWidgetPosition() {
+		nextPreset = "default"
+	}
+	if s.cfg.WidgetPosition == pos && s.widgetPosPreset == nextPreset {
 		return
 	}
 	s.cfg.WidgetPosition = pos
+	s.widgetPosPreset = nextPreset
+	s.invalidate()
+}
+
+// SetWidgetPositionForCorner updates the working configuration's saved summary
+// widget position after snapping to corner without clearing an active
+// auto-start error banner, keeping the selected corner label reflected in the
+// Position selector.
+func (s *Settings) SetWidgetPositionForCorner(pos config.WidgetPosition, corner model.WidgetCorner) {
+	pos.X = min(max(pos.X, config.MinWidgetCoord), config.MaxWidgetCoord)
+	pos.Y = min(max(pos.Y, config.MinWidgetCoord), config.MaxWidgetCoord)
+	for _, id := range widgetChoices {
+		placement := s.cfg.Widgets[id]
+		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
+			placement.X = 0
+			placement.Y = 0
+			placement.HasPosition = false
+			s.cfg.Widgets[id] = placement
+		}
+	}
+	s.cfg.WidgetPosition = pos
+	switch {
+	case corner.Valid() && pos.HasPosition:
+		s.widgetPosPreset = corner.String()
+	case !s.hasSavedWidgetPosition():
+		s.widgetPosPreset = "default"
+	default:
+		s.widgetPosPreset = ""
+	}
 	s.invalidate()
 }
 
@@ -397,6 +445,7 @@ func buildSelectionChoices(available []string, current string) []string {
 func (s *Settings) SetAutoStart(enabled bool) {
 	s.cfg.AutoStart = enabled
 	s.autoStartStatus = ""
+	s.autoStartAlertText = ""
 	s.autoStartIsError = false
 	s.invalidate()
 }
@@ -518,7 +567,70 @@ func (s *Settings) refreshIntervalCaption() {
 
 func (s *Settings) refreshCatalogLabels() {
 	cat := s.catalog()
-	s.langAutoHitLabel = cat.SettingsLanguageLabel + ": " + cat.LangAutoLabel
+	s.langAutoHitLabel = cat.SettingsLanguageAutoHit
+	s.refreshAutoStartAlertText()
+}
+
+func (s *Settings) refreshAutoStartAlertText() {
+	if !s.autoStartIsError || s.autoStartStatus == "" {
+		s.autoStartAlertText = ""
+		return
+	}
+	cat := s.catalog()
+	s.autoStartAlertText = cat.SettingsAutoStartErrorPrefix + " (" + s.autoStartStatus + "). " + cat.SettingsAutoStartErrorRecovery
+}
+
+func (s *Settings) formatWidgetPositionLabel(preset string) string {
+	cat := s.catalog()
+	switch preset {
+	case "default":
+		return cat.WidgetPositionDefault
+	case "top_left":
+		return cat.WidgetCornerTopLeft
+	case "top_right":
+		return cat.WidgetCornerTopRight
+	case "bottom_left":
+		return cat.WidgetCornerBottomLeft
+	case "bottom_right":
+		return cat.WidgetCornerBottomRight
+	default:
+		return cat.WidgetPositionCustom
+	}
+}
+
+func widgetCornerForPreset(preset string) (model.WidgetCorner, bool) {
+	switch preset {
+	case "top_left":
+		return model.WidgetCornerTopLeft, true
+	case "top_right":
+		return model.WidgetCornerTopRight, true
+	case "bottom_left":
+		return model.WidgetCornerBottomLeft, true
+	case "bottom_right":
+		return model.WidgetCornerBottomRight, true
+	default:
+		return 0, false
+	}
+}
+
+func (s *Settings) syncWidgetPosPresetFromConfig(posChanged bool) {
+	if !s.hasSavedWidgetPosition() {
+		s.widgetPosPreset = "default"
+		return
+	}
+	if posChanged || s.widgetPosPreset == "default" {
+		s.widgetPosPreset = ""
+	}
+}
+
+func (s *Settings) hasLegacyWidgetPosition() bool {
+	for _, id := range widgetChoices {
+		placement := s.cfg.Widgets[id]
+		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Settings) languageHitLabel(lang model.Language) string {
@@ -548,10 +660,12 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 			s.cfg.AutoStart = prev
 			s.autoStartStatus = err.Error()
 			s.autoStartIsError = true
+			s.refreshAutoStartAlertText()
 			return
 		}
 	}
 	s.autoStartStatus = ""
+	s.autoStartAlertText = ""
 	s.autoStartIsError = false
 	s.notifyChange()
 }
@@ -560,16 +674,11 @@ func (s *Settings) hasSavedWidgetPosition() bool {
 	if s.cfg.WidgetPosition.HasPosition || s.cfg.WidgetPosition.X != 0 || s.cfg.WidgetPosition.Y != 0 {
 		return true
 	}
-	for _, id := range widgetChoices {
-		placement := s.cfg.Widgets[id]
-		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
-			return true
-		}
-	}
-	return false
+	return s.hasLegacyWidgetPosition()
 }
 
 func (s *Settings) resetWidgetPositions() {
+	s.widgetPosPreset = "default"
 	changed := false
 	if s.cfg.WidgetPosition.HasPosition || s.cfg.WidgetPosition.X != 0 || s.cfg.WidgetPosition.Y != 0 {
 		s.cfg.WidgetPosition = config.WidgetPosition{}
@@ -596,12 +705,12 @@ func (s *Settings) resetWidgetPositions() {
 
 const (
 	settingsPadX       float32 = 18
-	settingsPadY       float32 = 6
+	settingsPadY       float32 = 4
 	settingsSectionGap float32 = 8
 	settingsLabelGap   float32 = 3
 	settingsGroupPadX  float32 = 14
-	settingsGroupPadY  float32 = 3
-	settingsRowPadY    float32 = 1
+	settingsGroupPadY  float32 = 2
+	settingsRowPadY    float32 = 0
 	sectionLabelSize   float32 = 12
 )
 
@@ -797,15 +906,32 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 	widgetSubDisabled := !s.cfg.WidgetVisible
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
 		s.renderSectionHeader(c, cat.SettingsSectionWidgets, func() {
-			if ui.Button(c, cat.SettingsResetPositions).XSmall().Outline().Disabled(!s.hasSavedWidgetPosition()).Clicked() {
+			if ui.Button(c, cat.SettingsResetPositions).Small().Outline().Disabled(!s.hasSavedWidgetPosition()).Clicked() {
 				s.resetWidgetPositions()
 			}
 		})
 
 		s.renderGroup(c, settingsGroupPadY, func() {
-			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
+			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				if ui.Switch(c.Key("widget_visible"), &s.cfg.WidgetVisible, cat.SettingsShowWidget).Changed() {
 					s.notifyChange()
+				}
+				prevPreset := s.widgetPosPreset
+				changed := ui.Select(c.Key("widget_position"), &s.widgetPosPreset, widgetPositionChoices, s.widgetPosLabelFn).
+					Small().
+					Width(148).
+					Placeholder(cat.WidgetPositionCustom).
+					Label(cat.SettingsWidgetPositionLabel).
+					Disabled(widgetSubDisabled).
+					Changed()
+				if !widgetSubDisabled && (changed || s.widgetPosPreset != prevPreset) {
+					if s.widgetPosPreset == "default" {
+						s.resetWidgetPositions()
+					} else if corner, ok := widgetCornerForPreset(s.widgetPosPreset); ok {
+						if s.callbacks.OnSnapWidgetCorner != nil {
+							s.callbacks.OnSnapWidgetCorner(corner)
+						}
+					}
 				}
 			})
 			s.renderHairline(c)
@@ -904,16 +1030,22 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 			s.renderHairline(c)
 			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(2).Children(func() {
 				prevAutoStart := s.cfg.AutoStart
-				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Changed() {
+				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Invalid(s.autoStartIsError).Changed() {
 					s.handleAutoStartToggle(prevAutoStart)
 				}
 
 				switch {
-				case s.autoStartIsError && s.autoStartStatus != "":
-					ui.Paragraph(c, s.autoStartStatus, 2).
+				case s.autoStartIsError && s.autoStartAlertText != "":
+					alertCtx := c.Key("autostart-alert")
+					ui.Paragraph(alertCtx, s.autoStartAlertText, 2).
 						FillWidth().
 						FontSize(theme.CaptionFontSize).
-						Color(s.pal.LoadCritical)
+						Color(s.pal.LoadCritical).
+						HitWith(ui.ID(alertCtx), s.autoStartAlertText, gfx.HitOptions{
+							Role:      gfx.RoleStatus,
+							Live:      gfx.LiveAssertive,
+							SkipFocus: true,
+						})
 				case !s.autoStartSupported:
 					ui.Paragraph(c, cat.SettingsAutoStartPreview, 2).
 						FillWidth().
@@ -947,7 +1079,7 @@ func (s *Settings) renderHairline(c ui.C) {
 
 func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, textLabel, hitLabel func(T) string, lastFocusedIdx *int) {
 	focusedIdx := -1
-	focusRing := pal.LoadNormal.WithAlpha(0.60)
+	focusRing := pal.LoadNormal
 	ui.Row(c).
 		Height(theme.ControlHeight).
 		Pad(2).
@@ -957,14 +1089,20 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 		Border(theme.BorderWidth, pal.BorderSubtle).
 		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
+			var boxes [8]ui.Box
+			hasSelected := false
 			for i, opt := range choices {
-				btn := ui.RadioBase(c.KeyInt(i), value, opt, hitLabel(opt)).
+				label := hitLabel(opt)
+				btn := ui.RadioBase(c.KeyInt(i), value, opt, label).
 					FillHeight().
 					PadX(theme.ControlPaddingX).
 					Radius(theme.ControlRadius - 3).
 					Justify(ui.Center).
 					Items(ui.Center).
 					Focus(ui.Look{}.Ring(2, focusRing))
+				if i < len(boxes) {
+					boxes[i] = btn
+				}
 				if btn.State().Focused {
 					focusedIdx = i
 					if lastFocusedIdx != nil {
@@ -976,6 +1114,7 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 				}
 				active := *value == opt
 				if active {
+					hasSelected = true
 					btn = btn.Background(pal.SegActiveBg)
 				} else {
 					btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
@@ -991,6 +1130,19 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 						txt.Color(pal.TextSecondary)
 					}
 				})
+			}
+			if focusedIdx < 0 && hasSelected {
+				for i, opt := range choices {
+					if i >= len(boxes) || *value == opt {
+						continue
+					}
+					label := hitLabel(opt)
+					boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
+						Role:    gfx.RoleRadio,
+						Value:   label,
+						SkipTab: true,
+					})
+				}
 			}
 		})
 	if focusedIdx < 0 && lastFocusedIdx != nil {
