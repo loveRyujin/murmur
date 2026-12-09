@@ -1,7 +1,7 @@
 [app]
 name = "Murmur"
 id = "io.github.loveryujin.murmur"
-version = "0.2.0"
+version = "0.3.0"
 executable = "murmur"
 package = "./cmd/murmur"
 icon = "assets/icon.png"
