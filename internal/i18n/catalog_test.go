@@ -174,15 +174,28 @@ func TestCatalogHelpers_NilSafeAndComplete(t *testing.T) {
 			i18n.EN.SettingsThemeLabel, i18n.EN.ThemeAutoLabel, i18n.EN.ThemeDarkLabel, i18n.EN.ThemeLightLabel)
 	}
 	if i18n.ZH.SettingsThemeLabel != "主题" ||
-		i18n.ZH.ThemeAutoLabel != "自动" ||
+		i18n.ZH.ThemeAutoLabel != "跟随系统" ||
 		i18n.ZH.ThemeDarkLabel != "深色" ||
 		i18n.ZH.ThemeLightLabel != "浅色" {
 		t.Errorf("unexpected ZH theme labels: %q %q %q %q",
 			i18n.ZH.SettingsThemeLabel, i18n.ZH.ThemeAutoLabel, i18n.ZH.ThemeDarkLabel, i18n.ZH.ThemeLightLabel)
 	}
-	if i18n.EN.ThemeAutoLabel == i18n.EN.LangAutoLabel || i18n.ZH.ThemeAutoLabel == i18n.ZH.LangAutoLabel {
-		t.Errorf("ThemeAutoLabel must stay distinct from LangAutoLabel: EN=(%q,%q) ZH=(%q,%q)",
+	if i18n.EN.ThemeAutoLabel != i18n.EN.LangAutoLabel || i18n.ZH.ThemeAutoLabel != i18n.ZH.LangAutoLabel {
+		t.Errorf("ThemeAutoLabel and LangAutoLabel should match: EN=(%q,%q) ZH=(%q,%q)",
 			i18n.EN.ThemeAutoLabel, i18n.EN.LangAutoLabel, i18n.ZH.ThemeAutoLabel, i18n.ZH.LangAutoLabel)
+	}
+	if i18n.EN.MenuPreferences != "Preferences…" || i18n.ZH.MenuPreferences != "偏好设置…" {
+		t.Errorf("unexpected MenuPreferences ellipsis labels: EN=%q ZH=%q",
+			i18n.EN.MenuPreferences, i18n.ZH.MenuPreferences)
+	}
+	if i18n.EN.MenuLockWidgets != "Lock Desktop Widget" ||
+		i18n.EN.SettingsSectionWidgets != "Desktop Widget" ||
+		i18n.EN.SettingsResetPositions != "Reset Position" ||
+		i18n.EN.SettingsLockWidgets != "Lock Desktop Widget (Click-Through)" ||
+		i18n.EN.ProgressDiskCapacity != "Disk Capacity" {
+		t.Errorf("unexpected EN unified widget/disk labels: %q %q %q %q %q",
+			i18n.EN.MenuLockWidgets, i18n.EN.SettingsSectionWidgets, i18n.EN.SettingsResetPositions,
+			i18n.EN.SettingsLockWidgets, i18n.EN.ProgressDiskCapacity)
 	}
 
 	for _, layout := range model.AllWidgetLayouts() {
@@ -268,7 +281,8 @@ func TestGPUEngineAndVRAMLabels(t *testing.T) {
 		i18n.ZH.RowUnifiedGPUMem != "统一内存活跃" ||
 		i18n.ZH.GPUUnifiedShort != "统一" ||
 		i18n.ZH.SectionTopVRAMProcesses != "显存占用最高" ||
-		i18n.ZH.ProcessUnitVRAM != "VRAM" {
+		i18n.ZH.ProcessUnitVRAM != "显存" ||
+		i18n.ZH.ChartGPUHistory != "显卡历史" {
 		t.Fatalf("unexpected ZH GPU engine/VRAM labels: %+v", i18n.ZH)
 	}
 }

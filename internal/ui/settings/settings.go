@@ -106,6 +106,9 @@ type Settings struct {
 	windowControlsFn   func() app.WindowControlsStyle
 	intervalCaption    string
 	intervalCaptionMS  int
+	langAutoHitLabel   string
+	themeFocusIdx      int
+	langFocusIdx       int
 	availableAdapters  []string
 	adapterChoices     []string
 	availableVolumes   []string
@@ -114,6 +117,7 @@ type Settings struct {
 	gpuChoices         []string
 	selectionLabelFn   func(string) string
 	gpuLabelFn         func(string) string
+	languageHitLabelFn func(model.Language) string
 	autoStartSupported bool
 	autoStartStatus    string
 	autoStartIsError   bool
@@ -133,17 +137,21 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		pal:                pal,
 		theme:              theme.OpaqueThemeFor(pal),
 		cat:                i18n.EN,
+		themeFocusIdx:      -1,
+		langFocusIdx:       -1,
 		autoStartSupported: platform.AutoStartSupported(),
 	}
 	s.borderColorFn = s.windowBorderColor
 	s.windowControlsFn = s.windowControlsStyle
 	s.selectionLabelFn = s.formatSelectionLabel
 	s.gpuLabelFn = s.formatGPULabel
+	s.languageHitLabelFn = s.languageHitLabel
 	s.syncWidgetEnabledFromConfig()
 	s.rebuildAdapterChoices()
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
+	s.refreshCatalogLabels()
 	return s
 }
 
@@ -183,6 +191,7 @@ func (s *Settings) SetCatalog(cat *i18n.Catalog) {
 	}
 	s.cat = cat
 	s.refreshIntervalCaption()
+	s.refreshCatalogLabels()
 	s.invalidate()
 }
 
@@ -211,6 +220,8 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.rebuildVolumeChoices()
 	s.rebuildGPUChoices()
 	s.refreshIntervalCaption()
+	s.themeFocusIdx = -1
+	s.langFocusIdx = -1
 	s.autoStartStatus = ""
 	s.autoStartIsError = false
 	s.invalidate()
@@ -424,11 +435,12 @@ func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) a
 	s.ensureIconsLoaded()
 
 	page := ui.NewPage(ui.PageConfig{
-		View:        s.view,
-		Root:        "settings",
-		Theme:       &s.theme,
-		Background:  &s.theme.Background,
-		Invalidator: inv,
+		View:             s.view,
+		Root:             "settings",
+		Theme:            &s.theme,
+		Background:       &s.theme.Background,
+		EllipsisTooltips: true,
+		Invalidator:      inv,
 	})
 
 	baseCfg := app.Config{
@@ -477,8 +489,8 @@ func (s *Settings) windowControlsStyle() app.WindowControlsStyle {
 	return app.WindowControlsStyle{
 		Foreground:      s.pal.TextSecondary,
 		Hover:           s.pal.CardHoverBackground,
-		Pressed:         s.pal.BorderStrong,
-		Close:           s.pal.LoadCritical,
+		Pressed:         s.pal.PressedBg,
+		Close:           s.pal.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        cat.WindowMinimize,
 		Maximize:        cat.WindowMaximize,
@@ -502,6 +514,18 @@ func (s *Settings) syncWidgetEnabledFromConfig() {
 func (s *Settings) refreshIntervalCaption() {
 	s.intervalCaptionMS = s.cfg.SampleIntervalMS
 	s.intervalCaption = formatSampleIntervalCaption(s.catalog(), s.cfg.SampleIntervalMS)
+}
+
+func (s *Settings) refreshCatalogLabels() {
+	cat := s.catalog()
+	s.langAutoHitLabel = cat.SettingsLanguageLabel + ": " + cat.LangAutoLabel
+}
+
+func (s *Settings) languageHitLabel(lang model.Language) string {
+	if lang == model.LangAuto {
+		return s.langAutoHitLabel
+	}
+	return s.catalog().LanguageLabel(lang)
 }
 
 func (s *Settings) sampleIntervalCaptionText() string {
@@ -532,6 +556,19 @@ func (s *Settings) handleAutoStartToggle(prev bool) {
 	s.notifyChange()
 }
 
+func (s *Settings) hasSavedWidgetPosition() bool {
+	if s.cfg.WidgetPosition.HasPosition || s.cfg.WidgetPosition.X != 0 || s.cfg.WidgetPosition.Y != 0 {
+		return true
+	}
+	for _, id := range widgetChoices {
+		placement := s.cfg.Widgets[id]
+		if placement.HasPosition || placement.X != 0 || placement.Y != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Settings) resetWidgetPositions() {
 	changed := false
 	if s.cfg.WidgetPosition.HasPosition || s.cfg.WidgetPosition.X != 0 || s.cfg.WidgetPosition.Y != 0 {
@@ -560,9 +597,10 @@ func (s *Settings) resetWidgetPositions() {
 const (
 	settingsPadX       float32 = 18
 	settingsPadY       float32 = 6
-	settingsSectionGap float32 = 6
+	settingsSectionGap float32 = 8
 	settingsLabelGap   float32 = 3
 	settingsGroupPadX  float32 = 14
+	settingsGroupPadY  float32 = 3
 	settingsRowPadY    float32 = 1
 	sectionLabelSize   float32 = 12
 )
@@ -616,7 +654,7 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
 		s.renderSectionHeader(c, cat.SettingsSectionNetworkDisk, nil)
 
-		s.renderGroup(c, 2, func() {
+		s.renderGroup(c, settingsGroupPadY, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsNetUnitLabel).
 					FontSize(theme.BodyFontSize).
@@ -706,9 +744,9 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, 6, func() {
+		s.renderGroup(c, settingsGroupPadY, func() {
 			prevStyle := s.cfg.TrayStyle
-			ui.RadioGroup(c).FillWidth().Gap(3).Children(func() {
+			ui.RadioGroup(c).FillWidth().Gap(2).Children(func() {
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
 					s.renderTrayStyleRadio(c, trayStyleChoices[0])
 					s.renderTrayStyleRadio(c, trayStyleChoices[1])
@@ -741,7 +779,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 				Color(s.pal.TextMuted)
 		})
 
-		s.renderGroup(c, 5, func() {
+		s.renderGroup(c, settingsGroupPadY, func() {
 			prevInterval := s.cfg.SampleIntervalMS
 			changed := ui.Choice(c, &s.cfg.SampleIntervalMS, sampleIntervalChoices, sampleIntervalLabel).
 				FillWidth().
@@ -756,14 +794,15 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 
 func (s *Settings) renderWidgetsSection(c ui.C) {
 	cat := s.catalog()
+	widgetSubDisabled := !s.cfg.WidgetVisible
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
 		s.renderSectionHeader(c, cat.SettingsSectionWidgets, func() {
-			if ui.Button(c, cat.SettingsResetPositions).XSmall().Outline().Clicked() {
+			if ui.Button(c, cat.SettingsResetPositions).XSmall().Outline().Disabled(!s.hasSavedWidgetPosition()).Clicked() {
 				s.resetWidgetPositions()
 			}
 		})
 
-		s.renderGroup(c, 2, func() {
+		s.renderGroup(c, settingsGroupPadY, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
 				if ui.Switch(c.Key("widget_visible"), &s.cfg.WidgetVisible, cat.SettingsShowWidget).Changed() {
 					s.notifyChange()
@@ -771,40 +810,47 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 			})
 			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
+				layoutLabelColor := s.pal.TextPrimary
+				if widgetSubDisabled {
+					layoutLabelColor = s.pal.TextMuted
+				}
 				ui.Text(c, cat.SettingsWidgetLayoutLabel).
 					FontSize(theme.BodyFontSize).
-					Color(s.pal.TextPrimary).
+					Color(layoutLabelColor).
 					Shrink(0)
 
 				prevLayout := s.cfg.WidgetLayout
 				changed := ui.Choice(c.Key("widget_layout"), &s.cfg.WidgetLayout, widgetLayoutChoices, cat.WidgetLayoutLabel).
+					Disabled(widgetSubDisabled).
 					Changed()
-				if changed || s.cfg.WidgetLayout != prevLayout {
+				if !widgetSubDisabled && (changed || s.cfg.WidgetLayout != prevLayout) {
 					s.notifyChange()
 				}
 			})
 			s.renderHairline(c)
 			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(1).Children(func() {
+				metricsLabelColor := s.pal.TextSecondary
+				if widgetSubDisabled {
+					metricsLabelColor = s.pal.TextMuted
+				}
 				ui.Text(c, cat.SettingsWidgetMetricsLabel).
 					FontSize(theme.CaptionFontSize).
-					Color(s.pal.TextSecondary)
+					Color(metricsLabelColor)
 
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
 					s.renderWidgetToggle(c, 0)
 					s.renderWidgetToggle(c, 1)
-				})
-				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
 					s.renderWidgetToggle(c, 2)
-					s.renderWidgetToggle(c, 3)
 				})
 				ui.Row(c).FillWidth().Gap(theme.SectionGap).Children(func() {
+					s.renderWidgetToggle(c, 3)
 					s.renderWidgetToggle(c, 4)
 					ui.Row(c).Basis(0).Grow(1)
 				})
 			})
 			s.renderHairline(c)
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Children(func() {
-				if ui.Switch(c, &s.cfg.WidgetsLocked, cat.SettingsLockWidgets).Changed() {
+				if ui.Switch(c, &s.cfg.WidgetsLocked, cat.SettingsLockWidgets).Disabled(widgetSubDisabled).Changed() {
 					s.notifyChange()
 				}
 			})
@@ -815,7 +861,7 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 func (s *Settings) renderWidgetToggle(c ui.C, idx int) {
 	id := widgetChoices[idx]
 	ui.Row(c).Basis(0).Grow(1).Children(func() {
-		if ui.Switch(c.Key(id.String()), &s.widgetEnabled[idx], s.catalog().WidgetLabel(id)).Changed() {
+		if ui.Switch(c.Key(id.String()), &s.widgetEnabled[idx], s.catalog().WidgetLabel(id)).Disabled(!s.cfg.WidgetVisible).Changed() {
 			placement := s.cfg.Widgets[id]
 			placement.Enabled = s.widgetEnabled[idx]
 			s.cfg.Widgets[id] = placement
@@ -829,7 +875,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 	ui.Column(c).FillWidth().Gap(settingsLabelGap).Children(func() {
 		s.renderSectionHeader(c, cat.SettingsSectionGeneral, nil)
 
-		s.renderGroup(c, 2, func() {
+		s.renderGroup(c, settingsGroupPadY, func() {
 			ui.Row(c).FillWidth().PadY(settingsRowPadY).Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
 				ui.Text(c, cat.SettingsThemeLabel).
 					FontSize(theme.BodyFontSize).
@@ -837,9 +883,8 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevTheme := s.cfg.Theme
-				changed := ui.Choice(c.Key("theme"), &s.cfg.Theme, themeChoices, cat.ThemeModeLabel).
-					Changed()
-				if changed || s.cfg.Theme != prevTheme {
+				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, cat.ThemeModeLabel, cat.ThemeModeLabel, &s.themeFocusIdx)
+				if s.cfg.Theme != prevTheme {
 					s.notifyChange()
 				}
 			})
@@ -851,14 +896,13 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevLang := s.cfg.Language
-				changed := ui.Choice(c.Key("language"), &s.cfg.Language, languageChoices, cat.LanguageLabel).
-					Changed()
-				if changed || s.cfg.Language != prevLang {
+				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, cat.LanguageLabel, s.languageHitLabelFn, &s.langFocusIdx)
+				if s.cfg.Language != prevLang {
 					s.notifyChange()
 				}
 			})
 			s.renderHairline(c)
-			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(3).Children(func() {
+			ui.Column(c).FillWidth().PadY(settingsRowPadY).Gap(2).Children(func() {
 				prevAutoStart := s.cfg.AutoStart
 				if ui.Switch(c, &s.cfg.AutoStart, cat.SettingsLaunchAtLogin).Changed() {
 					s.handleAutoStartToggle(prevAutoStart)
@@ -899,6 +943,59 @@ func (s *Settings) renderGroup(c ui.C, padY float32, body func()) {
 
 func (s *Settings) renderHairline(c ui.C) {
 	ui.Container(c).FillWidth().Height(1).Background(s.pal.HairlineDivider)
+}
+
+func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, textLabel, hitLabel func(T) string, lastFocusedIdx *int) {
+	focusedIdx := -1
+	focusRing := pal.LoadNormal.WithAlpha(0.60)
+	ui.Row(c).
+		Height(theme.ControlHeight).
+		Pad(2).
+		Gap(2).
+		Radius(theme.ControlRadius).
+		Background(pal.SegTrackBg).
+		Border(theme.BorderWidth, pal.BorderSubtle).
+		FocusGroup(ui.FocusHorizontal).
+		Children(func() {
+			for i, opt := range choices {
+				btn := ui.RadioBase(c.KeyInt(i), value, opt, hitLabel(opt)).
+					FillHeight().
+					PadX(theme.ControlPaddingX).
+					Radius(theme.ControlRadius - 3).
+					Justify(ui.Center).
+					Items(ui.Center).
+					Focus(ui.Look{}.Ring(2, focusRing))
+				if btn.State().Focused {
+					focusedIdx = i
+					if lastFocusedIdx != nil {
+						if *lastFocusedIdx >= 0 && *lastFocusedIdx != i {
+							*value = opt
+						}
+						*lastFocusedIdx = i
+					}
+				}
+				active := *value == opt
+				if active {
+					btn = btn.Background(pal.SegActiveBg)
+				} else {
+					btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
+						Pressed(ui.Look{}.Background(pal.PressedBg))
+				}
+				btn.Children(func() {
+					txt := ui.Text(c, textLabel(opt)).
+						FontSize(theme.BodyFontSize).
+						Weight(gfx.WeightMedium)
+					if active {
+						txt.Color(pal.SegActiveText)
+					} else {
+						txt.Color(pal.TextSecondary)
+					}
+				})
+			}
+		})
+	if focusedIdx < 0 && lastFocusedIdx != nil {
+		*lastFocusedIdx = -1
+	}
 }
 
 func appColor(c gfx.Color) app.Color {

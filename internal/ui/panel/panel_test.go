@@ -277,8 +277,8 @@ func TestPanelApplyFormattingAndChartSync(t *testing.T) {
 	if p.cpuChart.Chart.Version <= verAfterPush {
 		t.Errorf("chart Version did not advance when swapping RingBuffer pointer: got %d, want > %d", p.cpuChart.Chart.Version, verAfterPush)
 	}
-	if p.memOfText != "14.2 of 32.0 GB" {
-		t.Errorf("memOfText = %q, want %q", p.memOfText, "14.2 of 32.0 GB")
+	if p.memOfText != "14.2 / 32.0 GB" {
+		t.Errorf("memOfText = %q, want %q", p.memOfText, "14.2 / 32.0 GB")
 	}
 	if p.memMetaText != "14.2 / 32.0 GB · Swap 12%" {
 		t.Errorf("memMetaText = %q, want %q", p.memMetaText, "14.2 / 32.0 GB · Swap 12%")
@@ -603,7 +603,7 @@ func TestPanelHeadlessAllFiveTabsCleanLayoutAndNamed(t *testing.T) {
 		t.Fatalf("TabMem controls not named: %v", err)
 	}
 	assertTextsPresent(t, session,
-		"44.4%", "14.2 of 32.0 GB", "17.8 GB free · Swap 12%",
+		"44.4%", "14.2 / 32.0 GB", "17.8 GB free · Swap 12%",
 		"Top Processes", "Google Chrome", "Visual Studio Code", "Docker Desktop", "gopls", "Herdr",
 	)
 
@@ -1303,7 +1303,7 @@ func TestPanelMultiVolumeDiskListAndClickPin(t *testing.T) {
 		t.Fatalf("TabDisk multi-volume layout not clean: %v", err)
 	}
 	assertTextsPresent(t, session,
-		"Volumes", "Primary", "/", "/Volumes/Work", "/Volumes/Media",
+		"Volumes", i18n.EN.VolumeClickHint, "Primary", "/", "/Volumes/Work", "/Volumes/Media",
 		i18n.EN.VolumeFallbackHint,
 	)
 
@@ -1350,6 +1350,18 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 		if err := session.Expect("layout", "clean"); err != nil {
 			t.Fatalf("WithoutBattery EN layout not clean: %v", err)
 		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("WithoutBattery EN controls not named: %v", err)
+		}
+		chevronCount := 0
+		for _, txt := range session.Texts() {
+			if txt == "›" {
+				chevronCount++
+			}
+		}
+		if chevronCount != 5 {
+			t.Fatalf("overview EN chevron count = %d, want 5", chevronCount)
+		}
 		if session.HasText(i18n.EN.MetricBattery) {
 			t.Fatalf("WithoutBattery rendered %q text unexpectedly", i18n.EN.MetricBattery)
 		}
@@ -1363,6 +1375,18 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 		}
 		if err := session.Expect("layout", "clean"); err != nil {
 			t.Fatalf("WithoutBattery ZH layout not clean: %v", err)
+		}
+		if err := session.Expect("named"); err != nil {
+			t.Fatalf("WithoutBattery ZH controls not named: %v", err)
+		}
+		zhChevronCount := 0
+		for _, txt := range session.Texts() {
+			if txt == "›" {
+				zhChevronCount++
+			}
+		}
+		if zhChevronCount != 5 {
+			t.Fatalf("overview ZH chevron count = %d, want 5", zhChevronCount)
 		}
 		if session.HasText(i18n.ZH.MetricBattery) {
 			t.Fatalf("WithoutBattery ZH rendered %q text unexpectedly", i18n.ZH.MetricBattery)
@@ -1509,6 +1533,15 @@ func TestPanelBatteryStrip_WithAndWithoutBattery_ENAndZH(t *testing.T) {
 			}
 			if err := session.Expect("named"); err != nil {
 				t.Fatalf("%s: controls not named: %v", tc.name, err)
+			}
+			chevronCount := 0
+			for _, txt := range session.Texts() {
+				if txt == "›" {
+					chevronCount++
+				}
+			}
+			if chevronCount != 5 {
+				t.Errorf("%s: overview chevron count = %d, want 5 (Battery strip must stay chevron-free)", tc.name, chevronCount)
 			}
 			assertTextsPresent(t, session, tc.wantTexts...)
 			for _, bad := range tc.forbidTexts {

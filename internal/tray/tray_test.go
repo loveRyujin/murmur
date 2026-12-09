@@ -621,8 +621,8 @@ func TestController_MenuStructureAndCheckedStates(t *testing.T) {
 		{title: "CPU / Memory %"},
 		{title: "Network Speed"},
 		{separator: true},
-		{title: "Lock Desktop Widgets"},
-		{title: "Preferences..."},
+		{title: "Lock Desktop Widget"},
+		{title: "Preferences…"},
 		{separator: true},
 		{title: "Quit Murmur"},
 	}
@@ -684,9 +684,9 @@ func TestController_MenuStructureAndCheckedStates(t *testing.T) {
 					if got.Checked {
 						checkedStyleCount++
 					}
-				case "Lock Desktop Widgets":
+				case "Lock Desktop Widget":
 					if got.Checked != tt.widgetsLocked {
-						t.Fatalf("Lock Desktop Widgets Checked = %v, want %v", got.Checked, tt.widgetsLocked)
+						t.Fatalf("Lock Desktop Widget Checked = %v, want %v", got.Checked, tt.widgetsLocked)
 					}
 				default:
 					if got.Checked {
@@ -820,18 +820,18 @@ func TestController_MenuActions(t *testing.T) {
 			t.Fatalf("Show Details Panel: calls=%d anchor=%+v, want 1 and zero anchor", panelCalls, panelAnchor)
 		}
 
-		// Lock Desktop Widgets toggles false -> true -> false.
-		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").OnSelect()
-		if !ctrl.WidgetsLocked() || !findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").Checked {
-			t.Fatal("Lock Desktop Widgets did not transition to locked=true")
+		// Lock Desktop Widget toggles false -> true -> false.
+		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widget").OnSelect()
+		if !ctrl.WidgetsLocked() || !findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widget").Checked {
+			t.Fatal("Lock Desktop Widget did not transition to locked=true")
 		}
 		if sink.refreshMenuCalls != 1 {
 			t.Fatalf("RefreshMenu calls after first lock toggle = %d, want 1", sink.refreshMenuCalls)
 		}
 
-		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").OnSelect()
-		if ctrl.WidgetsLocked() || findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widgets").Checked {
-			t.Fatal("Lock Desktop Widgets did not transition back to locked=false")
+		findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widget").OnSelect()
+		if ctrl.WidgetsLocked() || findMenuItemByTitle(t, cfg.Menu(), "Lock Desktop Widget").Checked {
+			t.Fatal("Lock Desktop Widget did not transition back to locked=false")
 		}
 		if sink.refreshMenuCalls != 2 {
 			t.Fatalf("RefreshMenu calls after second lock toggle = %d, want 2", sink.refreshMenuCalls)
@@ -840,8 +840,8 @@ func TestController_MenuActions(t *testing.T) {
 			t.Fatalf("OnToggleLock events = %v, want [true false]", lockEvents)
 		}
 
-		// Preferences...
-		findMenuItemByTitle(t, cfg.Menu(), "Preferences...").OnSelect()
+		// Preferences…
+		findMenuItemByTitle(t, cfg.Menu(), "Preferences…").OnSelect()
 		if settingsCalls != 1 {
 			t.Fatalf("OnOpenSettings calls = %d, want 1", settingsCalls)
 		}

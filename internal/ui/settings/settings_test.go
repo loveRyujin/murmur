@@ -28,6 +28,19 @@ func openHeadlessSettings(t *testing.T, s *Settings, opts headless.Options) *hea
 	return session
 }
 
+func clickNodeCenter(t *testing.T, session *headless.Session, label string) {
+	t.Helper()
+	hit, err := session.LocateNode(label)
+	if err != nil {
+		t.Fatalf("LocateNode(%q) failed: %v", label, err)
+	}
+	cx := hit.Bounds.X + hit.Bounds.Width/2
+	cy := hit.Bounds.Y + hit.Bounds.Height/2
+	if err := session.Click(cx, cy); err != nil {
+		t.Fatalf("Click(%q at %.1f,%.1f) failed: %v", label, cx, cy, err)
+	}
+}
+
 func TestNewNormalizesAndIsolatesConfig(t *testing.T) {
 	t.Parallel()
 
@@ -116,12 +129,13 @@ func TestWindowConfigProperties(t *testing.T) {
 	if cfg.WindowControls == nil {
 		t.Fatal("WindowControls callback was not attached")
 	}
+	dark := theme.DarkPalette()
 	enControls := cfg.WindowControls()
 	wantENControls := app.WindowControlsStyle{
-		Foreground:      theme.TextSecondary,
-		Hover:           theme.CardHoverBackground,
-		Pressed:         theme.BorderStrong,
-		Close:           theme.LoadCriticalColor,
+		Foreground:      dark.TextSecondary,
+		Hover:           dark.CardHoverBackground,
+		Pressed:         dark.PressedBg,
+		Close:           dark.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
 		Maximize:        i18n.EN.WindowMaximize,
@@ -257,7 +271,7 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 			for _, wantText := range []string{
 				"Menu Bar & Tray Icon",
 				"Sampling",
-				"Desktop Widgets",
+				"Desktop Widget",
 				"General",
 			} {
 				if err := session.Expect("text", wantText); err != nil {
@@ -282,13 +296,21 @@ func TestHeadlessLayoutAndAccessibility(t *testing.T) {
 				"Memory",
 				"Network",
 				"Disk",
-				"Lock Desktop Widgets (Click-Through)",
-				"Reset Positions",
+				"Lock Desktop Widget (Click-Through)",
+				"System",
+				"Dark",
+				"Light",
+				"简体中文",
+				"English",
 				"Launch at Login",
 			} {
 				if err := session.Expect("exists", control); err != nil {
 					t.Errorf("control %q not reachable: %v", control, err)
 				}
+			}
+			// On default config (no saved widget position), Reset Position is disabled.
+			if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+				t.Errorf("expected Reset Position disabled on default config: %v", err)
 			}
 		})
 	}
@@ -473,19 +495,19 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Toggle Lock Desktop Widgets (Click-Through).
-	if err := session.ClickLabel("Lock Desktop Widgets (Click-Through)"); err != nil {
+	// Toggle Lock Desktop Widget (Click-Through).
+	if err := session.ClickLabel("Lock Desktop Widget (Click-Through)"); err != nil {
 		t.Fatalf("ClickLabel(Lock) failed: %v", err)
 	}
 	if !s.Config().WidgetsLocked || !lastCfg.WidgetsLocked {
 		t.Fatal("WidgetsLocked did not toggle to true")
 	}
 
-	// Reset Positions clears saved coordinates while preserving Enabled flags
+	// Reset Position clears saved coordinates while preserving Enabled flags
 	// and fires OnChange before OnResetWidgetPositions.
 	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("ClickLabel(Reset Positions) failed: %v", err)
+	if err := session.ClickLabel("Reset Position"); err != nil {
+		t.Fatalf("ClickLabel(Reset Position) failed: %v", err)
 	}
 	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
 		t.Fatalf("reset callback order = %v, want [change reset]", events)
@@ -505,28 +527,38 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 		}
 	}
 
-	// Clicking Reset Positions again when no widget has a saved position
-	// must short-circuit without emitting spurious OnChange/OnResetWidgetPositions.
-	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("second ClickLabel(Reset Positions) failed: %v", err)
+	// After clearing all positions, Reset Position becomes disabled and clicking
+	// it must not emit spurious OnChange/OnResetWidgetPositions callbacks.
+	if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+		t.Fatalf("expected Reset Position disabled after clearing positions: %v", err)
 	}
-	// Also verify Reset Positions works when ONLY WidgetPosition is set (no legacy per-widget positions).
+	events = nil
+	clickNodeCenter(t, session, "Reset Position")
+	if len(events) != 0 {
+		t.Fatalf("clicking disabled Reset Position emitted events %v, want none", events)
+	}
+	// Also verify Reset Position re-enables and works when ONLY WidgetPosition is set (no legacy per-widget positions).
 	onlySummaryPos := config.Default()
 	onlySummaryPos.WidgetPosition = config.WidgetPosition{X: 400, Y: 120, HasPosition: true}
 	s.SetConfig(onlySummaryPos)
 	if err := session.Frame(); err != nil {
 		t.Fatalf("Frame() after SetConfig failed: %v", err)
 	}
+	if err := session.Expect("state", "Reset Position", "enabled"); err != nil {
+		t.Fatalf("expected Reset Position re-enabled with saved WidgetPosition: %v", err)
+	}
 	events = nil
-	if err := session.ClickLabel("Reset Positions"); err != nil {
-		t.Fatalf("ClickLabel(Reset Positions) with summary WidgetPosition failed: %v", err)
+	if err := session.ClickLabel("Reset Position"); err != nil {
+		t.Fatalf("ClickLabel(Reset Position) with summary WidgetPosition failed: %v", err)
 	}
 	if len(events) != 2 || events[0] != "change" || events[1] != "reset" {
 		t.Fatalf("summary-only reset callback order = %v, want [change reset]", events)
 	}
 	if got := s.Config().WidgetPosition; got != (config.WidgetPosition{}) {
 		t.Fatalf("summary-only reset WidgetPosition = %+v, want zero", got)
+	}
+	if err := session.Expect("state", "Reset Position", "disabled"); err != nil {
+		t.Fatalf("expected Reset Position disabled again after summary-only reset: %v", err)
 	}
 
 	// Verify ZH Strict mode + layout clean with all new summary widget controls.
@@ -781,7 +813,7 @@ func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 	if err := session.Expect("state", "Disk", "checked"); err != nil {
 		t.Fatalf("expected Disk switch checked after SetConfig: %v", err)
 	}
-	if err := session.Expect("state", "Lock Desktop Widgets (Click-Through)", "checked"); err != nil {
+	if err := session.Expect("state", "Lock Desktop Widget (Click-Through)", "checked"); err != nil {
 		t.Fatalf("expected Lock switch checked after SetConfig: %v", err)
 	}
 	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
@@ -792,15 +824,17 @@ func TestExternalUpdatesInvalidateAndReconcileAutoStart(t *testing.T) {
 func TestNilCallbacksSafe(t *testing.T) {
 	t.Parallel()
 
-	s := New(config.Default(), Callbacks{})
+	initial := config.Default()
+	initial.WidgetPosition = config.WidgetPosition{X: 200, Y: 100, HasPosition: true}
+	s := New(initial, Callbacks{})
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 
 	for _, label := range []string{
 		"Concentric Rings",
 		"500ms",
 		"Network",
-		"Lock Desktop Widgets (Click-Through)",
-		"Reset Positions",
+		"Lock Desktop Widget (Click-Through)",
+		"Reset Position",
 		"Launch at Login",
 	} {
 		if err := session.ClickLabel(label); err != nil {
@@ -824,18 +858,33 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("EN layout check failed: %v", err)
 	}
-	for _, want := range []string{"Language", "Follow System", "简体中文", "English"} {
+	for _, want := range []string{"Language", "System", "简体中文", "English"} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("EN missing %q: %v", want, err)
 		}
 	}
 
-	// Clicking "简体中文" emits OnChange with model.LangZH.
+	// Clicking "简体中文" emits OnChange with model.LangZH, and clicking
+	// "Language: System" transitions Language back to model.LangAuto.
 	if err := session.ClickLabel("简体中文"); err != nil {
 		t.Fatalf("ClickLabel(简体中文) failed: %v", err)
 	}
 	if len(changes) != 1 || changes[0].Language != model.LangZH {
 		t.Fatalf("OnChange after selecting 简体中文 = %+v, want single change with LangZH", changes)
+	}
+	if err := session.ClickLabel(i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel); err != nil {
+		t.Fatalf("ClickLabel(Language: System) failed: %v", err)
+	}
+	if len(changes) != 2 || changes[1].Language != model.LangAuto || s.Config().Language != model.LangAuto {
+		t.Fatalf("OnChange after selecting Language: System = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
+	}
+	// Select 简体中文 again before switching catalog to ZH so we can also test
+	// clicking "界面语言: 跟随系统" in ZH.
+	if err := session.ClickLabel("简体中文"); err != nil {
+		t.Fatalf("second ClickLabel(简体中文) failed: %v", err)
+	}
+	if len(changes) != 3 || changes[2].Language != model.LangZH {
+		t.Fatalf("OnChange after second 简体中文 = %+v, want LangZH", changes)
 	}
 
 	// Hot-switching Settings catalog to ZH localizes all sections cleanly.
@@ -878,6 +927,14 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("ZH missing %q: %v", want, err)
 		}
+	}
+
+	// Clicking "界面语言: 跟随系统" in ZH transitions Language back to model.LangAuto.
+	if err := session.ClickLabel(i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel); err != nil {
+		t.Fatalf("ClickLabel(界面语言: 跟随系统) failed: %v", err)
+	}
+	if len(changes) != 4 || changes[3].Language != model.LangAuto || s.Config().Language != model.LangAuto {
+		t.Fatalf("OnChange after selecting ZH Language Auto = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
 	}
 
 	// WindowConfig reflects localized window title.
@@ -1065,7 +1122,7 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	if err := session.Expect("layout", "clean"); err != nil {
 		t.Fatalf("EN layout check failed: %v", err)
 	}
-	for _, want := range []string{"Theme", "System", "Dark", "Light", "Language", "Follow System"} {
+	for _, want := range []string{"Theme", "System", "Dark", "Light", "Language"} {
 		if err := session.Expect("text", want); err != nil {
 			t.Fatalf("EN missing %q: %v", want, err)
 		}
@@ -1110,8 +1167,8 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	wantControls := app.WindowControlsStyle{
 		Foreground:      light.TextSecondary,
 		Hover:           light.CardHoverBackground,
-		Pressed:         light.BorderStrong,
-		Close:           light.LoadCritical,
+		Pressed:         light.PressedBg,
+		Close:           light.CloseHoverBg,
 		CloseForeground: gfx.RGB(255, 255, 255),
 		Minimize:        i18n.EN.WindowMinimize,
 		Maximize:        i18n.EN.WindowMaximize,
@@ -1162,5 +1219,333 @@ func TestSettingsThemeSelectorAndLightMode(t *testing.T) {
 	}
 	if s.Config().Theme != model.ThemeLight {
 		t.Fatalf("after clicking ZH Light: Theme = %v, want ThemeLight", s.Config().Theme)
+	}
+}
+
+func TestHeadlessDesktopWidgetSubControlsDisabledGating(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	subControls := []string{
+		"Compact Card",
+		"Slim Bar",
+		"CPU",
+		"GPU",
+		"Memory",
+		"Network",
+		"Disk",
+		"Lock Desktop Widget (Click-Through)",
+	}
+
+	// Initially WidgetVisible == true: all Desktop Widget sub-controls are enabled.
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "enabled"); err != nil {
+			t.Fatalf("expected %q enabled while WidgetVisible=true: %v", label, err)
+		}
+	}
+
+	// Turn off Show Desktop Widget: sub-controls become disabled and ignore clicks.
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("ClickLabel(Show Desktop Widget off) failed: %v", err)
+	}
+	if s.Config().WidgetVisible {
+		t.Fatal("WidgetVisible did not turn false")
+	}
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "disabled"); err != nil {
+			t.Fatalf("expected %q disabled while WidgetVisible=false: %v", label, err)
+		}
+	}
+
+	changesBeforeDisabledClicks := len(changes)
+	for _, label := range []string{"Slim Bar", "CPU", "Lock Desktop Widget (Click-Through)"} {
+		clickNodeCenter(t, session, label)
+	}
+	if len(changes) != changesBeforeDisabledClicks {
+		t.Fatalf("clicking disabled Desktop Widget sub-controls emitted %d changes, want 0", len(changes)-changesBeforeDisabledClicks)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || !s.Config().Widgets[model.WidgetCPU].Enabled || s.Config().WidgetsLocked {
+		t.Fatalf("disabled sub-controls mutated config: layout=%v cpu=%v locked=%v",
+			s.Config().WidgetLayout, s.Config().Widgets[model.WidgetCPU].Enabled, s.Config().WidgetsLocked)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("EN CheckStrict failed while WidgetVisible=false: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("EN layout dirty while WidgetVisible=false: %v", err)
+	}
+
+	// Verify ZH localization also passes CheckStrict and clean layout while sub-controls are disabled.
+	s.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("ZH Frame() while WidgetVisible=false failed: %v", err)
+	}
+	if err := session.CheckStrict(); err != nil {
+		t.Fatalf("ZH CheckStrict failed while WidgetVisible=false: %v", err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("ZH layout dirty while WidgetVisible=false: %v", err)
+	}
+	s.SetCatalog(i18n.EN)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("EN restore Frame() failed: %v", err)
+	}
+
+	// Turn Show Desktop Widget back ON: all sub-controls re-enable and respond again.
+	if err := session.ClickLabel("Show Desktop Widget"); err != nil {
+		t.Fatalf("ClickLabel(Show Desktop Widget on) failed: %v", err)
+	}
+	if !s.Config().WidgetVisible {
+		t.Fatal("WidgetVisible did not turn back true")
+	}
+	for _, label := range subControls {
+		if err := session.Expect("state", label, "enabled"); err != nil {
+			t.Fatalf("expected %q re-enabled while WidgetVisible=true: %v", label, err)
+		}
+	}
+	if err := session.ClickLabel("Slim Bar"); err != nil {
+		t.Fatalf("ClickLabel(Slim Bar) after re-enable failed: %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar {
+		t.Fatalf("WidgetLayout after re-enable click = %v, want WidgetLayoutBar", s.Config().WidgetLayout)
+	}
+}
+
+func TestHeadlessGeneralControlsFitDefaultViewportAndTabReachable(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		cat            *i18n.Catalog
+		noticeSubstr   string
+		generalLabels  []string
+		themeTabTarget string
+		langTabTarget  string
+		autoStartLabel string
+	}{
+		{
+			name:         "EN 480x740",
+			cat:          i18n.EN,
+			noticeSubstr: "Preview mode:",
+			generalLabels: []string{
+				i18n.EN.ThemeAutoLabel,
+				i18n.EN.ThemeDarkLabel,
+				i18n.EN.ThemeLightLabel,
+				i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel,
+				i18n.EN.LangZHLabel,
+				i18n.EN.LangENLabel,
+				i18n.EN.SettingsLaunchAtLogin,
+			},
+			themeTabTarget: i18n.EN.ThemeAutoLabel,
+			langTabTarget:  i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel,
+			autoStartLabel: i18n.EN.SettingsLaunchAtLogin,
+		},
+		{
+			name:         "ZH 480x740",
+			cat:          i18n.ZH,
+			noticeSubstr: "预览模式",
+			generalLabels: []string{
+				i18n.ZH.ThemeAutoLabel,
+				i18n.ZH.ThemeDarkLabel,
+				i18n.ZH.ThemeLightLabel,
+				i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel,
+				i18n.ZH.LangZHLabel,
+				i18n.ZH.LangENLabel,
+				i18n.ZH.SettingsLaunchAtLogin,
+			},
+			themeTabTarget: i18n.ZH.ThemeAutoLabel,
+			langTabTarget:  i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel,
+			autoStartLabel: i18n.ZH.SettingsLaunchAtLogin,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, refText := range []bool{false, true} {
+				s := New(config.Default(), Callbacks{})
+				s.SetCatalog(tc.cat)
+				s.SetAutoStartSupported(false) // 2-line preview notice exercises worst-case height
+				session := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
+
+				if err := session.CheckStrict(); err != nil {
+					t.Fatalf("CheckStrict (ref=%v) failed: %v", refText, err)
+				}
+				if err := session.Expect("layout", "clean"); err != nil {
+					t.Fatalf("Expect(layout, clean) (ref=%v) failed: %v", refText, err)
+				}
+
+				// Every General control must fit inside default 480x740 viewport without scrolling.
+				maxY := float32(theme.SettingsHeight)
+				for _, label := range tc.generalLabels {
+					hit, err := session.Locate(label)
+					if err != nil {
+						t.Fatalf("Locate(%q) (ref=%v) without scrolling failed: %v", label, refText, err)
+					}
+					bottom := hit.Bounds.Y + hit.Bounds.Height
+					if bottom > maxY {
+						t.Errorf("control %q (ref=%v) bottom = %.1f > viewport %.1f (bounds=%+v)", label, refText, bottom, maxY, hit.Bounds)
+					}
+				}
+
+				// Verify the bottom auto-start notice (including any wrapped 2nd line) fits within Y + H <= 740.
+				snap := session.Snapshot()
+				foundNotice := false
+				for _, txt := range snap.Texts {
+					if len(txt.Value) >= len(tc.noticeSubstr) && txt.Value[:len(tc.noticeSubstr)] == tc.noticeSubstr {
+						foundNotice = true
+					}
+					bottom := txt.Bounds.Y + txt.Bounds.Height
+					if bottom > maxY {
+						t.Errorf("painted text %q (ref=%v) bottom = %.1f > viewport %.1f (bounds=%+v)", txt.Value, refText, bottom, maxY, txt.Bounds)
+					}
+				}
+				if !foundNotice {
+					t.Fatalf("auto-start notice (ref=%v) starting with %q not painted", refText, tc.noticeSubstr)
+				}
+
+				// Verify keyboard Tab traversal reaches Theme, Language, and Launch at Login without scrolling.
+				themeHit, err := session.Locate(tc.themeTabTarget)
+				if err != nil {
+					t.Fatalf("Locate(%q) (ref=%v) failed: %v", tc.themeTabTarget, refText, err)
+				}
+				langHit, err := session.Locate(tc.langTabTarget)
+				if err != nil {
+					t.Fatalf("Locate(%q) (ref=%v) failed: %v", tc.langTabTarget, refText, err)
+				}
+				autoHit, err := session.Locate(tc.autoStartLabel)
+				if err != nil {
+					t.Fatalf("Locate(%q) (ref=%v) failed: %v", tc.autoStartLabel, refText, err)
+				}
+				reachedTheme := false
+				reachedLang := false
+				reachedAutoStart := false
+				for range 40 {
+					if err := session.Keys("tab"); err != nil {
+						t.Fatalf("Keys(tab) (ref=%v) failed: %v", refText, err)
+					}
+					focused := session.Snapshot().Focused
+					if focused == themeHit.ID {
+						reachedTheme = true
+					}
+					if focused == langHit.ID {
+						reachedLang = true
+					}
+					if focused == autoHit.ID {
+						reachedAutoStart = true
+						break
+					}
+				}
+				if !reachedTheme || !reachedLang || !reachedAutoStart {
+					t.Fatalf("Tab traversal (ref=%v) without scroll reached (theme=%v, lang=%v, autoStart=%v), want all true",
+						refText, reachedTheme, reachedLang, reachedAutoStart)
+				}
+			}
+		})
+	}
+}
+
+func TestHeadlessSegmentedChoiceArrowKeysAndFocus(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// Tab to Theme segmented control (lands on first segment "System").
+	themeHit, err := session.Locate(i18n.EN.ThemeAutoLabel)
+	if err != nil {
+		t.Fatalf("Locate(%q) failed: %v", i18n.EN.ThemeAutoLabel, err)
+	}
+	focusedTheme := false
+	for range 40 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to Theme failed: %v", err)
+		}
+		if session.Snapshot().Focused == themeHit.ID {
+			focusedTheme = true
+			break
+		}
+	}
+	if !focusedTheme {
+		t.Fatal("could not reach Theme segmented control via Tab")
+	}
+	if len(changes) != 0 {
+		t.Fatalf("Tabbing onto Theme emitted %d spurious OnChange calls, want 0", len(changes))
+	}
+
+	// Arrow Right: System -> Dark -> Light, Arrow Left: Light -> Dark.
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Theme Keys(right)(1) failed: %v", err)
+	}
+	if s.Config().Theme != model.ThemeDark || len(changes) != 1 || changes[0].Theme != model.ThemeDark {
+		t.Fatalf("after Theme KeyRight(1): cfg.Theme=%v changes=%+v, want ThemeDark (1 change)", s.Config().Theme, changes)
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Theme Keys(right)(2) failed: %v", err)
+	}
+	if s.Config().Theme != model.ThemeLight || len(changes) != 2 || changes[1].Theme != model.ThemeLight {
+		t.Fatalf("after Theme KeyRight(2): cfg.Theme=%v changes=%+v, want ThemeLight (2 changes)", s.Config().Theme, changes)
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Theme Keys(left) failed: %v", err)
+	}
+	if s.Config().Theme != model.ThemeDark || len(changes) != 3 || changes[2].Theme != model.ThemeDark {
+		t.Fatalf("after Theme KeyLeft: cfg.Theme=%v changes=%+v, want ThemeDark (3 changes)", s.Config().Theme, changes)
+	}
+
+	// External SetConfig while focused must not cause a spurious selection jump on next Frame.
+	ext := s.Config()
+	ext.Theme = model.ThemeLight
+	s.SetConfig(ext)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after external SetConfig failed: %v", err)
+	}
+	if s.Config().Theme != model.ThemeLight || len(changes) != 3 {
+		t.Fatalf("external SetConfig jumped back: cfg.Theme=%v changes=%d, want ThemeLight and 3", s.Config().Theme, len(changes))
+	}
+
+	// Tab to Language segmented control ("Language: System") and navigate with Right/Left arrows.
+	langAuto := i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel
+	if err := session.Keys("tab"); err != nil {
+		t.Fatalf("Keys(tab) to Language failed: %v", err)
+	}
+	if err := session.Expect("state", langAuto, "focused"); err != nil {
+		t.Fatalf("expected %q focused after Tab from Theme: %v", langAuto, err)
+	}
+	if len(changes) != 3 {
+		t.Fatalf("Tabbing to Language emitted unexpected changes: %d, want 3", len(changes))
+	}
+
+	// Right: System -> 简体中文 -> English, Left: English -> 简体中文.
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Language Keys(right)(1) failed: %v", err)
+	}
+	if s.Config().Language != model.LangZH || len(changes) != 4 || changes[3].Language != model.LangZH {
+		t.Fatalf("after Language KeyRight(1): cfg.Language=%v changes=%+v, want LangZH (4 changes)", s.Config().Language, changes)
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Language Keys(right)(2) failed: %v", err)
+	}
+	if s.Config().Language != model.LangEN || len(changes) != 5 || changes[4].Language != model.LangEN {
+		t.Fatalf("after Language KeyRight(2): cfg.Language=%v changes=%+v, want LangEN (5 changes)", s.Config().Language, changes)
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Language Keys(left) failed: %v", err)
+	}
+	if s.Config().Language != model.LangZH || len(changes) != 6 || changes[5].Language != model.LangZH {
+		t.Fatalf("after Language KeyLeft: cfg.Language=%v changes=%+v, want LangZH (6 changes)", s.Config().Language, changes)
 	}
 }
