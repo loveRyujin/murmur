@@ -168,6 +168,7 @@ type Coordinator struct {
 	drainFn        func()
 	secondLaunchFn func()
 	openSettingsFn func()
+	closePanelFn   func()
 	scratch        collector.Snapshot
 	procScratch    collector.ProcessSnapshot
 
@@ -206,6 +207,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	c.drainFn = c.drainMailbox
 	c.secondLaunchFn = c.handleSecondLaunchUI
 	c.openSettingsFn = c.OpenSettings
+	c.closePanelFn = c.closePanelFromUI
 	c.widgetOpsFn = c.runScheduledWidgetOps
 	c.nativeAppearanceFn = c.applyDeferredNativeAppearance
 	return c
@@ -277,6 +279,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 
 	c.panelView = panel.New(panel.Actions{
 		OnOpenSettings:        c.postOpenSettings,
+		OnClose:               c.postClosePanel,
 		OnTabChange:           c.onPanelTabChange,
 		OnSelectNIC:           c.onPanelSelectNIC,
 		OnSelectNetUnit:       c.onPanelSelectNetUnit,
@@ -1134,6 +1137,23 @@ func (c *Coordinator) postOpenSettings() {
 	// Defer opening Settings to the next UI loop turn so Panel's button-click
 	// paint pass finishes cleanly before Settings activates and dismisses Panel.
 	c.runtime.Post(c.openSettingsFn)
+}
+
+func (c *Coordinator) postClosePanel() {
+	if c.quitting.Load() || c.runtime == nil {
+		return
+	}
+	// Defer closing Panel to the next UI loop turn so Panel's Escape shortcut
+	// paint pass finishes cleanly before native window teardown runs.
+	c.runtime.Post(c.closePanelFn)
+}
+
+func (c *Coordinator) closePanelFromUI() {
+	if c.quitting.Load() || !c.panelOpen() {
+		return
+	}
+	c.closePanel()
+	c.quitIfNoVisibleSurfaceWithoutTray()
 }
 
 func (c *Coordinator) scheduleWidgetOps(syncCfg, resetPos bool) {

@@ -2433,3 +2433,106 @@ func TestCoordinator_DragPreservesPositionAndAutoStartErrorBanner(t *testing.T) 
 		t.Fatalf("AutoStartError() after unrelated Settings edit = %q, want %q", got, wantErr)
 	}
 }
+
+func TestCoordinatorPanelEscapeClosesAsyncAndRespectsNoTray(t *testing.T) {
+	t.Parallel()
+
+	t.Run("with_tray_escape_defers_close_via_post", func(t *testing.T) {
+		t.Parallel()
+
+		rt := &fakeRuntime{}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		if !coord.Panel().Open() {
+			t.Fatal("Panel should be open after TogglePanel")
+		}
+		panelWin := coord.panelWin
+		if panelWin == nil || panelWin.Closed() {
+			t.Fatal("panelWin should be open")
+		}
+
+		// Drive Escape through a headless session bound to coord.Panel().
+		inv := new(vivaapp.Invalidator)
+		panelCfg := coord.Panel().WindowConfig(vivaapp.StatusAnchor{}, inv, nil, nil)
+		session, err := headless.Open(panelCfg, nil, headless.Options{Strict: true})
+		if err != nil {
+			t.Fatalf("headless.Open(panel): %v", err)
+		}
+		t.Cleanup(session.Close)
+		coord.Panel().SetOpen(true)
+
+		if err := session.Keys("escape"); err != nil {
+			t.Fatalf("Keys(escape): %v", err)
+		}
+		// Must NOT close synchronously inside Page.View.
+		if panelWin.Closed() || !coord.Panel().Open() {
+			t.Fatal("Escape closed panel synchronously instead of deferring via Runtime.Post")
+		}
+		if got := rt.drainPosts(); got != 1 {
+			t.Fatalf("drainPosts() after Escape = %d, want 1", got)
+		}
+		if !panelWin.Closed() || coord.Panel().Open() {
+			t.Fatalf("after draining posted close: closed=%v open=%v, want true/false", panelWin.Closed(), coord.Panel().Open())
+		}
+		if rt.quitCalled.Load() != 0 {
+			t.Fatalf("closing panel with active tray unexpectedly quit (%d)", rt.quitCalled.Load())
+		}
+	})
+
+	t.Run("without_tray_escape_closing_last_surface_quits", func(t *testing.T) {
+		t.Parallel()
+
+		allDisabled := config.Default()
+		allDisabled.WidgetVisible = false
+		for _, id := range model.AllWidgetIDs() {
+			allDisabled.Widgets[id] = config.WidgetPlacement{Enabled: false}
+		}
+
+		rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return allDisabled, nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		// Open Panel, close the fallback Settings window so Panel is the sole visible surface.
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		if !coord.Panel().Open() {
+			t.Fatal("Panel should be open")
+		}
+		settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+		if settingsWin != nil {
+			settingsWin.Close()
+		}
+		if rt.quitCalled.Load() != 0 {
+			t.Fatal("closing Settings while Panel is open must not quit")
+		}
+
+		// Trigger deferred Escape close -> closes Panel and quits cleanly.
+		coord.postClosePanel()
+		if got := rt.drainPosts(); got != 1 {
+			t.Fatalf("drainPosts() = %d, want 1", got)
+		}
+		if coord.Panel().Open() {
+			t.Fatal("Panel still open after deferred close")
+		}
+		if rt.quitCalled.Load() != 1 {
+			t.Fatalf("Escape-closing last visible surface without tray quit count = %d, want 1", rt.quitCalled.Load())
+		}
+	})
+}
