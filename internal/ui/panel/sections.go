@@ -48,11 +48,24 @@ const (
 func (p *Panel) renderHeader(c ui.C) {
 	cat := p.catalog()
 	ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
-		ui.Row(c).Grow(1).Items(ui.Baseline).Gap(6).Clip().Children(func() {
+		ui.Row(c).Grow(1).Items(ui.Center).Gap(6).Clip().Children(func() {
+			if p.appIcon.Width > 0 && len(p.appIcon.Pix) > 0 {
+				ui.Image(c, p.appIcon).
+					Size(20, 20).
+					Radius(5).
+					Shrink(0)
+			}
+
 			ui.Text(c, cat.AppName).
 				FontSize(theme.TitleFontSize).
 				Bold().
 				Color(p.pal.TextPrimary).
+				Shrink(0)
+
+			ui.Container(c).
+				Size(6, 6).
+				Radius(3).
+				Background(p.pal.OnlineDot).
 				Shrink(0)
 
 			ui.Text(c, p.uptimeText).
@@ -64,7 +77,7 @@ func (p *Panel) renderHeader(c ui.C) {
 				Ellipsis()
 		})
 
-		if p.pillGhostButton(c, cat.PanelSettingsButton, cat.PanelSettingsTooltip).Clicked() {
+		if p.pillGhostButtonWithIcon(c, theme.IconSettings, cat.PanelSettingsButton, cat.PanelSettingsTooltip).Clicked() {
 			if p.actions.OnOpenSettings != nil {
 				p.actions.OnOpenSettings()
 			}
@@ -74,6 +87,7 @@ func (p *Panel) renderHeader(c ui.C) {
 
 func (p *Panel) pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 	return ui.ButtonBase(c, label).
+		MinHeight(24).
 		PadX(9).
 		PadY(3).
 		Radius(pillRadius).
@@ -87,6 +101,31 @@ func (p *Panel) pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 			ui.Text(c, label).
 				FontSize(theme.CaptionFontSize).
 				Color(p.pal.TextPrimary)
+		})
+}
+
+func (p *Panel) pillGhostButtonWithIcon(c ui.C, icon gfx.Icon, label, tooltip string) ui.Box {
+	return ui.ButtonBase(c, label).
+		MinHeight(24).
+		PadX(9).
+		PadY(3).
+		Radius(pillRadius).
+		Background(p.pal.PillButtonBg).
+		Border(theme.BorderWidth, p.pal.BorderSubtle).
+		Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
+		Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong)).
+		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+		Tooltip(tooltip).
+		Children(func() {
+			ui.Row(c).Items(ui.Center).Gap(4).Children(func() {
+				ui.Icon(c, icon).
+					Size(12, 12).
+					Color(p.pal.TextSecondary).
+					Shrink(0)
+				ui.Text(c, label).
+					FontSize(theme.CaptionFontSize).
+					Color(p.pal.TextPrimary)
+			})
 		})
 }
 
@@ -124,7 +163,9 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 				}
 				active := p.activeTab == tab
 				if active {
-					btn = btn.Background(p.pal.SegActiveBg)
+					btn = btn.
+						Gradient(ui.ToBottom, p.pal.SegActiveSheenTop, p.pal.SegActiveSheenBottom).
+						Shadow(gfx.ShadowXS)
 				} else {
 					btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
 						Pressed(ui.Look{}.Background(p.pal.PressedBg))
@@ -188,56 +229,61 @@ func (p *Panel) overviewChartH() float32 {
 
 func (p *Panel) renderOverviewBatteryStrip(c ui.C) {
 	cat := p.catalog()
-	ui.Row(c).
-		FillWidth().
-		PadX(tilePadX).
-		PadY(stripPadY).
-		Gap(10).
-		Items(ui.Center).
-		Radius(theme.CardRadius).
-		Background(p.pal.CardBackground).
-		Border(theme.BorderWidth, p.pal.BorderSubtle).
-		Children(func() {
-			ui.Column(c).Shrink(0).Gap(1).Children(func() {
-				ui.Text(c, cat.MetricBattery).
-					FontSize(tileTitleFontSize).
-					Bold().
-					Color(p.pal.TextPrimary)
+	p.applyCardSurface(
+		ui.Row(c).
+			FillWidth().
+			PadX(tilePadX).
+			PadY(stripPadY).
+			Gap(8).
+			Items(ui.Center).
+			Radius(theme.CardRadius).
+			Border(theme.BorderWidth, p.pal.BorderSubtle),
+	).Children(func() {
+		p.renderMetricBadge(c, theme.IconBattery, p.pal.BatteryColor(p.batteryPercent, p.batteryGreen), 22, 13)
 
-				ui.Text(c, p.batteryStatusText).
-					FontSize(theme.CaptionFontSize).
-					Color(p.batteryStatusColor)
-			})
+		ui.Column(c).Shrink(0).Gap(1).Children(func() {
+			ui.Text(c, cat.MetricBattery).
+				FontSize(tileTitleFontSize).
+				Bold().
+				Color(p.pal.TextPrimary)
 
-			ui.Progress(c, p.batteryPercent/100).
-				Status(memProgressStatus(p.batteryLevel)).
-				Grow(1).
-				MinWidth(32).
-				Height(theme.ProgressTrackHeight).
-				Label(cat.ProgressBatteryLevel)
-
-			ui.Column(c).Shrink(0).Items(ui.End).Gap(1).Children(func() {
-				ui.Text(c, p.batteryPercentText).
-					FontSize(theme.TitleFontSize).
-					Bold().
-					Mono().
-					Color(p.batteryHeroColor)
-
-				if p.batteryMetaText != "" {
-					ui.Text(c, p.batteryMetaText).
-						FontSize(theme.CaptionFontSize).
-						Mono().
-						Color(p.pal.TextMuted).
-						Ellipsis()
-				}
-			})
+			ui.Text(c, p.batteryStatusText).
+				FontSize(theme.CaptionFontSize).
+				Color(p.batteryStatusColor)
 		})
+
+		ui.Progress(c, p.batteryPercent/100).
+			Status(memProgressStatus(p.batteryLevel)).
+			Basis(0).
+			Grow(1).
+			MinWidth(20).
+			Height(theme.ProgressTrackHeight).
+			Label(cat.ProgressBatteryLevel)
+
+		ui.Column(c).Shrink(0).Items(ui.End).Gap(1).Children(func() {
+			ui.Text(c, p.batteryPercentText).
+				FontSize(theme.TitleFontSize).
+				Bold().
+				Mono().
+				Color(p.batteryHeroColor)
+
+			if p.batteryMetaText != "" {
+				ui.Text(c, p.batteryMetaText).
+					FontSize(theme.CaptionFontSize).
+					Mono().
+					Color(p.pal.TextMuted).
+					Ellipsis()
+			}
+		})
+	})
 }
 
 func (p *Panel) renderOverviewCPUTile(c ui.C) {
 	cat := p.catalog()
 	if p.clickableOverviewTile(c, cat.OpenCPUTab, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.ItemGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconCPU, p.cpuChartColor, 22, 13)
+
 			ui.Text(c, cat.MetricCPU).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -258,10 +304,7 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 				Mono().
 				Color(p.cpuHeroColor)
 
-			ui.Text(c, "›").
-				FontSize(theme.BodyFontSize).
-				Color(p.pal.TextMuted).
-				Shrink(0)
+			p.renderChevron(c)
 		})
 
 		ui.Slot(c).
@@ -280,7 +323,25 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 func (p *Panel) renderOverviewMemoryStrip(c ui.C) {
 	cat := p.catalog()
 	if p.clickableStrip(c, cat.OpenMemTab, func() {
-		ui.Column(c).Shrink(1).Gap(1).Children(func() {
+		ringCtx := c.Key("overview-mem-ring")
+		ui.Stack(ringCtx).
+			Size(36, 36).
+			Shrink(0).
+			HitWith(ui.ID(ringCtx), cat.ProgressMemoryUsage, gfx.HitOptions{
+				Role:      gfx.RoleProgressBar,
+				SkipFocus: true,
+				Range:     gfx.ValueRange{Min: 0, Max: 100, Set: true, Now: float64(p.memPercent)},
+			}).
+			Children(func() {
+				ui.Slot(ringCtx).Fill().Draw(p.drawOverviewMemRingFn)
+				ui.Row(ringCtx).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Icon(ringCtx, theme.IconMemory).
+						Size(14, 14).
+						Color(p.memAccentColor)
+				})
+			})
+
+		ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
 			ui.Text(c, cat.MetricMemory).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -293,14 +354,6 @@ func (p *Panel) renderOverviewMemoryStrip(c ui.C) {
 				Ellipsis()
 		})
 
-		ui.Progress(c, p.memPercent/100).
-			Status(memProgressStatus(p.memLevel)).
-			Basis(0).
-			Grow(1).
-			MinWidth(44).
-			Height(theme.ProgressTrackHeight).
-			Label(cat.ProgressMemoryUsage)
-
 		ui.Row(c).Items(ui.Center).Gap(4).Shrink(0).Children(func() {
 			ui.Text(c, p.memPercentText).
 				FontSize(theme.TitleFontSize).
@@ -309,10 +362,7 @@ func (p *Panel) renderOverviewMemoryStrip(c ui.C) {
 				Color(p.memHeroColor).
 				Shrink(0)
 
-			ui.Text(c, "›").
-				FontSize(theme.BodyFontSize).
-				Color(p.pal.TextMuted).
-				Shrink(0)
+			p.renderChevron(c)
 		})
 	}).Clicked() {
 		p.SetTab(TabMem)
@@ -322,7 +372,9 @@ func (p *Panel) renderOverviewMemoryStrip(c ui.C) {
 func (p *Panel) renderOverviewGPUTile(c ui.C) {
 	cat := p.catalog()
 	if p.clickableOverviewTile(c, cat.OpenGPUTab, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.ItemGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconGPU, p.gpuChartColor, 22, 13)
+
 			ui.Text(c, cat.MetricGPU).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -355,10 +407,7 @@ func (p *Panel) renderOverviewGPUTile(c ui.C) {
 				Color(p.gpuHeroColor).
 				Shrink(0)
 
-			ui.Text(c, "›").
-				FontSize(theme.BodyFontSize).
-				Color(p.pal.TextMuted).
-				Shrink(0)
+			p.renderChevron(c)
 		})
 
 		ui.Slot(c).
@@ -497,6 +546,8 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 	cat := p.catalog()
 	if p.clickableDualTile(c, cat.OpenNetTab, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconNetwork, p.pal.AccentDownload, 20, 12)
+
 			ui.Text(c, cat.MetricNetwork).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -513,26 +564,41 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 					Ellipsis()
 			}
 
-			ui.Text(c, "›").
-				FontSize(theme.BodyFontSize).
-				Color(p.pal.TextMuted).
-				Shrink(0)
+			p.renderChevron(c)
 		})
 
 		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
-			ui.Text(c, p.netDownText).
-				FontSize(theme.TitleFontSize).
-				Bold().
-				Mono().
-				Color(p.pal.AccentDownload).
-				Ellipsis()
+			ui.Row(c).
+				FillWidth().
+				PadX(7).
+				PadY(3).
+				Radius(7).
+				Background(p.pal.PillDownloadBg).
+				Items(ui.Center).
+				Children(func() {
+					ui.Text(c, p.netDownText).
+						FontSize(theme.BodyFontSize).
+						Bold().
+						Mono().
+						Color(p.pal.AccentDownload).
+						Ellipsis()
+				})
 
-			ui.Text(c, p.netUpText).
-				FontSize(theme.BodyFontSize).
-				Bold().
-				Mono().
-				Color(p.pal.AccentUpload).
-				Ellipsis()
+			ui.Row(c).
+				FillWidth().
+				PadX(7).
+				PadY(3).
+				Radius(7).
+				Background(p.pal.PillUploadBg).
+				Items(ui.Center).
+				Children(func() {
+					ui.Text(c, p.netUpText).
+						FontSize(theme.CaptionFontSize).
+						Bold().
+						Mono().
+						Color(p.pal.AccentUpload).
+						Ellipsis()
+				})
 		})
 
 		ui.Spacer(c)
@@ -554,8 +620,11 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 
 func (p *Panel) renderOverviewDiskTile(c ui.C) {
 	cat := p.catalog()
+	diskAccent := p.diskVolumeBarColor(p.diskLevel)
 	if p.clickableDualTile(c, cat.OpenDiskTab, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconDisk, diskAccent, 20, 12)
+
 			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -564,26 +633,42 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 
 			ui.Spacer(c)
 
-			ui.Text(c, p.diskPercentText).
-				FontSize(theme.TitleFontSize).
-				Bold().
-				Mono().
-				Color(p.diskHeroColor).
-				Shrink(0)
-
-			ui.Text(c, "›").
-				FontSize(theme.BodyFontSize).
-				Color(p.pal.TextMuted).
-				Shrink(0)
+			p.renderChevron(c)
 		})
 
-		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
-			diskProgressBar(c, cat.ProgressDiskUsage, p.diskPercent/100, p.diskLevel)
-			ui.Text(c, p.diskFreeShortText).
-				FontSize(theme.CaptionFontSize).
-				Mono().
-				Color(p.pal.TextMuted).
-				Ellipsis()
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(8).Children(func() {
+			ringCtx := c.Key("overview-disk-ring")
+			ui.Stack(ringCtx).
+				Size(32, 32).
+				Shrink(0).
+				HitWith(ui.ID(ringCtx), cat.ProgressDiskUsage, gfx.HitOptions{
+					Role:      gfx.RoleProgressBar,
+					SkipFocus: true,
+					Range:     gfx.ValueRange{Min: 0, Max: 100, Set: true, Now: float64(p.diskPercent)},
+				}).
+				Children(func() {
+					ui.Slot(ringCtx).Fill().Draw(p.drawOverviewDiskRingFn)
+					ui.Row(ringCtx).Fill().Items(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Icon(ringCtx, theme.IconDisk).
+							Size(12, 12).
+							Color(diskAccent)
+					})
+				})
+
+			ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
+				ui.Text(c, p.diskPercentText).
+					FontSize(theme.TitleFontSize).
+					Bold().
+					Mono().
+					Color(p.diskHeroColor).
+					Shrink(0)
+
+				ui.Text(c, p.diskFreeShortText).
+					FontSize(theme.CaptionFontSize).
+					Mono().
+					Color(p.pal.TextMuted).
+					Ellipsis()
+			})
 		})
 
 		ui.Spacer(c)
@@ -610,7 +695,9 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 func (p *Panel) renderCPUTab(c ui.C) {
 	cat := p.catalog()
 	p.panelCard(c, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(theme.ItemGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconCPU, p.cpuChartColor, 22, 13)
+
 			ui.Text(c, cat.MetricCPU).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -646,10 +733,14 @@ func (p *Panel) renderGPUTab(c ui.C) {
 	cat := p.catalog()
 	if !p.gpuAvailable {
 		p.growingCard(c, func() {
-			ui.Text(c, cat.MetricGPU).
-				FontSize(tileTitleFontSize).
-				Bold().
-				Color(p.pal.TextPrimary)
+			ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+				p.renderMetricBadge(c, theme.IconGPU, p.gpuChartColor, 22, 13)
+
+				ui.Text(c, cat.MetricGPU).
+					FontSize(tileTitleFontSize).
+					Bold().
+					Color(p.pal.TextPrimary)
+			})
 
 			ui.Column(c).FillWidth().Grow(1).Justify(ui.Center).Items(ui.Center).Children(func() {
 				ui.Text(c, cat.GPUUnavailable).
@@ -663,7 +754,9 @@ func (p *Panel) renderGPUTab(c ui.C) {
 	showProcs := p.gpuProcSupported || p.gpuProcCount > 0
 
 	p.panelCard(c, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconGPU, p.gpuChartColor, 22, 13)
+
 			ui.Text(c, cat.MetricGPU).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -803,7 +896,9 @@ func (p *Panel) renderGPUTab(c ui.C) {
 func (p *Panel) renderMemTab(c ui.C) {
 	cat := p.catalog()
 	p.panelCard(c, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconMemory, p.memAccentColor, 22, 13)
+
 			ui.Text(c, cat.MetricMemory).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -846,6 +941,8 @@ func (p *Panel) renderNetTab(c ui.C) {
 	cat := p.catalog()
 	p.panelCard(c, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconNetwork, p.pal.AccentDownload, 22, 13)
+
 			ui.Text(c, cat.MetricNetwork).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -1045,7 +1142,9 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 func (p *Panel) renderDiskTab(c ui.C) {
 	cat := p.catalog()
 	p.panelCard(c, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Center).Gap(compactGap).Children(func() {
+			p.renderMetricBadge(c, theme.IconDisk, p.diskVolumeBarColor(p.diskLevel), 22, 13)
+
 			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
@@ -1462,56 +1561,89 @@ func (p *Panel) renderDetailChart(c ui.C, label string, v *chart.AreaChartView, 
 	}
 }
 
+func (p *Panel) renderMetricBadge(c ui.C, icon gfx.Icon, accent ui.Color, boxSize, iconSize float32) {
+	ui.Row(c).
+		Size(boxSize, boxSize).
+		Radius(6).
+		Background(p.pal.IconBadgeBg(accent)).
+		Items(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Children(func() {
+			ui.Icon(c, icon).
+				Size(iconSize, iconSize).
+				Color(accent)
+		})
+}
+
+func (p *Panel) renderChevron(c ui.C) {
+	ui.Icon(c, theme.IconChevronRight).
+		Size(12, 12).
+		Color(p.pal.TextMuted).
+		Shrink(0)
+}
+
+func (p *Panel) applyCardSurface(box ui.Box) ui.Box {
+	if p.backdropActive {
+		return box.
+			Gradient(ui.ToBottom, p.pal.CardSheenTop, p.pal.CardSheenBottom).
+			Shadow(gfx.ShadowXS)
+	}
+	return box.
+		Background(p.pal.CardBackgroundSolid).
+		Shadow(gfx.ShadowXS)
+}
+
 func (p *Panel) panelCard(c ui.C, body func()) ui.Box {
-	return ui.Column(c).
-		FillWidth().
-		PadX(tilePadX).
-		PadY(tilePadY).
-		Gap(theme.ItemGap).
-		Radius(theme.CardRadius).
-		Background(p.pal.CardBackground).
-		Border(theme.BorderWidth, p.pal.BorderSubtle).
-		Children(body)
+	return p.applyCardSurface(
+		ui.Column(c).
+			FillWidth().
+			PadX(tilePadX).
+			PadY(tilePadY).
+			Gap(theme.ItemGap).
+			Radius(theme.CardRadius).
+			Border(theme.BorderWidth, p.pal.BorderSubtle),
+	).Children(body)
 }
 
 func (p *Panel) compactCard(c ui.C, body func()) ui.Box {
-	return ui.Column(c).
-		FillWidth().
-		PadX(tilePadX).
-		PadY(8).
-		Gap(compactGap).
-		Radius(theme.CardRadius).
-		Background(p.pal.CardBackground).
-		Border(theme.BorderWidth, p.pal.BorderSubtle).
-		Children(body)
+	return p.applyCardSurface(
+		ui.Column(c).
+			FillWidth().
+			PadX(tilePadX).
+			PadY(8).
+			Gap(compactGap).
+			Radius(theme.CardRadius).
+			Border(theme.BorderWidth, p.pal.BorderSubtle),
+	).Children(body)
 }
 
 func (p *Panel) growingCard(c ui.C, body func()) ui.Box {
-	return ui.Column(c).
-		FillWidth().
-		Grow(1).
-		PadX(tilePadX).
-		PadY(tilePadY).
-		Gap(theme.ItemGap).
-		Radius(theme.CardRadius).
-		Background(p.pal.CardBackground).
-		Border(theme.BorderWidth, p.pal.BorderSubtle).
-		Clip().
-		Children(body)
+	return p.applyCardSurface(
+		ui.Column(c).
+			FillWidth().
+			Grow(1).
+			PadX(tilePadX).
+			PadY(tilePadY).
+			Gap(theme.ItemGap).
+			Radius(theme.CardRadius).
+			Border(theme.BorderWidth, p.pal.BorderSubtle).
+			Clip(),
+	).Children(body)
 }
 
 func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box {
 	var hit ui.Box
 	ui.Stack(c).FillWidth().Children(func() {
-		ui.Column(c).
-			FillWidth().
-			PadX(tilePadX).
-			PadY(overviewTilePadY).
-			Gap(overviewTileGap).
-			Radius(theme.CardRadius).
-			Background(p.pal.CardBackground).
-			Border(theme.BorderWidth, p.pal.BorderSubtle).
-			Children(body)
+		p.applyCardSurface(
+			ui.Column(c).
+				FillWidth().
+				PadX(tilePadX).
+				PadY(overviewTilePadY).
+				Gap(overviewTileGap).
+				Radius(theme.CardRadius).
+				Border(theme.BorderWidth, p.pal.BorderSubtle),
+		).Children(body)
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).
@@ -1526,16 +1658,16 @@ func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box 
 func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 	var hit ui.Box
 	ui.Stack(c).FillWidth().Children(func() {
-		ui.Row(c).
-			FillWidth().
-			PadX(tilePadX).
-			PadY(stripPadY).
-			Gap(10).
-			Items(ui.Center).
-			Radius(theme.CardRadius).
-			Background(p.pal.CardBackground).
-			Border(theme.BorderWidth, p.pal.BorderSubtle).
-			Children(body)
+		p.applyCardSurface(
+			ui.Row(c).
+				FillWidth().
+				PadX(tilePadX).
+				PadY(stripPadY).
+				Gap(10).
+				Items(ui.Center).
+				Radius(theme.CardRadius).
+				Border(theme.BorderWidth, p.pal.BorderSubtle),
+		).Children(body)
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).
@@ -1550,16 +1682,16 @@ func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 func (p *Panel) clickableDualTile(c ui.C, label string, body func()) ui.Box {
 	var hit ui.Box
 	ui.Stack(c).Basis(0).Grow(1).FillHeight().Children(func() {
-		ui.Column(c).
-			Fill().
-			PadX(tilePadX).
-			PadY(overviewTilePadY).
-			Gap(overviewTileGap).
-			Radius(theme.CardRadius).
-			Background(p.pal.CardBackground).
-			Border(theme.BorderWidth, p.pal.BorderSubtle).
-			Clip().
-			Children(body)
+		p.applyCardSurface(
+			ui.Column(c).
+				Fill().
+				PadX(tilePadX).
+				PadY(overviewTilePadY).
+				Gap(overviewTileGap).
+				Radius(theme.CardRadius).
+				Border(theme.BorderWidth, p.pal.BorderSubtle).
+				Clip(),
+		).Children(body)
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).

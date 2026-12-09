@@ -584,6 +584,7 @@ func TestPaletteMethods_ZeroAllocs(t *testing.T) {
 			sink = pal.BatteryColor(25, false)
 			sink = pal.VRAMBarColor(theme.LoadNormal)
 			sink = pal.VRAMBadgeBg(theme.LoadCritical)
+			sink = pal.IconBadgeBg(pal.LoadNormal)
 		}
 	})
 	_ = sink
@@ -662,12 +663,27 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			bgs := []struct {
+			solidBgs := []struct {
 				name string
 				col  gfx.Color
 			}{
 				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
 				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+			}
+			cardSheenTop := compositeOverOpaque(tc.pal.CardSheenTop, tc.pal.PanelBackgroundSolid)
+			cardSheenBot := compositeOverOpaque(tc.pal.CardSheenBottom, tc.pal.PanelBackgroundSolid)
+			widgetSheenTop := compositeOverOpaque(tc.pal.WidgetSheenTop, tc.pal.PanelBackgroundSolid)
+			widgetSheenBot := compositeOverOpaque(tc.pal.WidgetSheenBottom, tc.pal.PanelBackgroundSolid)
+			allSurfaces := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+				{name: "CardSheenTop", col: cardSheenTop},
+				{name: "CardSheenBottom", col: cardSheenBot},
+				{name: "WidgetSheenTop", col: widgetSheenTop},
+				{name: "WidgetSheenBottom", col: widgetSheenBot},
 			}
 			fgs := []struct {
 				name string
@@ -680,9 +696,11 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 				{name: "LoadWarning", col: tc.pal.LoadWarning},
 				{name: "LoadCritical", col: tc.pal.LoadCritical},
 				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentDownload", col: tc.pal.AccentDownload},
+				{name: "AccentUpload", col: tc.pal.AccentUpload},
 				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
 			}
-			for _, bg := range bgs {
+			for _, bg := range allSurfaces {
 				for _, fg := range fgs {
 					ratio := wcagContrastOverOpaque(fg.col, bg.col)
 					if ratio < minRatio {
@@ -694,7 +712,7 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 
 			// Verify VRAM badge text over VRAMBadgeNormal composited on WidgetBackground
 			// (backed by PanelBackgroundSolid and CardBackgroundSolid) meets WCAG AA >= 4.5:1.
-			for _, base := range bgs {
+			for _, base := range solidBgs {
 				widgetSurf := compositeOverOpaque(tc.pal.WidgetBackground, base.col)
 				vramBadgeSurf := compositeOverOpaque(tc.pal.VRAMBadgeNormal, widgetSurf)
 				ratio := wcagContrastOverOpaque(tc.pal.AccentVRAM, vramBadgeSurf)
@@ -814,6 +832,246 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 					}
 				}
 			}
+
+			// Verify AccentDownload over PillDownloadBg and AccentUpload over PillUploadBg
+			// pass WCAG AA >= 4.5:1 on both translucent glass cards and opaque solid cards.
+			for _, surf := range []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "CardGlass", col: cardGlass},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+				{name: "CardSheenTop", col: cardSheenTop},
+				{name: "CardSheenBottom", col: cardSheenBot},
+			} {
+				downSurf := compositeOverOpaque(tc.pal.PillDownloadBg, surf.col)
+				if ratio := wcagContrastOverOpaque(tc.pal.AccentDownload, downSurf); ratio < minRatio {
+					t.Errorf("%s.AccentDownload on PillDownloadBg/%s contrast = %.2f:1, want >= %.1f:1",
+						tc.name, surf.name, ratio, minRatio)
+				}
+				upSurf := compositeOverOpaque(tc.pal.PillUploadBg, surf.col)
+				if ratio := wcagContrastOverOpaque(tc.pal.AccentUpload, upSurf); ratio < minRatio {
+					t.Errorf("%s.AccentUpload on PillUploadBg/%s contrast = %.2f:1, want >= %.1f:1",
+						tc.name, surf.name, ratio, minRatio)
+				}
+			}
+
+			// Verify every metric badge icon accent passes WCAG 1.4.11 non-text >= 3.0:1
+			// over IconBadgeBg(accent) composited across all 6 panel/card/widget surfaces.
+			badgeAccents := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "LoadNormal", col: tc.pal.LoadNormal},
+				{name: "AccentMemory", col: tc.pal.AccentMemory},
+				{name: "AccentGPU", col: tc.pal.AccentGPU},
+				{name: "AccentDownload", col: tc.pal.AccentDownload},
+				{name: "AccentUpload", col: tc.pal.AccentUpload},
+				{name: "AccentDisk", col: tc.pal.AccentDisk},
+				{name: "AccentVRAM", col: tc.pal.AccentVRAM},
+				{name: "LoadWarning", col: tc.pal.LoadWarning},
+				{name: "LoadCritical", col: tc.pal.LoadCritical},
+			}
+			for _, surf := range allSurfaces {
+				for _, acc := range badgeAccents {
+					badgeSurf := compositeOverOpaque(tc.pal.IconBadgeBg(acc.col), surf.col)
+					if ratio := wcagContrastOverOpaque(acc.col, badgeSurf); ratio < minNonTextRatio {
+						t.Errorf("%s.%s on IconBadgeBg/%s non-text contrast = %.2f:1, want >= %.1f:1",
+							tc.name, acc.name, surf.name, ratio, minNonTextRatio)
+					}
+				}
+			}
+
+			// Verify OnlineDot passes WCAG 1.4.11 non-text >= 3.0:1 on panel header surfaces.
+			if ratio := wcagContrastOverOpaque(tc.pal.OnlineDot, tc.pal.PanelBackgroundSolid); ratio < minNonTextRatio {
+				t.Errorf("%s.OnlineDot on PanelBackgroundSolid non-text contrast = %.2f:1, want >= %.1f:1",
+					tc.name, ratio, minNonTextRatio)
+			}
 		})
+	}
+}
+
+func TestPalette_IconBadgeBg(t *testing.T) {
+	t.Parallel()
+
+	dark := theme.DarkPalette()
+	light := theme.LightPalette()
+
+	darkBg := dark.IconBadgeBg(dark.LoadNormal)
+	if darkBg.Red != dark.LoadNormal.Red || darkBg.Green != dark.LoadNormal.Green || darkBg.Blue != dark.LoadNormal.Blue {
+		t.Fatalf("DarkPalette.IconBadgeBg RGB = %+v, want %+v", darkBg, dark.LoadNormal)
+	}
+	if math.Abs(float64(darkBg.Alpha)-0.16) > 1e-4 {
+		t.Fatalf("DarkPalette.IconBadgeBg alpha = %v, want 0.16", darkBg.Alpha)
+	}
+
+	lightBg := light.IconBadgeBg(light.LoadNormal)
+	if lightBg.Red != light.LoadNormal.Red || lightBg.Green != light.LoadNormal.Green || lightBg.Blue != light.LoadNormal.Blue {
+		t.Fatalf("LightPalette.IconBadgeBg RGB = %+v, want %+v", lightBg, light.LoadNormal)
+	}
+	if math.Abs(float64(lightBg.Alpha)-0.12) > 1e-4 {
+		t.Fatalf("LightPalette.IconBadgeBg alpha = %v, want 0.12", lightBg.Alpha)
+	}
+}
+
+func TestIcons_GeometryAndTessellation(t *testing.T) {
+	t.Parallel()
+
+	icons := []struct {
+		name string
+		icon gfx.Icon
+	}{
+		{name: "IconCPU", icon: theme.IconCPU},
+		{name: "IconGPU", icon: theme.IconGPU},
+		{name: "IconMemory", icon: theme.IconMemory},
+		{name: "IconNetwork", icon: theme.IconNetwork},
+		{name: "IconDisk", icon: theme.IconDisk},
+		{name: "IconBattery", icon: theme.IconBattery},
+		{name: "IconSettings", icon: theme.IconSettings},
+		{name: "IconTray", icon: theme.IconTray},
+		{name: "IconPulse", icon: theme.IconPulse},
+		{name: "IconWidget", icon: theme.IconWidget},
+		{name: "IconSliders", icon: theme.IconSliders},
+		{name: "IconMonitor", icon: theme.IconMonitor},
+		{name: "IconMoon", icon: theme.IconMoon},
+		{name: "IconSun", icon: theme.IconSun},
+		{name: "IconChevronRight", icon: theme.IconChevronRight},
+	}
+
+	var canvas gfx.Canvas
+	tint := theme.DarkPalette().TextPrimary
+	bounds := gfx.Rect{X: 4, Y: 4, Width: 16, Height: 16}
+
+	for _, tc := range icons {
+		if tc.icon.ViewBox != 24 {
+			t.Errorf("%s.ViewBox = %v, want 24", tc.name, tc.icon.ViewBox)
+		}
+		if tc.icon.Stroke <= 0 {
+			t.Errorf("%s.Stroke = %v, want > 0", tc.name, tc.icon.Stroke)
+		}
+		if tc.icon.Cap != gfx.CapRound || tc.icon.Join != gfx.JoinRound {
+			t.Errorf("%s Cap/Join = (%v, %v), want (CapRound, JoinRound)", tc.name, tc.icon.Cap, tc.icon.Join)
+		}
+		if len(tc.icon.Commands) == 0 {
+			t.Errorf("%s.Commands is empty", tc.name)
+			continue
+		}
+		canvas.Reset()
+		canvas.DrawIcon(tc.icon, bounds, tint)
+		if len(canvas.Triangles()) == 0 {
+			t.Errorf("%s produced 0 triangles when tessellated via DrawIcon", tc.name)
+		}
+	}
+}
+
+func TestPaintRingGauge_EdgeCases(t *testing.T) {
+	t.Parallel()
+
+	pal := theme.DarkPalette()
+	bounds := gfx.Rect{X: 10, Y: 12, Width: 36, Height: 36}
+
+	// Nil canvas must not panic.
+	theme.PaintRingGauge(nil, bounds, 0.5, pal.TrackBackground, pal.AccentMemory, 3.5)
+
+	var canvas gfx.Canvas
+	// Degenerate bounds or stroke widths produce no geometry and never panic.
+	for _, tc := range []struct {
+		name   string
+		rect   gfx.Rect
+		stroke float32
+	}{
+		{name: "zero width", rect: gfx.Rect{Width: 0, Height: 36}, stroke: 3},
+		{name: "zero height", rect: gfx.Rect{Width: 36, Height: 0}, stroke: 3},
+		{name: "zero stroke", rect: bounds, stroke: 0},
+		{name: "negative stroke", rect: bounds, stroke: -2},
+		{name: "stroke exceeds bounds", rect: gfx.Rect{Width: 6, Height: 6}, stroke: 8},
+	} {
+		canvas.Reset()
+		theme.PaintRingGauge(&canvas, tc.rect, 0.5, pal.TrackBackground, pal.AccentMemory, tc.stroke)
+		if got := len(canvas.Triangles()); got != 0 {
+			t.Errorf("%s produced %d triangles, want 0", tc.name, got)
+		}
+	}
+
+	// Non-positive and NaN/-Inf fractions draw track only; positive fractions add fill arc.
+	canvas.Reset()
+	theme.PaintRingGauge(&canvas, bounds, 0, pal.TrackBackground, pal.AccentMemory, 3.5)
+	trackOnly := len(canvas.Triangles())
+	if trackOnly == 0 {
+		t.Fatal("0% ring gauge produced 0 triangles, want non-empty track")
+	}
+
+	for _, frac := range []float32{float32(math.NaN()), float32(math.Inf(-1)), -0.25} {
+		canvas.Reset()
+		theme.PaintRingGauge(&canvas, bounds, frac, pal.TrackBackground, pal.AccentMemory, 3.5)
+		if got := len(canvas.Triangles()); got != trackOnly {
+			t.Errorf("fraction=%v produced %d triangles, want track-only %d", frac, got, trackOnly)
+		}
+	}
+
+	for _, frac := range []float32{0.001, 0.25, 0.65, 1.0, 1.5, float32(math.Inf(1))} {
+		canvas.Reset()
+		theme.PaintRingGauge(&canvas, bounds, frac, pal.TrackBackground, pal.AccentMemory, 3.5)
+		if got := len(canvas.Triangles()); got <= trackOnly {
+			t.Errorf("fraction=%v produced %d triangles, want > track-only %d", frac, got, trackOnly)
+		}
+	}
+}
+
+func TestPaintRingGauge_ZeroAllocs(t *testing.T) {
+	pal := theme.DarkPalette()
+	var canvas gfx.Canvas
+	bounds := gfx.Rect{X: 8, Y: 8, Width: 36, Height: 36}
+
+	// Warm up canvas retained path and triangle buffers across full-arc capacity.
+	for _, f := range [...]float32{0, 0.01, 0.42, 0.85, 1.0} {
+		canvas.Reset()
+		theme.PaintRingGauge(&canvas, bounds, f, pal.TrackBackground, pal.AccentMemory, 3.5)
+	}
+
+	allocs := testing.AllocsPerRun(500, func() {
+		canvas.Reset()
+		theme.PaintRingGauge(&canvas, bounds, 0.64, pal.TrackBackground, pal.AccentMemory, 3.5)
+	})
+	if allocs != 0 {
+		t.Fatalf("PaintRingGauge allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestRGBAToPremultipliedBGRA(t *testing.T) {
+	t.Parallel()
+
+	if got := theme.RGBAToPremultipliedBGRA(nil); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(nil) = %v, want nil", got)
+	}
+	if got := theme.RGBAToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(short) = %v, want nil", got)
+	}
+
+	in := []byte{
+		// Opaque pixel: R=255, G=128, B=64, A=255 -> B=64, G=128, R=255, A=255
+		255, 128, 64, 255,
+		// Fully transparent pixel: R=255, G=128, B=64, A=0 -> B=0, G=0, R=0, A=0
+		255, 128, 64, 0,
+		// Semi-transparent pixel: R=200, G=100, B=50, A=128
+		// B=(50*128+127)/255=25, G=(100*128+127)/255=50, R=(200*128+127)/255=100, A=128
+		200, 100, 50, 128,
+		// Trailing incomplete pixel bytes should be ignored safely.
+		99, 88,
+	}
+	want := []byte{
+		64, 128, 255, 255,
+		0, 0, 0, 0,
+		25, 50, 100, 128,
+	}
+
+	got := theme.RGBAToPremultipliedBGRA(in)
+	if len(got) != len(want) {
+		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("RGBAToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
+		}
 	}
 }

@@ -33,35 +33,44 @@ const TitleSummary = "MurmurWidget_Summary"
 
 const (
 	// Compact Card geometry constants (in logical pixels).
-	summaryCardPadX      float32 = 12
-	summaryCardPadY      float32 = 11 // 11*2 + 1*2 border = 24px vertical chrome
-	summaryCardRowH      float32 = 22
-	summaryCardRowGap    float32 = 10
-	summaryCardDotSize   float32 = 6
-	summaryCardLabelW    float32 = 30
-	summaryCardPctW      float32 = 34
-	summaryCardMetaW     float32 = 68
-	summaryCardInnerGap  float32 = 5
-	summaryProgressH     float32 = 4
-	summaryProgressR     float32 = 2
-	summaryLabelFontSize float32 = 11
-	summaryValueFontSize float32 = 11
-	summaryMetaFontSize  float32 = 10
+	summaryCardPadX        float32 = 12
+	summaryCardPadY        float32 = 11 // 11*2 + 1*2 border = 24px vertical chrome
+	summaryCardGrabberPadT float32 = 4  // 4 top + 3 grabber + 4 bottom margin = 11px matching summaryCardPadY
+	summaryCardGrabberW    float32 = 28
+	summaryCardGrabberH    float32 = 3
+	summaryCardGrabberGapB float32 = 4
+	summaryCardRowH        float32 = 22
+	summaryCardRowGap      float32 = 10
+	summaryCardBadgeSize   float32 = 16
+	summaryCardBadgeRadius float32 = 5
+	summaryCardBadgeIconSz float32 = 11
+	summaryCardLabelW      float32 = 30
+	summaryCardPctW        float32 = 34
+	summaryCardMetaW       float32 = 68
+	summaryCardInnerGap    float32 = 5
+	summaryProgressH       float32 = 5
+	summaryProgressR       float32 = 2.5
+	summaryLabelFontSize   float32 = 11
+	summaryValueFontSize   float32 = 11
+	summaryMetaFontSize    float32 = 10
 
 	// Slim Bar geometry constants (in logical pixels).
 	summaryBarPadX       float32 = 12
 	summaryBarGap        float32 = 8
 	summaryBarSegGap     float32 = 4
+	summaryBarGripW      float32 = 3
+	summaryBarGripH      float32 = 12
+	summaryBarIconSize   float32 = 12
 	summaryBarDividerW   float32 = 1
 	summaryBarDividerH   float32 = 13
-	summaryBarChromeW            = 26 // 2*PadX(12) + 2*Border(1)
+	summaryBarChromeW            = 37 // 2*PadX(12) + 2*Border(1) + Grip(3) + Gap(8) (constant across locked/unlocked)
 	summaryBarSeparatorW         = 17 // Gap(8) + Divider(1) + Gap(8)
 	summaryBarMinW               = 120
-	summaryBarSegCPUW            = 82
-	summaryBarSegGPUW            = 166
-	summaryBarSegMemW            = 86
+	summaryBarSegCPUW            = 88
+	summaryBarSegGPUW            = 172
+	summaryBarSegMemW            = 92
 	summaryBarSegNetW            = 166
-	summaryBarSegDiskW           = 82
+	summaryBarSegDiskW           = 88
 
 	maxCompactByteRate = 9999.0 * float64(uint64(1)<<60)
 	maxCompactBitRate  = 9999.0 * 1e18
@@ -870,111 +879,156 @@ func (c *SummaryCard) View(ctx ui.C) {
 	c.viewCard(ctx)
 }
 
+func (c *SummaryCard) applySurface(box ui.Box) ui.Box {
+	if c.OpaqueFallback() {
+		return box.Background(c.surfaceColor())
+	}
+	return box.Gradient(ui.ToBottom, c.pal.WidgetSheenTop, c.pal.WidgetSheenBottom)
+}
+
+func (c *SummaryCard) renderCardIconBadge(ctx ui.C, icon gfx.Icon, accent gfx.Color) {
+	ui.Row(ctx).
+		Size(summaryCardBadgeSize, summaryCardBadgeSize).
+		Radius(summaryCardBadgeRadius).
+		Background(c.pal.IconBadgeBg(accent)).
+		Items(ui.Center).
+		Justify(ui.Center).
+		Shrink(0).
+		Children(func() {
+			ui.Icon(ctx, icon).
+				Size(summaryCardBadgeIconSz, summaryCardBadgeIconSz).
+				Color(accent)
+		})
+}
+
 func (c *SummaryCard) viewCard(ctx ui.C) {
 	cat := c.catalog()
-	root := ui.Column(ctx).
-		Fill().
-		PadX(summaryCardPadX).
-		PadY(summaryCardPadY).
-		Gap(summaryCardRowGap).
-		Radius(c.CornerRadius()).
-		Border(theme.BorderWidth, c.borderColor()).
-		Background(c.surfaceColor()).
-		Clip()
+	root := c.applySurface(
+		ui.Column(ctx).
+			Fill().
+			PadLeft(summaryCardPadX).
+			PadRight(summaryCardPadX).
+			PadBottom(summaryCardPadY).
+			Radius(c.CornerRadius()).
+			Border(theme.BorderWidth, c.borderColor()).
+			Clip(),
+	)
 	if !c.locked {
-		root = root.MovesWindow()
+		root = root.PadTop(summaryCardGrabberPadT).MovesWindow()
+	} else {
+		root = root.PadTop(summaryCardPadY)
 	}
 	root.Children(func() {
-		if c.metrics.CPU {
-			c.renderCardBarRow(
-				ctx,
-				c.pal.LoadNormal,
-				cat.TabCPU,
-				c.cpuPercentText,
-				c.pal.HeroColorForLevel(c.cpuLevel),
-				c.cpuBarPct,
-				c.pal.ColorForLevel(c.cpuLevel),
-				c.cpuMetaText,
-				c.pal.TextMuted,
-			)
+		if !c.locked {
+			ui.Row(ctx).
+				FillWidth().
+				Justify(ui.Center).
+				MarginBottom(summaryCardGrabberGapB).
+				Children(func() {
+					ui.Container(ctx).
+						Size(summaryCardGrabberW, summaryCardGrabberH).
+						Radius(999).
+						Background(c.pal.BorderStrong)
+				})
 		}
-		if c.metrics.GPU {
-			pctColor := c.pal.TextMuted
-			if c.gpuAvailable {
-				pctColor = c.pal.HeroColorForLevel(c.gpuLevel)
+
+		ui.Column(ctx).FillWidth().Gap(summaryCardRowGap).Children(func() {
+			if c.metrics.CPU {
+				c.renderCardBarRow(
+					ctx,
+					theme.IconCPU,
+					c.pal.LoadNormal,
+					cat.TabCPU,
+					c.cpuPercentText,
+					c.pal.HeroColorForLevel(c.cpuLevel),
+					c.cpuBarPct,
+					c.pal.ColorForLevel(c.cpuLevel),
+					c.cpuMetaText,
+					c.pal.TextMuted,
+				)
 			}
-			barColor := c.pal.AccentGPU
-			switch c.gpuLevel {
-			case theme.LoadWarning:
-				barColor = c.pal.LoadWarning
-			case theme.LoadCritical:
-				barColor = c.pal.LoadCritical
+			if c.metrics.GPU {
+				pctColor := c.pal.TextMuted
+				if c.gpuAvailable {
+					pctColor = c.pal.HeroColorForLevel(c.gpuLevel)
+				}
+				barColor := c.pal.AccentGPU
+				switch c.gpuLevel {
+				case theme.LoadWarning:
+					barColor = c.pal.LoadWarning
+				case theme.LoadCritical:
+					barColor = c.pal.LoadCritical
+				}
+				metaColor := c.pal.TextMuted
+				if c.gpuHasVRAMBadge {
+					metaColor = c.pal.VRAMBarColor(c.gpuVRAMLevel)
+				}
+				c.renderCardBarRow(
+					ctx,
+					theme.IconGPU,
+					c.pal.AccentGPU,
+					cat.TabGPU,
+					c.gpuPercentText,
+					pctColor,
+					c.gpuBarPct,
+					barColor,
+					c.gpuMetaText,
+					metaColor,
+				)
 			}
-			metaColor := c.pal.TextMuted
-			if c.gpuHasVRAMBadge {
-				metaColor = c.pal.VRAMBarColor(c.gpuVRAMLevel)
+			if c.metrics.Memory {
+				barColor := c.pal.AccentMemory
+				switch c.memLevel {
+				case theme.LoadWarning:
+					barColor = c.pal.LoadWarning
+				case theme.LoadCritical:
+					barColor = c.pal.LoadCritical
+				}
+				c.renderCardBarRow(
+					ctx,
+					theme.IconMemory,
+					c.pal.AccentMemory,
+					cat.TabMem,
+					c.memPercentText,
+					c.pal.HeroColorForLevel(c.memLevel),
+					c.memBarPct,
+					barColor,
+					c.memMetaText,
+					c.pal.TextMuted,
+				)
 			}
-			c.renderCardBarRow(
-				ctx,
-				c.pal.AccentGPU,
-				cat.TabGPU,
-				c.gpuPercentText,
-				pctColor,
-				c.gpuBarPct,
-				barColor,
-				c.gpuMetaText,
-				metaColor,
-			)
-		}
-		if c.metrics.Memory {
-			barColor := c.pal.AccentMemory
-			switch c.memLevel {
-			case theme.LoadWarning:
-				barColor = c.pal.LoadWarning
-			case theme.LoadCritical:
-				barColor = c.pal.LoadCritical
+			if c.metrics.Disk {
+				barColor := c.pal.AccentDisk
+				switch c.diskLevel {
+				case theme.LoadWarning:
+					barColor = c.pal.LoadWarning
+				case theme.LoadCritical:
+					barColor = c.pal.LoadCritical
+				}
+				c.renderCardBarRow(
+					ctx,
+					theme.IconDisk,
+					c.pal.AccentDisk,
+					cat.TabDisk,
+					c.diskPercentText,
+					c.pal.HeroColorForLevel(c.diskLevel),
+					c.diskBarPct,
+					barColor,
+					c.diskMetaText,
+					c.pal.TextMuted,
+				)
 			}
-			c.renderCardBarRow(
-				ctx,
-				c.pal.AccentMemory,
-				cat.TabMem,
-				c.memPercentText,
-				c.pal.HeroColorForLevel(c.memLevel),
-				c.memBarPct,
-				barColor,
-				c.memMetaText,
-				c.pal.TextMuted,
-			)
-		}
-		if c.metrics.Disk {
-			barColor := c.pal.AccentDisk
-			switch c.diskLevel {
-			case theme.LoadWarning:
-				barColor = c.pal.LoadWarning
-			case theme.LoadCritical:
-				barColor = c.pal.LoadCritical
+			if c.metrics.Network {
+				c.renderCardNetRow(ctx, cat.TabNet)
 			}
-			c.renderCardBarRow(
-				ctx,
-				c.pal.AccentDisk,
-				cat.TabDisk,
-				c.diskPercentText,
-				c.pal.HeroColorForLevel(c.diskLevel),
-				c.diskBarPct,
-				barColor,
-				c.diskMetaText,
-				c.pal.TextMuted,
-			)
-		}
-		if c.metrics.Network {
-			c.renderCardNetRow(ctx, cat.TabNet)
-		}
+		})
 	})
 }
 
 func (c *SummaryCard) renderCardBarRow(
 	ctx ui.C,
-	dotColor gfx.Color,
+	icon gfx.Icon,
+	accent gfx.Color,
 	label string,
 	pctText string,
 	pctColor gfx.Color,
@@ -984,11 +1038,7 @@ func (c *SummaryCard) renderCardBarRow(
 	metaColor gfx.Color,
 ) {
 	ui.Row(ctx).FillWidth().Height(summaryCardRowH).Items(ui.Center).Gap(summaryCardInnerGap).Children(func() {
-		ui.Container(ctx).
-			Size(summaryCardDotSize, summaryCardDotSize).
-			Radius(summaryCardDotSize / 2).
-			Background(dotColor).
-			Shrink(0)
+		c.renderCardIconBadge(ctx, icon, accent)
 
 		ui.Row(ctx).Width(summaryCardLabelW).Items(ui.Center).Shrink(0).Children(func() {
 			ui.Text(ctx, label).
@@ -1035,11 +1085,7 @@ func (c *SummaryCard) renderCardBarRow(
 
 func (c *SummaryCard) renderCardNetRow(ctx ui.C, label string) {
 	ui.Row(ctx).FillWidth().Height(summaryCardRowH).Items(ui.Center).Gap(summaryCardInnerGap).Children(func() {
-		ui.Container(ctx).
-			Size(summaryCardDotSize, summaryCardDotSize).
-			Radius(summaryCardDotSize / 2).
-			Background(c.pal.AccentDownload).
-			Shrink(0)
+		c.renderCardIconBadge(ctx, theme.IconNetwork, c.pal.AccentDownload)
 
 		ui.Row(ctx).Width(summaryCardLabelW).Items(ui.Center).Shrink(0).Children(func() {
 			ui.Text(ctx, label).
@@ -1069,20 +1115,29 @@ func (c *SummaryCard) renderCardNetRow(ctx ui.C, label string) {
 
 func (c *SummaryCard) viewBar(ctx ui.C) {
 	cat := c.catalog()
-	root := ui.Row(ctx).
-		Fill().
-		PadX(summaryBarPadX).
-		Items(ui.Center).
-		Justify(ui.Center).
-		Gap(summaryBarGap).
-		Radius(c.CornerRadius()).
-		Border(theme.BorderWidth, c.borderColor()).
-		Background(c.surfaceColor()).
-		Clip()
+	root := c.applySurface(
+		ui.Row(ctx).
+			Fill().
+			PadX(summaryBarPadX).
+			Items(ui.Center).
+			Justify(ui.Center).
+			Gap(summaryBarGap).
+			Radius(c.CornerRadius()).
+			Border(theme.BorderWidth, c.borderColor()).
+			Clip(),
+	)
 	if !c.locked {
 		root = root.MovesWindow()
 	}
 	root.Children(func() {
+		if !c.locked {
+			ui.Container(ctx).
+				Size(summaryBarGripW, summaryBarGripH).
+				Radius(999).
+				Background(c.pal.BorderStrong).
+				Shrink(0)
+		}
+
 		emitted := false
 		emitSep := func() {
 			if emitted {
@@ -1096,7 +1151,7 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 
 		if c.metrics.CPU {
 			emitSep()
-			c.renderBarMetric(ctx, c.pal.LoadNormal, cat.TabCPU, c.cpuPercentText, c.pal.HeroColorForLevel(c.cpuLevel))
+			c.renderBarMetric(ctx, theme.IconCPU, c.pal.LoadNormal, cat.TabCPU, c.cpuPercentText, c.pal.HeroColorForLevel(c.cpuLevel))
 		}
 		if c.metrics.GPU {
 			emitSep()
@@ -1105,10 +1160,9 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 				pctColor = c.pal.HeroColorForLevel(c.gpuLevel)
 			}
 			ui.Row(ctx).Items(ui.Center).Gap(summaryBarSegGap).Shrink(0).Children(func() {
-				ui.Container(ctx).
-					Size(summaryCardDotSize, summaryCardDotSize).
-					Radius(summaryCardDotSize / 2).
-					Background(c.pal.AccentGPU).
+				ui.Icon(ctx, theme.IconGPU).
+					Size(summaryBarIconSize, summaryBarIconSize).
+					Color(c.pal.AccentGPU).
 					Shrink(0)
 				ui.Text(ctx, cat.TabGPU).
 					FontSize(summaryLabelFontSize).
@@ -1147,7 +1201,7 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 		}
 		if c.metrics.Memory {
 			emitSep()
-			c.renderBarMetric(ctx, c.pal.AccentMemory, cat.TabMem, c.memPercentText, c.pal.HeroColorForLevel(c.memLevel))
+			c.renderBarMetric(ctx, theme.IconMemory, c.pal.AccentMemory, cat.TabMem, c.memPercentText, c.pal.HeroColorForLevel(c.memLevel))
 		}
 		if c.metrics.Network {
 			emitSep()
@@ -1168,23 +1222,23 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 		}
 		if c.metrics.Disk {
 			emitSep()
-			c.renderBarMetric(ctx, c.pal.AccentDisk, cat.TabDisk, c.diskPercentText, c.pal.HeroColorForLevel(c.diskLevel))
+			c.renderBarMetric(ctx, theme.IconDisk, c.pal.AccentDisk, cat.TabDisk, c.diskPercentText, c.pal.HeroColorForLevel(c.diskLevel))
 		}
 	})
 }
 
 func (c *SummaryCard) renderBarMetric(
 	ctx ui.C,
-	dotColor gfx.Color,
+	icon gfx.Icon,
+	accent gfx.Color,
 	label string,
 	pctText string,
 	pctColor gfx.Color,
 ) {
 	ui.Row(ctx).Items(ui.Center).Gap(summaryBarSegGap).Shrink(0).Children(func() {
-		ui.Container(ctx).
-			Size(summaryCardDotSize, summaryCardDotSize).
-			Radius(summaryCardDotSize / 2).
-			Background(dotColor).
+		ui.Icon(ctx, icon).
+			Size(summaryBarIconSize, summaryBarIconSize).
+			Color(accent).
 			Shrink(0)
 		ui.Text(ctx, label).
 			FontSize(summaryLabelFontSize).

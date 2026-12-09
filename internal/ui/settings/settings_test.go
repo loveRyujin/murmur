@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"errors"
 	"runtime"
 	"testing"
@@ -1069,11 +1070,11 @@ func TestSettingsNetworkDiskControlsAndDynamicTopology(t *testing.T) {
 func TestRGBAToPremultipliedBGRA(t *testing.T) {
 	t.Parallel()
 
-	if got := rgbaToPremultipliedBGRA(nil); got != nil {
-		t.Fatalf("rgbaToPremultipliedBGRA(nil) = %v, want nil", got)
+	if got := theme.RGBAToPremultipliedBGRA(nil); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(nil) = %v, want nil", got)
 	}
-	if got := rgbaToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
-		t.Fatalf("rgbaToPremultipliedBGRA(short) = %v, want nil", got)
+	if got := theme.RGBAToPremultipliedBGRA([]byte{1, 2, 3}); got != nil {
+		t.Fatalf("RGBAToPremultipliedBGRA(short) = %v, want nil", got)
 	}
 
 	in := []byte{
@@ -1091,13 +1092,13 @@ func TestRGBAToPremultipliedBGRA(t *testing.T) {
 		25, 50, 100, 128,
 	}
 
-	got := rgbaToPremultipliedBGRA(in)
+	got := theme.RGBAToPremultipliedBGRA(in)
 	if len(got) != len(want) {
 		t.Fatalf("len(got) = %d, want %d", len(got), len(want))
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("rgbaToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
+			t.Fatalf("RGBAToPremultipliedBGRA byte[%d] = %d, want %d (full=%v)", i, got[i], want[i], got)
 		}
 	}
 }
@@ -1965,5 +1966,240 @@ func TestSettingsWarmPaintZeroAllocs(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("warm Settings paint with active auto-start alert allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestHeadlessTrayPreviewCardsKeyboardAndViewportFit(t *testing.T) {
+	t.Parallel()
+
+	initial := config.Default()
+	initial.TrayStyle = model.StyleTextLoad
+	var changes []config.Config
+	s := New(initial, Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// Verify all 4 representative 32x32 tray preview bitmaps loaded with distinct IDs.
+	for i, bmp := range s.trayPreviews {
+		wantID := settingsTrayPreviewBaseID + uint64(i)
+		if bmp.Width != 32 || bmp.Height != 32 || len(bmp.Pix) != 32*32*4 || bmp.ID != wantID {
+			t.Fatalf("trayPreviews[%d] = (size=%dx%d pix=%d id=0x%x), want 32x32 pix=4096 id=0x%x",
+				i, bmp.Width, bmp.Height, len(bmp.Pix), bmp.ID, wantID)
+		}
+	}
+
+	// Verify all 4 tray style preview cards expose RoleRadio with accurate Checked/Selected state.
+	for _, style := range trayStyleChoices {
+		label := i18n.EN.TrayStyleLabel(style)
+		node, ok := session.AccessByRole(gfx.RoleRadio, label)
+		if !ok {
+			t.Fatalf("tray style card %q missing RoleRadio access node", label)
+		}
+		wantChecked := style == model.StyleTextLoad
+		if node.Checked != wantChecked || node.Selected != wantChecked {
+			t.Fatalf("tray style card %q Checked=%v Selected=%v, want %v", label, node.Checked, node.Selected, wantChecked)
+		}
+	}
+
+	// First Tab enters tray style strip directly on the selected card (CPU / Memory %), not Dual Bars.
+	selectedHit, err := session.Locate(i18n.EN.TrayStyleLabel(model.StyleTextLoad))
+	if err != nil {
+		t.Fatalf("Locate(StyleTextLoad): %v", err)
+	}
+	if err := session.Keys("tab"); err != nil {
+		t.Fatalf("Keys(tab) into tray preview strip: %v", err)
+	}
+	if session.Snapshot().Focused != selectedHit.ID {
+		t.Fatalf("initial Tab focused %v, want selected StyleTextLoad (%v)", session.Snapshot().Focused, selectedHit.ID)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("initial Tab into tray preview strip emitted %d spurious changes", len(changes))
+	}
+
+	// Right arrow moves StyleTextLoad -> StyleTextNet; Left arrow moves StyleTextNet -> StyleTextLoad -> StyleRing.
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("Keys(right) on tray preview strip: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleTextNet || len(changes) != 1 || changes[0].TrayStyle != model.StyleTextNet {
+		t.Fatalf("after Right: TrayStyle=%v changes=%d, want (StyleTextNet, 1)", s.Config().TrayStyle, len(changes))
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left)(1) on tray preview strip: %v", err)
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left)(2) on tray preview strip: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleRing || len(changes) != 3 || changes[2].TrayStyle != model.StyleRing {
+		t.Fatalf("after 2x Left: TrayStyle=%v changes=%d, want (StyleRing, 3)", s.Config().TrayStyle, len(changes))
+	}
+
+	// External SetConfig while focused must not cause a spurious selection jump on next Frame.
+	ext := s.Config()
+	ext.TrayStyle = model.StyleBars
+	s.SetConfig(ext)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after external SetConfig: %v", err)
+	}
+	if s.Config().TrayStyle != model.StyleBars || len(changes) != 3 {
+		t.Fatalf("external SetConfig jumped back: TrayStyle=%v changes=%d, want (StyleBars, 3)", s.Config().TrayStyle, len(changes))
+	}
+
+	// Verify the full 36px autostart-status live region fits Y + H <= 740 in EN & ZH
+	// under Dark & Light and ReferenceText false & true.
+	for _, dark := range []bool{true, false} {
+		for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+			for _, refText := range []bool{false, true} {
+				vs := New(config.Default(), Callbacks{})
+				vs.SetDark(dark)
+				vs.SetCatalog(cat)
+				vs.SetAutoStartSupported(false)
+				vSess := openHeadlessSettings(t, vs, headless.Options{Strict: true, ReferenceText: refText})
+				if err := vSess.CheckStrict(); err != nil {
+					t.Fatalf("CheckStrict(dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				if err := vSess.Expect("layout", "clean"); err != nil {
+					t.Fatalf("layout clean(dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				liveHit, err := vSess.Locate(cat.SettingsAutoStartStatusLabel)
+				if err != nil {
+					t.Fatalf("Locate(autostart-status dark=%v lang=%s ref=%v): %v", dark, cat.Code, refText, err)
+				}
+				bottom := liveHit.Bounds.Y + liveHit.Bounds.Height
+				if bottom > float32(theme.SettingsHeight) {
+					t.Fatalf("autostart-status live region (dark=%v lang=%s ref=%v) bottom=%.1f > %d (bounds=%+v)",
+						dark, cat.Code, refText, bottom, theme.SettingsHeight, liveHit.Bounds)
+				}
+			}
+		}
+	}
+}
+
+func TestHeadlessTrayStyleLabelsNeverTruncateAndErrorBannerFits(t *testing.T) {
+	t.Parallel()
+
+	for _, cat := range []*i18n.Catalog{i18n.EN, i18n.ZH} {
+		for _, refText := range []bool{false, true} {
+			for _, selectedStyle := range trayStyleChoices {
+				cfg := config.Default()
+				cfg.TrayStyle = selectedStyle
+				s := New(cfg, Callbacks{
+					OnToggleAutoStart: func(bool) error {
+						return errors.New("access denied")
+					},
+				})
+				s.SetCatalog(cat)
+				s.handleAutoStartToggle(false)
+
+				session := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
+				if err := session.CheckStrict(); err != nil {
+					t.Fatalf("CheckStrict(lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+				if err := session.Expect("layout", "clean"); err != nil {
+					t.Fatalf("layout clean(lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+
+				snap := session.Snapshot()
+				// Every tray style card must render its complete unwrapped label with zero ellipsis truncation.
+				for _, style := range trayStyleChoices {
+					wantLabel := cat.TrayStyleLabel(style)
+					foundFull := false
+					for _, lbl := range snap.Labels {
+						if lbl.Value == wantLabel {
+							foundFull = true
+							break
+						}
+					}
+					if !foundFull {
+						var drawn []string
+						for _, lbl := range snap.Labels {
+							if lbl.Value != "" {
+								drawn = append(drawn, lbl.Value)
+							}
+						}
+						t.Fatalf("lang=%s ref=%v selected=%v: tray style %q was truncated or missing in drawn labels: %q",
+							cat.Code, refText, selectedStyle, wantLabel, drawn)
+					}
+				}
+
+				// Verify General controls and active auto-start error banner fit within Y + H <= 740.
+				maxY := float32(theme.SettingsHeight)
+				liveHit, err := session.Locate(cat.SettingsAutoStartStatusLabel)
+				if err != nil {
+					t.Fatalf("Locate(autostart-status lang=%s ref=%v style=%v): %v", cat.Code, refText, selectedStyle, err)
+				}
+				if bottom := liveHit.Bounds.Y + liveHit.Bounds.Height; bottom > maxY {
+					t.Fatalf("autostart error banner (lang=%s ref=%v style=%v) bottom=%.1f > %.1f",
+						cat.Code, refText, selectedStyle, bottom, maxY)
+				}
+				for _, lbl := range snap.Labels {
+					if lbl.Value == "" {
+						continue
+					}
+					if bottom := lbl.Bounds.Y + lbl.Bounds.Height; bottom > maxY {
+						t.Fatalf("drawn label %q (lang=%s ref=%v style=%v) bottom=%.1f > %.1f",
+							lbl.Value, cat.Code, refText, selectedStyle, bottom, maxY)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestHeadlessTrayNetPreviewReflectsNetUnit(t *testing.T) {
+	t.Parallel()
+
+	s := New(config.Default(), Callbacks{})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	netBytesIdx := len(trayStyleChoices) - 1
+	bytesBmp := s.trayPreviews[netBytesIdx]
+	bitsBmp := s.trayNetBitsPreview
+
+	wantBitsID := settingsTrayPreviewBaseID + uint64(len(trayStyleChoices))
+	if bitsBmp.Width != 32 || bitsBmp.Height != 32 || len(bitsBmp.Pix) != 32*32*4 || bitsBmp.ID != wantBitsID {
+		t.Fatalf("trayNetBitsPreview = (size=%dx%d pix=%d id=0x%x), want 32x32 pix=4096 id=0x%x",
+			bitsBmp.Width, bitsBmp.Height, len(bitsBmp.Pix), bitsBmp.ID, wantBitsID)
+	}
+	if bytesBmp.ID == bitsBmp.ID {
+		t.Fatalf("StyleTextNet bytes and bits previews share identical ID 0x%x", bytesBmp.ID)
+	}
+	if bytes.Equal(bytesBmp.Pix, bitsBmp.Pix) {
+		t.Fatal("StyleTextNet bytes and bits previews have identical pixels, want distinct unit labels")
+	}
+
+	hasBitmapID := func(id uint64) bool {
+		for _, lbl := range session.Snapshot().Labels {
+			if lbl.BitmapID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Default NetUnitBytes paints the byte-rate bitmap ID and not the bit-rate ID.
+	if !hasBitmapID(bytesBmp.ID) || hasBitmapID(bitsBmp.ID) {
+		t.Fatalf("NetUnitBytes painted (bytes=%v bits=%v), want (true, false)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
+	}
+
+	// Switch to NetUnitBits via the UI control -> paints the bit-rate bitmap ID.
+	if err := session.ClickLabel(i18n.EN.NetUnitBits); err != nil {
+		t.Fatalf("ClickLabel(bps): %v", err)
+	}
+	if !hasBitmapID(bitsBmp.ID) || hasBitmapID(bytesBmp.ID) {
+		t.Fatalf("NetUnitBits painted (bytes=%v bits=%v), want (false, true)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
+	}
+
+	// Switch back to NetUnitBytes -> restores byte-rate bitmap ID.
+	if err := session.ClickLabel(i18n.EN.NetUnitBytes); err != nil {
+		t.Fatalf("ClickLabel(B/s): %v", err)
+	}
+	if !hasBitmapID(bytesBmp.ID) || hasBitmapID(bitsBmp.ID) {
+		t.Fatalf("restored NetUnitBytes painted (bytes=%v bits=%v), want (true, false)",
+			hasBitmapID(bytesBmp.ID), hasBitmapID(bitsBmp.ID))
 	}
 }
