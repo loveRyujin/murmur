@@ -393,4 +393,39 @@ func TestSummaryCard_HeadlessStrictLayoutMatrix(t *testing.T) {
 			openHeadlessSummary(t, card, headless.Options{Strict: true, ReferenceText: true})
 		}
 	})
+
+	t.Run("LockedUnlockedStableDimensionsAndSheenMatrix", func(t *testing.T) {
+		t.Parallel()
+
+		all := widget.SummaryMetrics{CPU: true, GPU: true, Memory: true, Network: true, Disk: true}
+		for _, layout := range layouts {
+			for _, dark := range []bool{true, false} {
+				for _, opaque := range []bool{false, true} {
+					for _, cat := range catalogs {
+						card := widget.NewSummaryCard()
+						card.SetLayout(layout)
+						card.SetDark(dark)
+						card.SetPreferOpaqueFill(opaque)
+						card.SetCatalog(cat)
+						card.SetMetrics(all)
+						card.Apply(worstCaseSnapshot())
+
+						card.SetLocked(false)
+						uw, uh := card.Dimensions()
+						openHeadlessSummary(t, card, headless.Options{Strict: true})
+						openHeadlessSummary(t, card, headless.Options{Strict: true, ReferenceText: true})
+
+						card.SetLocked(true)
+						lw, lh := card.Dimensions()
+						if uw != lw || uh != lh {
+							t.Fatalf("layout=%v dimensions shifted on lock toggle: unlocked=%dx%d locked=%dx%d",
+								layout, uw, uh, lw, lh)
+						}
+						openHeadlessSummary(t, card, headless.Options{Strict: true})
+						openHeadlessSummary(t, card, headless.Options{Strict: true, ReferenceText: true})
+					}
+				}
+			}
+		}
+	})
 }
