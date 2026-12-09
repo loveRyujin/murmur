@@ -81,6 +81,7 @@ func (p *Panel) pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 		Border(theme.BorderWidth, p.pal.BorderSubtle).
 		Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
 		Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong)).
+		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
 		Tooltip(tooltip).
 		Children(func() {
 			ui.Text(c, label).
@@ -101,7 +102,8 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 		Border(theme.BorderWidth, p.pal.SegTrackBorder).
 		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
-			for _, tab := range allTabs {
+			var tabBoxes [len(allTabs)]ui.Box
+			for i, tab := range allTabs {
 				label := p.tabLabel(tab)
 				btn := ui.TabBase(c.KeyInt(int(tab)), &p.activeTab, tab, label).
 					Basis(0).
@@ -109,7 +111,9 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 					PadY(4).
 					Radius(segItemRadius).
 					Justify(ui.Center).
-					Items(ui.Center)
+					Items(ui.Center).
+					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal))
+				tabBoxes[i] = btn
 				if btn.State().Focused {
 					anyFocused = true
 					if !p.hasFocusedTab || p.lastFocusedTab != tab {
@@ -133,6 +137,18 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 						txt.Color(p.pal.TextSecondary)
 					}
 				})
+			}
+			if !anyFocused {
+				for i, tab := range allTabs {
+					if tab != p.activeTab {
+						label := p.tabLabel(tab)
+						tabBoxes[i].HitWith(tabBoxes[i].N().ID, label, gfx.HitOptions{
+							Role:    gfx.RoleTab,
+							Value:   label,
+							SkipTab: true,
+						})
+					}
+				}
 			}
 		})
 	p.tabStripFocused = anyFocused
@@ -248,9 +264,10 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 				Shrink(0)
 		})
 
-		chart.View(c, cat.ChartCPUHistory, p.cpuChart).
+		ui.Slot(c).
 			FillWidth().
-			Height(p.overviewChartH())
+			Height(p.overviewChartH()).
+			Draw(p.drawCPUChartFn)
 
 		if p.coreBarCount > 0 {
 			p.renderCoreBars(c, coreBarOverviewHeight)
@@ -344,9 +361,10 @@ func (p *Panel) renderOverviewGPUTile(c ui.C) {
 				Shrink(0)
 		})
 
-		chart.View(c, cat.ChartGPUHistory, p.gpuChart).
+		ui.Slot(c).
 			FillWidth().
-			Height(p.overviewChartH())
+			Height(p.overviewChartH()).
+			Draw(p.drawGPUChartFn)
 
 		if p.gpuEngineCount > 0 {
 			p.renderGPUEngineBars(c)
@@ -614,9 +632,7 @@ func (p *Panel) renderCPUTab(c ui.C) {
 				Color(p.cpuHeroColor1DP)
 		})
 
-		chart.View(c, cat.ChartCPUHistory, p.cpuChart).
-			FillWidth().
-			Height(cpuDetailChartHeight)
+		p.renderDetailChart(c, cat.ChartCPUHistory, p.cpuChart, cpuDetailChartHeight)
 
 		if p.coreBarCount > 0 {
 			p.renderCoreBars(c, coreBarTallHeight)
@@ -705,9 +721,7 @@ func (p *Panel) renderGPUTab(c ui.C) {
 		if showProcs {
 			chartH = gpuDetailCompactChartH
 		}
-		chart.View(c, cat.ChartGPUHistory, p.gpuChart).
-			FillWidth().
-			Height(chartH)
+		p.renderDetailChart(c, cat.ChartGPUHistory, p.gpuChart, chartH)
 
 		if p.gpuEngineCount > 0 {
 			p.renderGPUEngineBars(c)
@@ -804,9 +818,7 @@ func (p *Panel) renderMemTab(c ui.C) {
 				Color(p.memHeroColor1DP)
 		})
 
-		chart.View(c, cat.ChartMemoryHistory, p.memChart).
-			FillWidth().
-			Height(memDetailChartHeight)
+		p.renderDetailChart(c, cat.ChartMemoryHistory, p.memChart, memDetailChartHeight)
 
 		ui.Row(c).FillWidth().Items(ui.Center).Gap(theme.ItemGap).Children(func() {
 			ui.Text(c, p.memOfText).
@@ -924,9 +936,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 			})
 		})
 
-		chart.View(c, cat.ChartNetworkHistory, p.netChart).
-			FillWidth().
-			Height(netDetailChartH)
+		p.renderDetailChart(c, cat.ChartNetworkHistory, p.netChart, netDetailChartH)
 	})
 
 	p.growingCard(c, func() {
@@ -947,6 +957,7 @@ func (p *Panel) renderNetTab(c ui.C) {
 func (p *Panel) renderNetUnitToggle(c ui.C) {
 	cat := p.catalog()
 	activeUnit := p.effectiveNetUnit()
+	focusedIdx := -1
 	ui.Row(c).
 		Shrink(0).
 		Pad(2).
@@ -954,36 +965,81 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 		Radius(netUnitTrackRadius).
 		Background(p.pal.SegTrackBg).
 		Border(theme.BorderWidth, p.pal.SegTrackBorder).
+		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
-			if p.renderNetUnitPill(c, "unit-bytes", cat.NetUnitBytes, activeUnit == model.NetUnitBytes) {
-				p.selectNetUnitFromUI(model.NetUnitBytes)
+			units := [2]struct {
+				key   string
+				label string
+				unit  model.NetUnit
+			}{
+				{key: "unit-bytes", label: cat.NetUnitBytes, unit: model.NetUnitBytes},
+				{key: "unit-bits", label: cat.NetUnitBits, unit: model.NetUnitBits},
 			}
-			if p.renderNetUnitPill(c, "unit-bits", cat.NetUnitBits, activeUnit == model.NetUnitBits) {
-				p.selectNetUnitFromUI(model.NetUnitBits)
+			var pills [2]ui.Box
+			var ids [2]gfx.ID
+			for i, item := range units {
+				itemCtx := c.Key(item.key)
+				id := ui.ID(itemCtx)
+				ids[i] = id
+				active := activeUnit == item.unit
+				btn := ui.Row(itemCtx).
+					Center().
+					MinHeight(24).
+					PadX(7).
+					PadY(3).
+					Radius(segItemRadius).
+					HitWith(id, item.label, gfx.HitOptions{
+						Role:     gfx.RoleRadio,
+						Value:    item.label,
+						Checked:  active,
+						Selected: active,
+					}).
+					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+					Tooltip(cat.NetUnitToggleTooltip)
+				if btn.State().Focused {
+					focusedIdx = i
+					if p.netUnitFocusIdx >= 0 && p.netUnitFocusIdx != i {
+						p.selectNetUnitFromUI(item.unit)
+						activeUnit = p.effectiveNetUnit()
+						active = activeUnit == item.unit
+					}
+					p.netUnitFocusIdx = i
+				}
+				if btn.Clicked() {
+					p.selectNetUnitFromUI(item.unit)
+					activeUnit = p.effectiveNetUnit()
+					active = activeUnit == item.unit
+				}
+				if active {
+					btn = btn.Background(p.pal.SegActiveBg)
+				} else {
+					btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
+						Pressed(ui.Look{}.Background(p.pal.PressedBg))
+				}
+				pills[i] = btn
+				btn.Children(func() {
+					txt := ui.Text(c, item.label).FontSize(theme.CaptionFontSize).Mono()
+					if active {
+						txt.Bold().Color(p.pal.SegActiveText)
+					} else {
+						txt.Color(p.pal.TextSecondary)
+					}
+				})
+			}
+			for i, item := range units {
+				active := activeUnit == item.unit
+				pills[i].HitWith(ids[i], item.label, gfx.HitOptions{
+					Role:     gfx.RoleRadio,
+					Value:    item.label,
+					Checked:  active,
+					Selected: active,
+					SkipTab:  focusedIdx < 0 && !active,
+				})
 			}
 		})
-}
-
-func (p *Panel) renderNetUnitPill(c ui.C, key, label string, active bool) bool {
-	btn := ui.ButtonBase(c.Key(key), label).
-		PadX(7).
-		PadY(3).
-		Radius(segItemRadius).
-		Tooltip(p.catalog().NetUnitToggleTooltip)
-	if active {
-		btn = btn.Background(p.pal.SegActiveBg)
-	} else {
-		btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
-			Pressed(ui.Look{}.Background(p.pal.PressedBg))
+	if focusedIdx < 0 {
+		p.netUnitFocusIdx = -1
 	}
-	return btn.Children(func() {
-		txt := ui.Text(c, label).FontSize(theme.CaptionFontSize).Mono()
-		if active {
-			txt.Bold().Color(p.pal.SegActiveText)
-		} else {
-			txt.Color(p.pal.TextSecondary)
-		}
-	}).Clicked()
 }
 
 func (p *Panel) renderDiskTab(c ui.C) {
@@ -1021,9 +1077,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 		if p.diskVolumeCount > 0 {
 			chartH = diskDetailChartH
 		}
-		chart.View(c, cat.ChartDiskHistory, p.diskChart).
-			FillWidth().
-			Height(chartH)
+		p.renderDetailChart(c, cat.ChartDiskHistory, p.diskChart, chartH)
 
 		if p.diskVolumeCount > 0 {
 			ui.Column(c).FillWidth().Gap(tightGap).Children(func() {
@@ -1081,7 +1135,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 		}
 
 		ui.Scroll(c).FillWidth().Basis(0).Grow(1).Scrollbars().Children(func() {
-			ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
+			ui.Column(c).FillWidth().Pad(2).Gap(compactGap).Children(func() {
 				for i := range p.diskVolumeCount {
 					row := &p.diskVolumes[i]
 					p.renderVolumeRow(c, i, row)
@@ -1093,11 +1147,13 @@ func (p *Panel) renderDiskTab(c ui.C) {
 
 func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 	cat := p.catalog()
-	btn := ui.ButtonBase(c.KeyInt(idx), row.mount).
+	chosen := row.isPrimary
+	btn := ui.RadioBase(c.KeyInt(idx), &chosen, true, row.mount).
 		FillWidth().
 		PadX(8).
 		PadY(6).
 		Radius(segTrackRadius).
+		Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal)).
 		Tooltip(cat.VolumeClickHint)
 	if row.isPrimary {
 		btn = btn.Background(p.pal.PrimaryRowBg).
@@ -1391,6 +1447,21 @@ func (p *Panel) renderCoreBars(c ui.C, barHeight float32) {
 	})
 }
 
+func (p *Panel) renderDetailChart(c ui.C, label string, v *chart.AreaChartView, height float32) {
+	box := chart.View(c, label, v).
+		FillWidth().
+		Height(height).
+		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal))
+	// chart.View wraps PaintAreaChart in ui.Control, which emits an outer slot hit
+	// under the same ID as PaintAreaChart's inner plot hit. Marking the outer slot
+	// hit presentational leaves the plot hit as the single focusable, value-bearing
+	// accessibility node for that ID while keeping pointer tracking and focus rings.
+	box.HitWith(box.N().ID, label, gfx.HitOptions{Role: gfx.RoleGroup, Presentational: true})
+	if box.State().Focused {
+		p.detailChartFocused = true
+	}
+}
+
 func (p *Panel) panelCard(c ui.C, body func()) ui.Box {
 	return ui.Column(c).
 		FillWidth().
@@ -1446,7 +1517,8 @@ func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box 
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
 	})
 	return hit
 }
@@ -1469,7 +1541,8 @@ func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
 	})
 	return hit
 }
@@ -1492,7 +1565,8 @@ func (p *Panel) clickableDualTile(c ui.C, label string, body func()) ui.Box {
 			Radius(theme.CardRadius).
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
-			Pressed(ui.Look{}.Border(p.pal.LoadNormal))
+			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
 	})
 	return hit
 }

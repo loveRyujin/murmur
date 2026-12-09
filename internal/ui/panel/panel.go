@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/chart"
 
@@ -107,6 +109,7 @@ func (*noCopy) Unlock() {}
 // Any nil callback is safely ignored.
 type Actions struct {
 	OnOpenSettings        func()
+	OnClose               func()
 	OnTabChange           func(Tab)
 	OnSelectNIC           func(string)
 	OnSelectNetUnit       func(model.NetUnit)
@@ -186,14 +189,19 @@ type Panel struct {
 	lastSnap    collector.Snapshot
 	lastHistory HistoryViews
 
-	open            bool
-	activeTab       Tab
-	tabStripFocused bool
-	hasFocusedTab   bool
-	lastFocusedTab  Tab
+	open               bool
+	activeTab          Tab
+	tabStripFocused    bool
+	hasFocusedTab      bool
+	lastFocusedTab     Tab
+	netUnitFocusIdx    int
+	detailChartFocused bool
 
 	zeroValues [collector.HistoryPoints]float32
 	zeroSingle [1][]float32
+
+	drawCPUChartFn func(*ui.DrawContext)
+	drawGPUChartFn func(*ui.DrawContext)
 
 	cpuChart   *chart.AreaChartView
 	cpuSeries  [1]chart.Series
@@ -349,20 +357,23 @@ type Panel struct {
 func New(actions Actions) *Panel {
 	pal := theme.DarkPalette()
 	p := &Panel{
-		pal:            pal,
-		theme:          theme.ThemeFor(pal),
-		backdropActive: true,
-		cat:            i18n.EN,
-		actions:        actions,
-		activeTab:      TabAll,
-		netUnit:        model.NetUnitBytes,
-		cpuVersion:     1,
-		gpuVersion:     1,
-		memVersion:     1,
-		netVersion:     1,
-		diskVersion:    1,
+		pal:             pal,
+		theme:           theme.ThemeFor(pal),
+		backdropActive:  true,
+		cat:             i18n.EN,
+		actions:         actions,
+		activeTab:       TabAll,
+		netUnitFocusIdx: -1,
+		netUnit:         model.NetUnitBytes,
+		cpuVersion:      1,
+		gpuVersion:      1,
+		memVersion:      1,
+		netVersion:      1,
+		diskVersion:     1,
 	}
 	p.backdropFn = p.windowBackdrop
+	p.drawCPUChartFn = p.drawCPUChart
+	p.drawGPUChartFn = p.drawGPUChart
 	p.adapterLabelFn = p.formatAdapterChoice
 	p.netAdapterChoicesBuf[0] = ""
 	p.netAdapterChoiceCount = 1
@@ -1535,20 +1546,18 @@ func (p *Panel) WindowConfig(anchor app.StatusAnchor, inv *app.Invalidator, onWa
 
 // Page declares the Viva UI tree for the multi-tab detail popup panel.
 func (p *Panel) Page(c ui.C) {
-	// Only bind page-wide Left/Right shortcuts while keyboard focus is outside
-	// the segmented tab strip. When a tab has focus, FocusGroup(FocusHorizontal)
-	// owns arrow navigation and renderSegmentedBar syncs activeTab to focus.
-	if !p.tabStripFocused {
-		if ui.Shortcut(c, 0, "left") {
-			p.stepTab(-1)
-		} else if ui.Shortcut(c, 0, "right") {
-			p.stepTab(1)
-		}
+	p.detailChartFocused = false
+
+	if ui.Shortcut(c, 0, "escape") && p.actions.OnClose != nil {
+		p.actions.OnClose()
 	}
 
 	ui.Column(c).Fill().Pad(theme.PanelPadding).Gap(theme.SectionGap).Children(func() {
 		p.renderHeader(c)
 		p.renderSegmentedBar(c)
+		if p.activeTab != TabNet {
+			p.netUnitFocusIdx = -1
+		}
 		switch p.activeTab {
 		case TabCPU:
 			p.renderCPUTab(c)
@@ -1564,6 +1573,31 @@ func (p *Panel) Page(c ui.C) {
 			p.renderAllTab(c)
 		}
 	})
+
+	// Bind page-wide Left/Right tab shortcuts only while keyboard focus is
+	// outside horizontal roving controls (segmented tab strip, Net unit radio
+	// toggle, and focusable detail history charts). Checked after the tree so
+	// focus changes take effect on the same frame and never steal arrow keys
+	// from FocusGroup(FocusHorizontal) or chart history inspection.
+	if !p.tabStripFocused && p.netUnitFocusIdx < 0 && !p.detailChartFocused {
+		if ui.Shortcut(c, 0, "left") {
+			p.stepTab(-1)
+		} else if ui.Shortcut(c, 0, "right") {
+			p.stepTab(1)
+		}
+	}
+}
+
+func (p *Panel) drawCPUChart(d *ui.DrawContext) {
+	paintReadOnlyAreaChart(d, p.cpuChart)
+}
+
+func (p *Panel) drawGPUChart(d *ui.DrawContext) {
+	paintReadOnlyAreaChart(d, p.gpuChart)
+}
+
+func paintReadOnlyAreaChart(d *ui.DrawContext, v *chart.AreaChartView) {
+	components.PaintAreaChart(d.Canvas, *d.Theme, d.Rect, gfx.ID{}, v.Chart, &v.State)
 }
 
 func toAppColor(c ui.Color) app.Color {

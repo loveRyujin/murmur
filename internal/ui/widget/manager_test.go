@@ -688,3 +688,80 @@ func TestManager_HeadlessLifecycleBothLayouts(t *testing.T) {
 		t.Fatalf("headless SyncConfig(Bar) failed: %v", err)
 	}
 }
+
+func TestManager_SnapToCorner(t *testing.T) {
+	t.Parallel()
+
+	opener := newFakeOpener()
+	area := platform.WorkArea{X: 0, Y: 0, Width: 1920, Height: 1040, Scale: 1.0}
+	var savedPositions []config.WidgetPosition
+	mgr := widget.NewManager(widget.Options{
+		Opener:           opener,
+		PositionDebounce: 300 * time.Millisecond,
+		WorkArea:         func() (platform.WorkArea, bool) { return area, true },
+		OnPositionChanged: func(x, y int) {
+			savedPositions = append(savedPositions, config.WidgetPosition{X: x, Y: y, HasPosition: true})
+		},
+	})
+	defer mgr.CloseAll()
+
+	// Closed widget: computes target corner coordinates without opening window.
+	closedPos, err := mgr.SnapToCorner(model.WidgetCornerBottomLeft)
+	if err != nil {
+		t.Fatalf("SnapToCorner while closed error = %v", err)
+	}
+	if mgr.IsOpen() || len(opener.opened) != 0 {
+		t.Fatalf("SnapToCorner while closed unexpectedly opened window (open=%v opened=%d)", mgr.IsOpen(), len(opener.opened))
+	}
+	if !closedPos.HasPosition || closedPos.X != 20 {
+		t.Fatalf("SnapToCorner(BottomLeft) while closed = %+v, want HasPosition=true X=20", closedPos)
+	}
+
+	// Open widget (Card, 4 metrics -> 244x142) and test all 4 corners.
+	if err := mgr.SyncConfig(config.Default()); err != nil {
+		t.Fatalf("SyncConfig failed: %v", err)
+	}
+	firstWin := opener.latest
+	// Queue a pending drag that SnapToCorner must discard rather than flush.
+	firstWin.triggerMove(500, 500)
+
+	cases := []struct {
+		corner model.WidgetCorner
+		wantX  int
+		wantY  int
+	}{
+		{model.WidgetCornerTopLeft, 20, 20},
+		{model.WidgetCornerTopRight, 1656, 20},
+		{model.WidgetCornerBottomLeft, 20, 878},
+		{model.WidgetCornerBottomRight, 1656, 878},
+	}
+	for _, tc := range cases {
+		prevWin := opener.latest
+		pos, err := mgr.SnapToCorner(tc.corner)
+		if err != nil {
+			t.Fatalf("SnapToCorner(%v) error = %v", tc.corner, err)
+		}
+		wantPos := config.WidgetPosition{X: tc.wantX, Y: tc.wantY, HasPosition: true}
+		if pos != wantPos {
+			t.Fatalf("SnapToCorner(%v) pos = %+v, want %+v", tc.corner, pos, wantPos)
+		}
+		if !prevWin.Closed() || !mgr.IsOpen() {
+			t.Fatalf("SnapToCorner(%v) did not close previous window and reopen", tc.corner)
+		}
+		gotWin := opener.latest
+		wantPt := gfx.Point{X: float32(tc.wantX), Y: float32(tc.wantY)}
+		if gotWin.cfg.Origin == nil || *gotWin.cfg.Origin != wantPt {
+			t.Fatalf("SnapToCorner(%v) window Origin = %+v, want %+v", tc.corner, gotWin.cfg.Origin, wantPt)
+		}
+	}
+	if len(savedPositions) != 0 {
+		t.Fatalf("SnapToCorner unexpectedly flushed stale drag positions: %+v", savedPositions)
+	}
+
+	// Invalid corner is a safe no-op.
+	countBefore := len(opener.opened)
+	invalidPos, err := mgr.SnapToCorner(0)
+	if err != nil || invalidPos != (config.WidgetPosition{}) || len(opener.opened) != countBefore {
+		t.Fatalf("SnapToCorner(invalid) = (%+v, %v, opened=%d), want zero no-op", invalidPos, err, len(opener.opened))
+	}
+}

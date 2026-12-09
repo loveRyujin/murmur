@@ -150,6 +150,7 @@ type Coordinator struct {
 	widgetOpsPosted        bool
 	widgetSyncNeeded       bool
 	widgetResetNeeded      bool
+	widgetSnapCorner       model.WidgetCorner
 	widgetOpsFn            func()
 
 	settingsView *settings.Settings
@@ -168,6 +169,7 @@ type Coordinator struct {
 	drainFn        func()
 	secondLaunchFn func()
 	openSettingsFn func()
+	closePanelFn   func()
 	scratch        collector.Snapshot
 	procScratch    collector.ProcessSnapshot
 
@@ -206,6 +208,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	c.drainFn = c.drainMailbox
 	c.secondLaunchFn = c.handleSecondLaunchUI
 	c.openSettingsFn = c.OpenSettings
+	c.closePanelFn = c.closePanelFromUI
 	c.widgetOpsFn = c.runScheduledWidgetOps
 	c.nativeAppearanceFn = c.applyDeferredNativeAppearance
 	return c
@@ -277,6 +280,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 
 	c.panelView = panel.New(panel.Actions{
 		OnOpenSettings:        c.postOpenSettings,
+		OnClose:               c.postClosePanel,
 		OnTabChange:           c.onPanelTabChange,
 		OnSelectNIC:           c.onPanelSelectNIC,
 		OnSelectNetUnit:       c.onPanelSelectNetUnit,
@@ -291,6 +295,7 @@ func (c *Coordinator) Start(rt Runtime) error {
 	c.settingsView = settings.New(c.cfg, settings.Callbacks{
 		OnChange:               c.onSettingsChange,
 		OnResetWidgetPositions: c.onSettingsResetWidgetPositions,
+		OnSnapWidgetCorner:     c.onSettingsSnapWidgetCorner,
 		OnToggleAutoStart:      c.onSettingsToggleAutoStart,
 	})
 	c.settingsView.SetCatalog(c.catalog)
@@ -651,6 +656,7 @@ func (c *Coordinator) Shutdown() error {
 		c.widgetOpsPosted = false
 		c.widgetSyncNeeded = false
 		c.widgetResetNeeded = false
+		c.widgetSnapCorner = 0
 
 		c.launchMu.Lock()
 		rt := c.launchRuntime
@@ -719,6 +725,7 @@ func (c *Coordinator) ShutdownBackground() error {
 		c.widgetOpsPosted = false
 		c.widgetSyncNeeded = false
 		c.widgetResetNeeded = false
+		c.widgetSnapCorner = 0
 
 		c.launchMu.Lock()
 		c.launchRuntime = nil
@@ -1136,6 +1143,23 @@ func (c *Coordinator) postOpenSettings() {
 	c.runtime.Post(c.openSettingsFn)
 }
 
+func (c *Coordinator) postClosePanel() {
+	if c.quitting.Load() || c.runtime == nil {
+		return
+	}
+	// Defer closing Panel to the next UI loop turn so Panel's Escape shortcut
+	// paint pass finishes cleanly before native window teardown runs.
+	c.runtime.Post(c.closePanelFn)
+}
+
+func (c *Coordinator) closePanelFromUI() {
+	if c.quitting.Load() || !c.panelOpen() {
+		return
+	}
+	c.closePanel()
+	c.quitIfNoVisibleSurfaceWithoutTray()
+}
+
 func (c *Coordinator) scheduleWidgetOps(syncCfg, resetPos bool) {
 	if c.quitting.Load() || c.widgetMgr == nil || c.runtime == nil {
 		return
@@ -1145,8 +1169,9 @@ func (c *Coordinator) scheduleWidgetOps(syncCfg, resetPos bool) {
 	}
 	if resetPos {
 		c.widgetResetNeeded = true
+		c.widgetSnapCorner = 0
 	}
-	if c.widgetOpsPosted || (!c.widgetSyncNeeded && !c.widgetResetNeeded) {
+	if c.widgetOpsPosted || (!c.widgetSyncNeeded && !c.widgetResetNeeded && !c.widgetSnapCorner.Valid()) {
 		return
 	}
 	c.widgetOpsPosted = true
@@ -1156,9 +1181,11 @@ func (c *Coordinator) scheduleWidgetOps(syncCfg, resetPos bool) {
 func (c *Coordinator) runScheduledWidgetOps() {
 	syncCfg := c.widgetSyncNeeded
 	resetPos := c.widgetResetNeeded
+	snapCorner := c.widgetSnapCorner
 	c.widgetOpsPosted = false
 	c.widgetSyncNeeded = false
 	c.widgetResetNeeded = false
+	c.widgetSnapCorner = 0
 	if c.quitting.Load() || c.widgetMgr == nil {
 		return
 	}
@@ -1174,7 +1201,22 @@ func (c *Coordinator) runScheduledWidgetOps() {
 			c.logWarn("reset widget positions failed", slog.Any("err", err))
 		}
 	}
-	if syncCfg || resetPos {
+	if snapCorner.Valid() {
+		c.primeWidgetSnapshot()
+		pos, err := c.widgetMgr.SnapToCorner(snapCorner)
+		if err != nil {
+			c.logWarn("snap widget to corner failed", slog.Any("err", err))
+		}
+		if pos.HasPosition {
+			c.clearSavedWidgetPositions()
+			c.cfg.WidgetPosition = pos
+			if c.settingsView != nil {
+				c.settingsView.SetWidgetPositionForCorner(pos, snapCorner)
+			}
+			c.persistConfig()
+		}
+	}
+	if syncCfg || resetPos || snapCorner.Valid() {
 		c.hydrateOpenWidgets()
 		c.syncGPUActive()
 	}
@@ -1551,6 +1593,14 @@ func (c *Coordinator) onSettingsResetWidgetPositions() {
 		c.persistConfig()
 	}
 	c.scheduleWidgetOps(false, true)
+}
+
+func (c *Coordinator) onSettingsSnapWidgetCorner(corner model.WidgetCorner) {
+	if c.quitting.Load() || !corner.Valid() {
+		return
+	}
+	c.widgetSnapCorner = corner
+	c.scheduleWidgetOps(false, false)
 }
 
 func (c *Coordinator) onSettingsToggleAutoStart(enabled bool) error {

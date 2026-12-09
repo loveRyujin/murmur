@@ -2433,3 +2433,216 @@ func TestCoordinator_DragPreservesPositionAndAutoStartErrorBanner(t *testing.T) 
 		t.Fatalf("AutoStartError() after unrelated Settings edit = %q, want %q", got, wantErr)
 	}
 }
+
+func TestCoordinatorPanelEscapeClosesAsyncAndRespectsNoTray(t *testing.T) {
+	t.Parallel()
+
+	t.Run("with_tray_escape_defers_close_via_post", func(t *testing.T) {
+		t.Parallel()
+
+		rt := &fakeRuntime{}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return config.Default(), nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		if !coord.Panel().Open() {
+			t.Fatal("Panel should be open after TogglePanel")
+		}
+		panelWin := coord.panelWin
+		if panelWin == nil || panelWin.Closed() {
+			t.Fatal("panelWin should be open")
+		}
+
+		// Drive Escape through a headless session bound to coord.Panel().
+		inv := new(vivaapp.Invalidator)
+		panelCfg := coord.Panel().WindowConfig(vivaapp.StatusAnchor{}, inv, nil, nil)
+		session, err := headless.Open(panelCfg, nil, headless.Options{Strict: true})
+		if err != nil {
+			t.Fatalf("headless.Open(panel): %v", err)
+		}
+		t.Cleanup(session.Close)
+		coord.Panel().SetOpen(true)
+
+		if err := session.Keys("escape"); err != nil {
+			t.Fatalf("Keys(escape): %v", err)
+		}
+		// Must NOT close synchronously inside Page.View.
+		if panelWin.Closed() || !coord.Panel().Open() {
+			t.Fatal("Escape closed panel synchronously instead of deferring via Runtime.Post")
+		}
+		if got := rt.drainPosts(); got != 1 {
+			t.Fatalf("drainPosts() after Escape = %d, want 1", got)
+		}
+		if !panelWin.Closed() || coord.Panel().Open() {
+			t.Fatalf("after draining posted close: closed=%v open=%v, want true/false", panelWin.Closed(), coord.Panel().Open())
+		}
+		if rt.quitCalled.Load() != 0 {
+			t.Fatalf("closing panel with active tray unexpectedly quit (%d)", rt.quitCalled.Load())
+		}
+	})
+
+	t.Run("without_tray_escape_closing_last_surface_quits", func(t *testing.T) {
+		t.Parallel()
+
+		allDisabled := config.Default()
+		allDisabled.WidgetVisible = false
+		for _, id := range model.AllWidgetIDs() {
+			allDisabled.Widgets[id] = config.WidgetPlacement{Enabled: false}
+		}
+
+		rt := &fakeRuntime{statusErr: vivaapp.ErrNoStatusArea}
+		coord := NewCoordinator(Options{
+			LoadConfig:           func() (config.Config, error) { return allDisabled, nil },
+			SaveConfig:           func(config.Config) error { return nil },
+			DisableSampler:       true,
+			DetectSystemLanguage: func() model.Language { return model.LangEN },
+		})
+		if err := coord.Start(rt); err != nil {
+			t.Fatalf("Start() error = %v", err)
+		}
+		t.Cleanup(func() { _ = coord.Shutdown() })
+
+		// Open Panel, close the fallback Settings window so Panel is the sole visible surface.
+		coord.TogglePanel(vivaapp.StatusAnchor{})
+		if !coord.Panel().Open() {
+			t.Fatal("Panel should be open")
+		}
+		settingsWin := rt.findWindowByTitle(settings.WindowTitle)
+		if settingsWin != nil {
+			settingsWin.Close()
+		}
+		if rt.quitCalled.Load() != 0 {
+			t.Fatal("closing Settings while Panel is open must not quit")
+		}
+
+		// Trigger deferred Escape close -> closes Panel and quits cleanly.
+		coord.postClosePanel()
+		if got := rt.drainPosts(); got != 1 {
+			t.Fatalf("drainPosts() = %d, want 1", got)
+		}
+		if coord.Panel().Open() {
+			t.Fatal("Panel still open after deferred close")
+		}
+		if rt.quitCalled.Load() != 1 {
+			t.Fatalf("Escape-closing last visible surface without tray quit count = %d, want 1", rt.quitCalled.Load())
+		}
+	})
+}
+
+func TestCoordinator_SnapWidgetCornerDefersOutOfPaintAndPreservesAutoStartError(t *testing.T) {
+	t.Parallel()
+
+	autoStart := &fakeAutoStart{
+		supported: true,
+		enabled:   false,
+		setErr:    errors.New("registry access denied"),
+	}
+	var savedConfigs []config.Config
+	var saveMu sync.Mutex
+
+	initial := config.Default()
+	// Include a legacy per-widget position to verify corner snap normalizes/clears it.
+	initial.Widgets[model.WidgetCPU] = config.WidgetPlacement{Enabled: true, X: 99, Y: 88, HasPosition: true}
+
+	rt := &fakeRuntime{}
+	coord := NewCoordinator(Options{
+		LoadConfig: func() (config.Config, error) { return initial, nil },
+		SaveConfig: func(cfg config.Config) error {
+			saveMu.Lock()
+			savedConfigs = append(savedConfigs, cfg.Clone())
+			saveMu.Unlock()
+			return nil
+		},
+		AutoStart:            autoStart,
+		PositionDebounce:     -1,
+		DisableSampler:       true,
+		DetectSystemLanguage: func() model.Language { return model.LangEN },
+	})
+	if err := coord.Start(rt); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = coord.Shutdown() })
+
+	// Open headless Settings session wired to coord.Settings().
+	inv := new(vivaapp.Invalidator)
+	settingsCfg := coord.Settings().WindowConfig(inv, nil, nil)
+	session, err := headless.Open(settingsCfg, nil, headless.Options{Strict: true})
+	if err != nil {
+		t.Fatalf("headless.Open(settings): %v", err)
+	}
+	t.Cleanup(session.Close)
+
+	// Trigger AutoStart error banner so we verify corner snap preserves it.
+	if err := session.ClickLabel("Launch at Login"); err != nil {
+		t.Fatalf("ClickLabel(Launch at Login): %v", err)
+	}
+	if got := coord.Settings().AutoStartError(); got != "registry access denied" {
+		t.Fatalf("AutoStartError() = %q, want %q", got, "registry access denied")
+	}
+
+	summaryBefore := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryBefore == nil {
+		t.Fatal("summary widget window missing")
+	}
+
+	// Select "Bottom-Right" from Position dropdown inside Settings Page.View.
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("ClickLabel(Position): %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("ClickLabel(Bottom-Right): %v", err)
+	}
+
+	// Strict Viva discipline: widget window must NOT be closed/reopened synchronously inside Page.View.
+	if summaryBefore.Closed() {
+		t.Fatal("Position corner snap mutated/closed widget window synchronously inside Page.View")
+	}
+
+	// Drain posted widget op -> widget closes & reopens at corner, config updates & persists,
+	// legacy per-widget coords cleared, Settings keeps corner label AND preserves AutoStartError.
+	if got := rt.drainPosts(); got == 0 {
+		t.Fatal("expected corner snap to schedule deferred widget op via Runtime.Post")
+	}
+	if !summaryBefore.Closed() {
+		t.Fatal("deferred corner snap did not close previous summary widget window")
+	}
+	summaryAfter := rt.findWindowByTitle(widget.TitleSummary)
+	if summaryAfter == nil || summaryAfter == summaryBefore || summaryAfter.Closed() {
+		t.Fatal("deferred corner snap did not reopen summary widget window")
+	}
+	gotCfg := coord.Config()
+	if !gotCfg.WidgetPosition.HasPosition {
+		t.Fatalf("coord.Config().WidgetPosition = %+v, want HasPosition=true", gotCfg.WidgetPosition)
+	}
+	if legacy := gotCfg.Widgets[model.WidgetCPU]; legacy.HasPosition || legacy.X != 0 || legacy.Y != 0 {
+		t.Fatalf("legacy per-widget position not cleared after corner snap: %+v", legacy)
+	}
+	if got := coord.Settings().AutoStartError(); got != "registry access denied" {
+		t.Fatalf("AutoStartError() cleared by corner snap: got %q", got)
+	}
+	if err := session.Frame(); err != nil {
+		t.Fatalf("session.Frame() after corner snap: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("Settings Position select did not retain Bottom-Right label: %v", err)
+	}
+
+	// Flush async saver and verify persisted config contains the snapped position.
+	if err := coord.FlushConfig(context.Background()); err != nil {
+		t.Fatalf("FlushConfig: %v", err)
+	}
+	saveMu.Lock()
+	lastSaved := savedConfigs[len(savedConfigs)-1]
+	saveMu.Unlock()
+	if lastSaved.WidgetPosition != gotCfg.WidgetPosition {
+		t.Fatalf("persisted WidgetPosition = %+v, want %+v", lastSaved.WidgetPosition, gotCfg.WidgetPosition)
+	}
+}

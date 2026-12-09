@@ -146,40 +146,51 @@ type Catalog struct {
 	ProcessEmpty         string
 
 	// Preferences window.
-	SettingsWindowTitle        string
-	WindowMinimize             string
-	WindowMaximize             string
-	WindowRestore              string
-	WindowClose                string
-	SettingsSectionTray        string
-	SettingsLiveApplyHint      string
-	SettingsSectionSampling    string
-	SettingsIntervalCustom     string
-	SettingsSectionNetworkDisk string
-	SettingsNetUnitLabel       string
-	SettingsNetAdapterLabel    string
-	SettingsPrimaryVolumeLabel string
-	SettingsGPUAdapterLabel    string
-	SettingsSectionWidgets     string
-	SettingsResetPositions     string
-	SettingsShowWidget         string
-	SettingsWidgetLayoutLabel  string
-	SettingsWidgetMetricsLabel string
-	WidgetLayoutCardLabel      string
-	WidgetLayoutBarLabel       string
-	SettingsLockWidgets        string
-	SettingsSectionGeneral     string
-	SettingsThemeLabel         string
-	ThemeAutoLabel             string
-	ThemeDarkLabel             string
-	ThemeLightLabel            string
-	SettingsLanguageLabel      string
-	LangAutoLabel              string
-	LangZHLabel                string
-	LangENLabel                string
-	SettingsLaunchAtLogin      string
-	SettingsAutoStartPreview   string
-	SettingsAutoStartSupported string
+	SettingsWindowTitle            string
+	WindowMinimize                 string
+	WindowMaximize                 string
+	WindowRestore                  string
+	WindowClose                    string
+	SettingsSectionTray            string
+	SettingsLiveApplyHint          string
+	SettingsSectionSampling        string
+	SettingsIntervalCustom         string
+	SettingsSectionNetworkDisk     string
+	SettingsNetUnitLabel           string
+	SettingsNetAdapterLabel        string
+	SettingsPrimaryVolumeLabel     string
+	SettingsGPUAdapterLabel        string
+	SettingsSectionWidgets         string
+	SettingsResetPositions         string
+	SettingsShowWidget             string
+	SettingsWidgetPositionLabel    string
+	WidgetPositionDefault          string
+	WidgetPositionCustom           string
+	WidgetCornerTopLeft            string
+	WidgetCornerTopRight           string
+	WidgetCornerBottomLeft         string
+	WidgetCornerBottomRight        string
+	SettingsWidgetLayoutLabel      string
+	SettingsWidgetMetricsLabel     string
+	WidgetLayoutCardLabel          string
+	WidgetLayoutBarLabel           string
+	SettingsLockWidgets            string
+	SettingsSectionGeneral         string
+	SettingsThemeLabel             string
+	ThemeAutoLabel                 string
+	ThemeDarkLabel                 string
+	ThemeLightLabel                string
+	SettingsLanguageLabel          string
+	SettingsLanguageAutoHit        string
+	LangAutoLabel                  string
+	LangZHLabel                    string
+	LangENLabel                    string
+	SettingsLaunchAtLogin          string
+	SettingsAutoStartStatusLabel   string
+	SettingsAutoStartPreview       string
+	SettingsAutoStartSupported     string
+	SettingsAutoStartErrorPrefix   string
+	SettingsAutoStartErrorRecovery string
 }
 
 var enCatalog = Catalog{
@@ -306,40 +317,51 @@ var enCatalog = Catalog{
 	ProcessUnavailable:   "Process telemetry unavailable",
 	ProcessEmpty:         "No active processes",
 
-	SettingsWindowTitle:        "Murmur Preferences",
-	WindowMinimize:             "Minimize",
-	WindowMaximize:             "Maximize",
-	WindowRestore:              "Restore",
-	WindowClose:                "Close",
-	SettingsSectionTray:        "Menu Bar & Tray Icon",
-	SettingsLiveApplyHint:      "Changes apply immediately",
-	SettingsSectionSampling:    "Sampling",
-	SettingsIntervalCustom:     "Custom",
-	SettingsSectionNetworkDisk: "Network & Disk",
-	SettingsNetUnitLabel:       "Speed Unit",
-	SettingsNetAdapterLabel:    "Network Adapter",
-	SettingsPrimaryVolumeLabel: "Primary Volume",
-	SettingsGPUAdapterLabel:    "GPU Adapter",
-	SettingsSectionWidgets:     "Desktop Widget",
-	SettingsResetPositions:     "Reset Position",
-	SettingsShowWidget:         "Show Desktop Widget",
-	SettingsWidgetLayoutLabel:  "Layout",
-	SettingsWidgetMetricsLabel: "Visible Metrics",
-	WidgetLayoutCardLabel:      "Compact Card",
-	WidgetLayoutBarLabel:       "Slim Bar",
-	SettingsLockWidgets:        "Lock Desktop Widget (Click-Through)",
-	SettingsSectionGeneral:     "General",
-	SettingsThemeLabel:         "Theme",
-	ThemeAutoLabel:             "System",
-	ThemeDarkLabel:             "Dark",
-	ThemeLightLabel:            "Light",
-	SettingsLanguageLabel:      "Language",
-	LangAutoLabel:              "System",
-	LangZHLabel:                "简体中文",
-	LangENLabel:                "English",
-	SettingsLaunchAtLogin:      "Launch at Login",
-	SettingsAutoStartPreview:   "Preview mode: saved to config; Windows HKCU startup applies on Windows.",
-	SettingsAutoStartSupported: "User-mode Windows startup (HKCU Run, no admin rights required).",
+	SettingsWindowTitle:            "Murmur Preferences",
+	WindowMinimize:                 "Minimize",
+	WindowMaximize:                 "Maximize",
+	WindowRestore:                  "Restore",
+	WindowClose:                    "Close",
+	SettingsSectionTray:            "Menu Bar & Tray Icon",
+	SettingsLiveApplyHint:          "Changes apply immediately",
+	SettingsSectionSampling:        "Sampling",
+	SettingsIntervalCustom:         "Custom",
+	SettingsSectionNetworkDisk:     "Network & Disk",
+	SettingsNetUnitLabel:           "Speed Unit",
+	SettingsNetAdapterLabel:        "Network Adapter",
+	SettingsPrimaryVolumeLabel:     "Primary Volume",
+	SettingsGPUAdapterLabel:        "GPU Adapter",
+	SettingsSectionWidgets:         "Desktop Widget",
+	SettingsResetPositions:         "Reset Position",
+	SettingsShowWidget:             "Show Desktop Widget",
+	SettingsWidgetPositionLabel:    "Position",
+	WidgetPositionDefault:          "Default",
+	WidgetPositionCustom:           "Custom",
+	WidgetCornerTopLeft:            "Top-Left",
+	WidgetCornerTopRight:           "Top-Right",
+	WidgetCornerBottomLeft:         "Bottom-Left",
+	WidgetCornerBottomRight:        "Bottom-Right",
+	SettingsWidgetLayoutLabel:      "Layout",
+	SettingsWidgetMetricsLabel:     "Visible Metrics",
+	WidgetLayoutCardLabel:          "Compact Card",
+	WidgetLayoutBarLabel:           "Slim Bar",
+	SettingsLockWidgets:            "Lock Desktop Widget (Click-Through)",
+	SettingsSectionGeneral:         "General",
+	SettingsThemeLabel:             "Theme",
+	ThemeAutoLabel:                 "System",
+	ThemeDarkLabel:                 "Dark",
+	ThemeLightLabel:                "Light",
+	SettingsLanguageLabel:          "Language",
+	SettingsLanguageAutoHit:        "System (Language)",
+	LangAutoLabel:                  "System",
+	LangZHLabel:                    "简体中文",
+	LangENLabel:                    "English",
+	SettingsLaunchAtLogin:          "Launch at Login",
+	SettingsAutoStartStatusLabel:   "Startup status",
+	SettingsAutoStartPreview:       "Preview mode: saved to config; Windows HKCU startup applies on Windows.",
+	SettingsAutoStartSupported:     "User-mode Windows startup (HKCU Run, no admin rights required).",
+	SettingsAutoStartErrorPrefix:   "Error: Startup update failed",
+	SettingsAutoStartErrorRecovery: "Retry or check Startup Apps.",
 }
 
 var zhCatalog = Catalog{
@@ -466,40 +488,51 @@ var zhCatalog = Catalog{
 	ProcessUnavailable:   "进程数据暂不可用",
 	ProcessEmpty:         "暂无活跃进程",
 
-	SettingsWindowTitle:        "Murmur 偏好设置",
-	WindowMinimize:             "最小化",
-	WindowMaximize:             "最大化",
-	WindowRestore:              "还原",
-	WindowClose:                "关闭",
-	SettingsSectionTray:        "菜单栏与托盘图标",
-	SettingsLiveApplyHint:      "修改即时生效",
-	SettingsSectionSampling:    "采样频率",
-	SettingsIntervalCustom:     "自定义",
-	SettingsSectionNetworkDisk: "网络与磁盘",
-	SettingsNetUnitLabel:       "网速单位",
-	SettingsNetAdapterLabel:    "监控网卡",
-	SettingsPrimaryVolumeLabel: "主监控磁盘",
-	SettingsGPUAdapterLabel:    "监控显卡",
-	SettingsSectionWidgets:     "桌面挂件",
-	SettingsResetPositions:     "重置位置",
-	SettingsShowWidget:         "显示桌面挂件",
-	SettingsWidgetLayoutLabel:  "挂件形态",
-	SettingsWidgetMetricsLabel: "显示指标",
-	WidgetLayoutCardLabel:      "紧凑竖卡",
-	WidgetLayoutBarLabel:       "超薄横条",
-	SettingsLockWidgets:        "锁定桌面挂件（鼠标穿透）",
-	SettingsSectionGeneral:     "通用",
-	SettingsThemeLabel:         "主题",
-	ThemeAutoLabel:             "跟随系统",
-	ThemeDarkLabel:             "深色",
-	ThemeLightLabel:            "浅色",
-	SettingsLanguageLabel:      "界面语言",
-	LangAutoLabel:              "跟随系统",
-	LangZHLabel:                "简体中文",
-	LangENLabel:                "English",
-	SettingsLaunchAtLogin:      "开机自启动",
-	SettingsAutoStartPreview:   "预览模式：已写入配置；Windows HKCU 开机自启将在 Windows 上生效。",
-	SettingsAutoStartSupported: "用户态 Windows 开机自启（HKCU Run，无需管理员权限）。",
+	SettingsWindowTitle:            "Murmur 偏好设置",
+	WindowMinimize:                 "最小化",
+	WindowMaximize:                 "最大化",
+	WindowRestore:                  "还原",
+	WindowClose:                    "关闭",
+	SettingsSectionTray:            "菜单栏与托盘图标",
+	SettingsLiveApplyHint:          "修改即时生效",
+	SettingsSectionSampling:        "采样频率",
+	SettingsIntervalCustom:         "自定义",
+	SettingsSectionNetworkDisk:     "网络与磁盘",
+	SettingsNetUnitLabel:           "网速单位",
+	SettingsNetAdapterLabel:        "监控网卡",
+	SettingsPrimaryVolumeLabel:     "主监控磁盘",
+	SettingsGPUAdapterLabel:        "监控显卡",
+	SettingsSectionWidgets:         "桌面挂件",
+	SettingsResetPositions:         "重置位置",
+	SettingsShowWidget:             "显示桌面挂件",
+	SettingsWidgetPositionLabel:    "挂件位置",
+	WidgetPositionDefault:          "默认位置",
+	WidgetPositionCustom:           "自定义",
+	WidgetCornerTopLeft:            "左上角",
+	WidgetCornerTopRight:           "右上角",
+	WidgetCornerBottomLeft:         "左下角",
+	WidgetCornerBottomRight:        "右下角",
+	SettingsWidgetLayoutLabel:      "挂件形态",
+	SettingsWidgetMetricsLabel:     "显示指标",
+	WidgetLayoutCardLabel:          "紧凑竖卡",
+	WidgetLayoutBarLabel:           "超薄横条",
+	SettingsLockWidgets:            "锁定桌面挂件（鼠标穿透）",
+	SettingsSectionGeneral:         "通用",
+	SettingsThemeLabel:             "主题",
+	ThemeAutoLabel:                 "跟随系统",
+	ThemeDarkLabel:                 "深色",
+	ThemeLightLabel:                "浅色",
+	SettingsLanguageLabel:          "界面语言",
+	SettingsLanguageAutoHit:        "跟随系统（界面语言）",
+	LangAutoLabel:                  "跟随系统",
+	LangZHLabel:                    "简体中文",
+	LangENLabel:                    "English",
+	SettingsLaunchAtLogin:          "开机自启动",
+	SettingsAutoStartStatusLabel:   "开机自启状态",
+	SettingsAutoStartPreview:       "预览模式：已写入配置；Windows HKCU 开机自启将在 Windows 上生效。",
+	SettingsAutoStartSupported:     "用户态 Windows 开机自启（HKCU Run，无需管理员权限）。",
+	SettingsAutoStartErrorPrefix:   "错误：开机自启更新失败",
+	SettingsAutoStartErrorRecovery: "请重试或检查启动应用权限。",
 }
 
 // Compile-time static catalog singletons.
@@ -639,6 +672,26 @@ func (c *Catalog) WidgetLayoutLabel(layout model.WidgetLayout) string {
 		return c.WidgetLayoutCardLabel
 	case model.WidgetLayoutBar:
 		return c.WidgetLayoutBarLabel
+	default:
+		return ""
+	}
+}
+
+// WidgetCornerLabel returns the localized label for corner, or "" when corner
+// is not a supported [model.WidgetCorner]. A nil receiver falls back to [EN].
+func (c *Catalog) WidgetCornerLabel(corner model.WidgetCorner) string {
+	if c == nil {
+		c = EN
+	}
+	switch corner {
+	case model.WidgetCornerTopLeft:
+		return c.WidgetCornerTopLeft
+	case model.WidgetCornerTopRight:
+		return c.WidgetCornerTopRight
+	case model.WidgetCornerBottomLeft:
+		return c.WidgetCornerBottomLeft
+	case model.WidgetCornerBottomRight:
+		return c.WidgetCornerBottomRight
 	default:
 		return ""
 	}

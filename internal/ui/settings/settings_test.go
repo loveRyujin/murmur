@@ -594,131 +594,191 @@ func TestHeadlessDesktopWidgetControls(t *testing.T) {
 func TestHeadlessAutoStartToggleAndRollback(t *testing.T) {
 	t.Parallel()
 
-	var (
-		toggleCalls []bool
-		toggleErr   error
-		changeCalls []config.Config
-	)
+	for _, refText := range []bool{false, true} {
+		name := "NativeText"
+		if refText {
+			name = "ReferenceText"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	s := New(config.Default(), Callbacks{
-		OnChange: func(cfg config.Config) {
-			changeCalls = append(changeCalls, cfg)
-		},
-		OnToggleAutoStart: func(enabled bool) error {
-			toggleCalls = append(toggleCalls, enabled)
-			return toggleErr
-		},
-	})
-	s.SetAutoStartSupported(false)
-	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+			var (
+				toggleCalls []bool
+				toggleErr   error
+				changeCalls []config.Config
+			)
 
-	// Preview notice is shown on non-Windows preview hosts.
-	if err := session.Expect("text", "Preview mode:"); err != nil {
-		t.Fatalf("expected preview notice: %v", err)
-	}
+			s := New(config.Default(), Callbacks{
+				OnChange: func(cfg config.Config) {
+					changeCalls = append(changeCalls, cfg)
+				},
+				OnToggleAutoStart: func(enabled bool) error {
+					toggleCalls = append(toggleCalls, enabled)
+					return toggleErr
+				},
+			})
+			s.SetAutoStartSupported(false)
+			session := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
 
-	// 1. Failing enable attempt rolls back AutoStart, skips OnChange, keeps
-	// the switch unchecked visually, and renders the inline error.
-	toggleErr = errors.New(`platform: write autostart value "Murmur": access is denied by user policy`)
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if len(toggleCalls) != 1 || !toggleCalls[0] {
-		t.Fatalf("OnToggleAutoStart calls = %v, want [true]", toggleCalls)
-	}
-	if s.Config().AutoStart {
-		t.Fatal("AutoStart should have rolled back to false on enable error")
-	}
-	if len(changeCalls) != 0 {
-		t.Fatalf("OnChange should not fire on failed auto-start enable, got %d calls", len(changeCalls))
-	}
-	if got := s.AutoStartError(); got != toggleErr.Error() {
-		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
-	}
-	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
-		t.Fatalf("Launch at Login switch should remain unchecked after enable rollback: %v", err)
-	}
-	if err := session.Expect("text", "access is denied"); err != nil {
-		t.Fatalf("inline auto-start error not rendered: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty while displaying auto-start error: %v", err)
-	}
+			// Preview notice is shown on non-Windows preview hosts, and persistent
+			// live-region status node is already mounted with Value == "".
+			if err := session.Expect("text", "Preview mode:"); err != nil {
+				t.Fatalf("expected preview notice: %v", err)
+			}
+			findLiveStatus := func(sess *headless.Session, label string) (gfx.Hit, bool) {
+				for _, h := range sess.Snapshot().Hits {
+					if h.Role == gfx.RoleStatus && h.Live == gfx.LiveAssertive && h.Label == label && !h.Focusable {
+						return h, true
+					}
+				}
+				return gfx.Hit{}, false
+			}
+			initialLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			if !ok || initialLive.Value != "" {
+				t.Fatalf("initial persistent live status = (%+v, ok=%v), want RoleStatus+LiveAssertive with empty Value", initialLive, ok)
+			}
 
-	// 2. Subsequent successful enable commits AutoStart, clears error, and fires OnChange.
-	toggleErr = nil
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("second ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if !s.Config().AutoStart {
-		t.Fatal("AutoStart should be true after successful enable")
-	}
-	if len(changeCalls) != 1 || !changeCalls[0].AutoStart {
-		t.Fatalf("OnChange calls after enable = %+v, want 1 call with AutoStart=true", changeCalls)
-	}
-	if got := s.AutoStartError(); got != "" {
-		t.Fatalf("AutoStartError() = %q, want empty after recovery", got)
-	}
-	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
-		t.Fatalf("Launch at Login switch should be checked after enable: %v", err)
-	}
-	if err := session.Expect("no-text", "access is denied"); err != nil {
-		t.Fatalf("stale auto-start error remained visible: %v", err)
-	}
+			// 1. Failing enable attempt rolls back AutoStart, skips OnChange, keeps
+			// the switch unchecked visually, renders both summary+recovery and error
+			// detail visibly, and updates the SAME persistent live node with identical Bounds.
+			toggleErr = errors.New(`platform: write autostart value "Murmur": access is denied by user policy`)
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if len(toggleCalls) != 1 || !toggleCalls[0] {
+				t.Fatalf("OnToggleAutoStart calls = %v, want [true]", toggleCalls)
+			}
+			if s.Config().AutoStart {
+				t.Fatal("AutoStart should have rolled back to false on enable error")
+			}
+			if len(changeCalls) != 0 {
+				t.Fatalf("OnChange should not fire on failed auto-start enable, got %d calls", len(changeCalls))
+			}
+			if got := s.AutoStartError(); got != toggleErr.Error() {
+				t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+			}
+			if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+				t.Fatalf("Launch at Login switch should remain unchecked after enable rollback: %v", err)
+			}
+			for _, want := range []string{
+				i18n.EN.SettingsAutoStartErrorPrefix,
+				i18n.EN.SettingsAutoStartErrorRecovery,
+				"access is denied",
+			} {
+				if err := session.Expect("text", want); err != nil {
+					t.Fatalf("inline auto-start error missing %q: %v", want, err)
+				}
+			}
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict failed while displaying auto-start error: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty while displaying auto-start error: %v", err)
+			}
+			errLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			wantErrVal := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (" + toggleErr.Error() + ")"
+			if !ok || errLive.ID != initialLive.ID || errLive.Bounds != initialLive.Bounds || errLive.Value != wantErrVal {
+				t.Fatalf("error live status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
+					errLive, ok, initialLive.ID, initialLive.Bounds, wantErrVal)
+			}
 
-	// 3. Failing disable attempt rolls back AutoStart to true, skips OnChange,
-	// keeps the switch visually checked, and renders the inline error.
-	toggleErr = errors.New(`platform: delete autostart value "Murmur": registry key locked`)
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("disable-fail ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if len(toggleCalls) != 3 || toggleCalls[2] {
-		t.Fatalf("OnToggleAutoStart calls = %v, want [true true false]", toggleCalls)
-	}
-	if !s.Config().AutoStart {
-		t.Fatal("AutoStart should have rolled back to true on disable error")
-	}
-	if len(changeCalls) != 1 {
-		t.Fatalf("OnChange should not fire on failed auto-start disable, got %d calls", len(changeCalls))
-	}
-	if got := s.AutoStartError(); got != toggleErr.Error() {
-		t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
-	}
-	if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
-		t.Fatalf("Launch at Login switch should remain checked after disable rollback: %v", err)
-	}
-	if err := session.Expect("text", "registry key locked"); err != nil {
-		t.Fatalf("inline disable error not rendered: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty while displaying disable error: %v", err)
-	}
+			// 2. Subsequent successful enable commits AutoStart, clears error, fires OnChange,
+			// and resets the SAME live node Value back to "".
+			toggleErr = nil
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("second ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if !s.Config().AutoStart {
+				t.Fatal("AutoStart should be true after successful enable")
+			}
+			if len(changeCalls) != 1 || !changeCalls[0].AutoStart {
+				t.Fatalf("OnChange calls after enable = %+v, want 1 call with AutoStart=true", changeCalls)
+			}
+			if got := s.AutoStartError(); got != "" {
+				t.Fatalf("AutoStartError() = %q, want empty after recovery", got)
+			}
+			if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+				t.Fatalf("Launch at Login switch should be checked after enable: %v", err)
+			}
+			if err := session.Expect("no-text", "access is denied"); err != nil {
+				t.Fatalf("stale auto-start error remained visible: %v", err)
+			}
+			recoveredLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			if !ok || recoveredLive.ID != initialLive.ID || recoveredLive.Bounds != initialLive.Bounds || recoveredLive.Value != "" {
+				t.Fatalf("recovered live status = (%+v, ok=%v), want same ID %v & Bounds %+v with empty Value",
+					recoveredLive, ok, initialLive.ID, initialLive.Bounds)
+			}
 
-	// 4. Subsequent successful disable commits AutoStart=false and clears error.
-	toggleErr = nil
-	if err := session.ClickLabel("Launch at Login"); err != nil {
-		t.Fatalf("disable-recovery ClickLabel(Launch at Login) failed: %v", err)
-	}
-	if s.Config().AutoStart {
-		t.Fatal("AutoStart should be false after successful disable")
-	}
-	if len(changeCalls) != 2 || changeCalls[1].AutoStart {
-		t.Fatalf("OnChange calls after disable = %+v, want 2nd call with AutoStart=false", changeCalls)
-	}
-	if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
-		t.Fatalf("Launch at Login switch should be unchecked after disable: %v", err)
-	}
+			// 3. Failing disable attempt rolls back AutoStart to true, skips OnChange,
+			// keeps the switch visually checked, and renders the inline error.
+			toggleErr = errors.New(`platform: delete autostart value "Murmur": registry key locked`)
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("disable-fail ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if len(toggleCalls) != 3 || toggleCalls[2] {
+				t.Fatalf("OnToggleAutoStart calls = %v, want [true true false]", toggleCalls)
+			}
+			if !s.Config().AutoStart {
+				t.Fatal("AutoStart should have rolled back to true on disable error")
+			}
+			if len(changeCalls) != 1 {
+				t.Fatalf("OnChange should not fire on failed auto-start disable, got %d calls", len(changeCalls))
+			}
+			if got := s.AutoStartError(); got != toggleErr.Error() {
+				t.Fatalf("AutoStartError() = %q, want %q", got, toggleErr.Error())
+			}
+			if err := session.Expect("state", "Launch at Login", "checked"); err != nil {
+				t.Fatalf("Launch at Login switch should remain checked after disable rollback: %v", err)
+			}
+			for _, want := range []string{
+				i18n.EN.SettingsAutoStartErrorPrefix,
+				i18n.EN.SettingsAutoStartErrorRecovery,
+				"registry key locked",
+			} {
+				if err := session.Expect("text", want); err != nil {
+					t.Fatalf("inline disable error missing %q: %v", want, err)
+				}
+			}
+			if err := session.CheckStrict(); err != nil {
+				t.Fatalf("CheckStrict failed while displaying disable error: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty while displaying disable error: %v", err)
+			}
+			disableErrLive, ok := findLiveStatus(session, i18n.EN.SettingsAutoStartStatusLabel)
+			wantDisableVal := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (" + toggleErr.Error() + ")"
+			if !ok || disableErrLive.ID != initialLive.ID || disableErrLive.Bounds != initialLive.Bounds || disableErrLive.Value != wantDisableVal {
+				t.Fatalf("disable error live status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
+					disableErrLive, ok, initialLive.ID, initialLive.Bounds, wantDisableVal)
+			}
 
-	// 5. Switching to supported platform notice updates inline helper text cleanly.
-	s.SetAutoStartSupported(true)
-	if err := session.Frame(); err != nil {
-		t.Fatalf("Frame() failed: %v", err)
-	}
-	if err := session.Expect("text", "User-mode Windows startup"); err != nil {
-		t.Fatalf("expected Windows supported notice: %v", err)
-	}
-	if err := session.Expect("layout", "clean"); err != nil {
-		t.Fatalf("layout dirty with supported notice: %v", err)
+			// 4. Subsequent successful disable commits AutoStart=false and clears error.
+			toggleErr = nil
+			if err := session.ClickLabel("Launch at Login"); err != nil {
+				t.Fatalf("disable-recovery ClickLabel(Launch at Login) failed: %v", err)
+			}
+			if s.Config().AutoStart {
+				t.Fatal("AutoStart should be false after successful disable")
+			}
+			if len(changeCalls) != 2 || changeCalls[1].AutoStart {
+				t.Fatalf("OnChange calls after disable = %+v, want 2nd call with AutoStart=false", changeCalls)
+			}
+			if err := session.Expect("state", "Launch at Login", "unchecked"); err != nil {
+				t.Fatalf("Launch at Login switch should be unchecked after disable: %v", err)
+			}
+
+			// 5. Switching to supported platform notice updates inline helper text cleanly.
+			s.SetAutoStartSupported(true)
+			if err := session.Frame(); err != nil {
+				t.Fatalf("Frame() failed: %v", err)
+			}
+			if err := session.Expect("text", "User-mode Windows startup"); err != nil {
+				t.Fatalf("expected Windows supported notice: %v", err)
+			}
+			if err := session.Expect("layout", "clean"); err != nil {
+				t.Fatalf("layout dirty with supported notice: %v", err)
+			}
+		})
 	}
 }
 
@@ -865,21 +925,21 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 	}
 
 	// Clicking "简体中文" emits OnChange with model.LangZH, and clicking
-	// "Language: System" transitions Language back to model.LangAuto.
+	// "System (Language)" transitions Language back to model.LangAuto.
 	if err := session.ClickLabel("简体中文"); err != nil {
 		t.Fatalf("ClickLabel(简体中文) failed: %v", err)
 	}
 	if len(changes) != 1 || changes[0].Language != model.LangZH {
 		t.Fatalf("OnChange after selecting 简体中文 = %+v, want single change with LangZH", changes)
 	}
-	if err := session.ClickLabel(i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel); err != nil {
-		t.Fatalf("ClickLabel(Language: System) failed: %v", err)
+	if err := session.ClickLabel(i18n.EN.SettingsLanguageAutoHit); err != nil {
+		t.Fatalf("ClickLabel(System (Language)) failed: %v", err)
 	}
 	if len(changes) != 2 || changes[1].Language != model.LangAuto || s.Config().Language != model.LangAuto {
-		t.Fatalf("OnChange after selecting Language: System = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
+		t.Fatalf("OnChange after selecting System (Language) = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
 	}
 	// Select 简体中文 again before switching catalog to ZH so we can also test
-	// clicking "界面语言: 跟随系统" in ZH.
+	// clicking "跟随系统（界面语言）" in ZH.
 	if err := session.ClickLabel("简体中文"); err != nil {
 		t.Fatalf("second ClickLabel(简体中文) failed: %v", err)
 	}
@@ -929,9 +989,9 @@ func TestSettingsLanguageSelectorAndSetCatalog(t *testing.T) {
 		}
 	}
 
-	// Clicking "界面语言: 跟随系统" in ZH transitions Language back to model.LangAuto.
-	if err := session.ClickLabel(i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel); err != nil {
-		t.Fatalf("ClickLabel(界面语言: 跟随系统) failed: %v", err)
+	// Clicking "跟随系统（界面语言）" in ZH transitions Language back to model.LangAuto.
+	if err := session.ClickLabel(i18n.ZH.SettingsLanguageAutoHit); err != nil {
+		t.Fatalf("ClickLabel(跟随系统（界面语言）) failed: %v", err)
 	}
 	if len(changes) != 4 || changes[3].Language != model.LangAuto || s.Config().Language != model.LangAuto {
 		t.Fatalf("OnChange after selecting ZH Language Auto = %+v (cfg=%v), want LangAuto", changes, s.Config().Language)
@@ -1234,6 +1294,7 @@ func TestHeadlessDesktopWidgetSubControlsDisabledGating(t *testing.T) {
 	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
 
 	subControls := []string{
+		"Position",
 		"Compact Card",
 		"Slim Bar",
 		"CPU",
@@ -1338,13 +1399,13 @@ func TestHeadlessGeneralControlsFitDefaultViewportAndTabReachable(t *testing.T) 
 				i18n.EN.ThemeAutoLabel,
 				i18n.EN.ThemeDarkLabel,
 				i18n.EN.ThemeLightLabel,
-				i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel,
+				i18n.EN.SettingsLanguageAutoHit,
 				i18n.EN.LangZHLabel,
 				i18n.EN.LangENLabel,
 				i18n.EN.SettingsLaunchAtLogin,
 			},
 			themeTabTarget: i18n.EN.ThemeAutoLabel,
-			langTabTarget:  i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel,
+			langTabTarget:  i18n.EN.SettingsLanguageAutoHit,
 			autoStartLabel: i18n.EN.SettingsLaunchAtLogin,
 		},
 		{
@@ -1355,13 +1416,13 @@ func TestHeadlessGeneralControlsFitDefaultViewportAndTabReachable(t *testing.T) 
 				i18n.ZH.ThemeAutoLabel,
 				i18n.ZH.ThemeDarkLabel,
 				i18n.ZH.ThemeLightLabel,
-				i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel,
+				i18n.ZH.SettingsLanguageAutoHit,
 				i18n.ZH.LangZHLabel,
 				i18n.ZH.LangENLabel,
 				i18n.ZH.SettingsLaunchAtLogin,
 			},
 			themeTabTarget: i18n.ZH.ThemeAutoLabel,
-			langTabTarget:  i18n.ZH.SettingsLanguageLabel + ": " + i18n.ZH.LangAutoLabel,
+			langTabTarget:  i18n.ZH.SettingsLanguageAutoHit,
 			autoStartLabel: i18n.ZH.SettingsLaunchAtLogin,
 		},
 	}
@@ -1517,8 +1578,8 @@ func TestHeadlessSegmentedChoiceArrowKeysAndFocus(t *testing.T) {
 		t.Fatalf("external SetConfig jumped back: cfg.Theme=%v changes=%d, want ThemeLight and 3", s.Config().Theme, len(changes))
 	}
 
-	// Tab to Language segmented control ("Language: System") and navigate with Right/Left arrows.
-	langAuto := i18n.EN.SettingsLanguageLabel + ": " + i18n.EN.LangAutoLabel
+	// Tab to Language segmented control ("System (Language)") and navigate with Right/Left arrows.
+	langAuto := i18n.EN.SettingsLanguageAutoHit
 	if err := session.Keys("tab"); err != nil {
 		t.Fatalf("Keys(tab) to Language failed: %v", err)
 	}
@@ -1547,5 +1608,362 @@ func TestHeadlessSegmentedChoiceArrowKeysAndFocus(t *testing.T) {
 	}
 	if s.Config().Language != model.LangZH || len(changes) != 6 || changes[5].Language != model.LangZH {
 		t.Fatalf("after Language KeyLeft: cfg.Language=%v changes=%+v, want LangZH (6 changes)", s.Config().Language, changes)
+	}
+}
+
+func TestHeadlessResetTargetSizeCornerPresetAndAutoStartAlertA11y(t *testing.T) {
+	t.Parallel()
+
+	var (
+		snappedCorners []model.WidgetCorner
+		resetCalls     int
+		autoErr        = errors.New("access denied")
+	)
+	initial := config.Default()
+	initial.WidgetPosition = config.WidgetPosition{X: 310, Y: 140, HasPosition: true}
+
+	s := New(initial, Callbacks{
+		OnResetWidgetPositions: func() { resetCalls++ },
+		OnSnapWidgetCorner:     func(c model.WidgetCorner) { snappedCorners = append(snappedCorners, c) },
+		OnToggleAutoStart:      func(bool) error { return autoErr },
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// 1. Reset Position button and Position Select meet WCAG 2.5.8 minimum 24px target height.
+	resetHit, err := session.Locate(i18n.EN.SettingsResetPositions)
+	if err != nil {
+		t.Fatalf("Locate(Reset Position) failed: %v", err)
+	}
+	if resetHit.Bounds.Height < 24 {
+		t.Fatalf("Reset Position height = %.1fpx, want >= 24px (WCAG 2.5.8)", resetHit.Bounds.Height)
+	}
+	posHit, err := session.Locate(i18n.EN.SettingsWidgetPositionLabel)
+	if err != nil {
+		t.Fatalf("Locate(Position) failed: %v", err)
+	}
+	if posHit.Bounds.Height < 24 {
+		t.Fatalf("Position select height = %.1fpx, want >= 24px (WCAG 2.5.8)", posHit.Bounds.Height)
+	}
+
+	// 2. Position Select starts on Custom (placeholder) for saved arbitrary position,
+	// fires OnSnapWidgetCorner when selecting a corner, preserves corner label via
+	// SetWidgetPositionForCorner, switches to Custom on free drag, and resets on Default.
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("open Position Select failed: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetCornerBottomLeft); err != nil {
+		t.Fatalf("select Bottom-Left failed: %v", err)
+	}
+	if len(snappedCorners) != 1 || snappedCorners[0] != model.WidgetCornerBottomLeft {
+		t.Fatalf("OnSnapWidgetCorner = %v, want [bottom_left]", snappedCorners)
+	}
+	s.SetWidgetPositionForCorner(config.WidgetPosition{X: 20, Y: 878, HasPosition: true}, model.WidgetCornerBottomLeft)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after SetWidgetPositionForCorner failed: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetCornerBottomLeft); err != nil {
+		t.Fatalf("expected Position select to display Bottom-Left: %v", err)
+	}
+
+	// Free drag switches Position select back to Custom placeholder.
+	s.SetWidgetPosition(config.WidgetPosition{X: 444, Y: 222, HasPosition: true})
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() after SetWidgetPosition failed: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetPositionCustom); err != nil {
+		t.Fatalf("expected Position select to display Custom after free drag: %v", err)
+	}
+
+	// Picking "Default" from Position select resets saved coordinates.
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("reopen Position Select failed: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetPositionDefault); err != nil {
+		t.Fatalf("select Default failed: %v", err)
+	}
+	if resetCalls != 1 || s.Config().WidgetPosition.HasPosition {
+		t.Fatalf("selecting Default: resetCalls=%d HasPosition=%v, want (1, false)", resetCalls, s.Config().WidgetPosition.HasPosition)
+	}
+
+	// 3. Auto-Start error alert in a SINGLE live session: persistent RoleStatus
+	// + LiveAssertive node exists before error with Value == "", transitions in
+	// place with identical ID & Bounds on error (including empty errors.New("")
+	// fallback and ZH locale punctuation), and clears back to Value == "" on recovery.
+	findStatusHit := func(sess *headless.Session, label string) (gfx.Hit, bool) {
+		for _, h := range sess.Snapshot().Hits {
+			if h.Role == gfx.RoleStatus && h.Live == gfx.LiveAssertive && h.Label == label && !h.Focusable {
+				return h, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+
+	baseStatus, ok := findStatusHit(session, i18n.EN.SettingsAutoStartStatusLabel)
+	if !ok || baseStatus.Value != "" {
+		t.Fatalf("initial live status node = (%+v, ok=%v), want empty Value", baseStatus, ok)
+	}
+
+	if err := session.ClickLabel(i18n.EN.SettingsLaunchAtLogin); err != nil {
+		t.Fatalf("ClickLabel(Launch at Login) failed: %v", err)
+	}
+	if got := s.AutoStartError(); got != "access denied" {
+		t.Fatalf("AutoStartError() = %q, want raw %q", got, "access denied")
+	}
+
+	wantENAlert := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery + " (access denied)"
+	afterErrStatus, ok := findStatusHit(session, i18n.EN.SettingsAutoStartStatusLabel)
+	if !ok || afterErrStatus.ID != baseStatus.ID || afterErrStatus.Bounds != baseStatus.Bounds || afterErrStatus.Value != wantENAlert {
+		t.Fatalf("in-place error status = (%+v, ok=%v), want same ID %v & Bounds %+v with Value %q",
+			afterErrStatus, ok, baseStatus.ID, baseStatus.Bounds, wantENAlert)
+	}
+
+	// Verify EN/ZH localization, visible summary+recovery+detail text, Switch.Invalid,
+	// and <= 740px fit (RefText true & false).
+	for _, tc := range []struct {
+		cat       *i18n.Catalog
+		wantAlert string
+	}{
+		{cat: i18n.EN, wantAlert: wantENAlert},
+		{cat: i18n.ZH, wantAlert: i18n.ZH.SettingsAutoStartErrorPrefix + "，" + i18n.ZH.SettingsAutoStartErrorRecovery + "（access denied）"},
+	} {
+		s.SetCatalog(tc.cat)
+		for _, refText := range []bool{false, true} {
+			checkSession := openHeadlessSettings(t, s, headless.Options{Strict: true, ReferenceText: refText})
+			if err := checkSession.CheckStrict(); err != nil {
+				t.Fatalf("error alert CheckStrict(%s, ref=%v) failed: %v", tc.cat.Code, refText, err)
+			}
+			if err := checkSession.Expect("layout", "clean"); err != nil {
+				t.Fatalf("error alert layout clean(%s, ref=%v) failed: %v", tc.cat.Code, refText, err)
+			}
+			for _, want := range []string{
+				tc.cat.SettingsAutoStartErrorPrefix,
+				tc.cat.SettingsAutoStartErrorRecovery,
+				"access denied",
+			} {
+				if err := checkSession.Expect("text", want); err != nil {
+					t.Errorf("error alert (%s, ref=%v) missing visible text %q: %v", tc.cat.Code, refText, want, err)
+				}
+			}
+
+			snap := checkSession.Snapshot()
+			foundInvalidSwitch := false
+			foundAlert := false
+			for _, hit := range snap.Hits {
+				if hit.Role == gfx.RoleSwitch && hit.Label == tc.cat.SettingsLaunchAtLogin && hit.Invalid {
+					foundInvalidSwitch = true
+				}
+				if hit.Role == gfx.RoleStatus && hit.Live == gfx.LiveAssertive && hit.Label == tc.cat.SettingsAutoStartStatusLabel && hit.Value == tc.wantAlert && !hit.Focusable {
+					foundAlert = true
+					if bottom := hit.Bounds.Y + hit.Bounds.Height; bottom > float32(theme.SettingsHeight) {
+						t.Errorf("error alert (%s, ref=%v) bottom = %.1f > %d", tc.cat.Code, refText, bottom, theme.SettingsHeight)
+					}
+				}
+			}
+			if !foundInvalidSwitch {
+				t.Errorf("Launch at Login switch (%s, ref=%v) missing Invalid=true", tc.cat.Code, refText)
+			}
+			if !foundAlert {
+				t.Errorf("auto-start error alert (%s, ref=%v) missing RoleStatus+LiveAssertive hit label=%q value=%q", tc.cat.Code, refText, tc.cat.SettingsAutoStartStatusLabel, tc.wantAlert)
+			}
+			for _, txt := range snap.Texts {
+				if bottom := txt.Bounds.Y + txt.Bounds.Height; bottom > float32(theme.SettingsHeight) {
+					t.Errorf("text %q (%s, ref=%v) bottom = %.1f > %d", txt.Value, tc.cat.Code, refText, bottom, theme.SettingsHeight)
+				}
+			}
+		}
+	}
+
+	// Empty error (errors.New("")) still produces non-empty fallback alert text
+	// in both EN & ZH, and recovery clears Value back to "" on the same live node.
+	s.SetCatalog(i18n.EN)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("restore EN Frame() failed: %v", err)
+	}
+	autoErr = errors.New("")
+	if err := session.ClickLabel(i18n.EN.SettingsLaunchAtLogin); err != nil {
+		t.Fatalf("empty-error ClickLabel(Launch at Login) failed: %v", err)
+	}
+	wantEmptyEN := i18n.EN.SettingsAutoStartErrorPrefix + ". " + i18n.EN.SettingsAutoStartErrorRecovery
+	emptyStatus, ok := findStatusHit(session, i18n.EN.SettingsAutoStartStatusLabel)
+	if !ok || emptyStatus.ID != baseStatus.ID || emptyStatus.Bounds != baseStatus.Bounds || emptyStatus.Value != wantEmptyEN {
+		t.Fatalf("empty-error EN status = (%+v, ok=%v), want same ID & Bounds with Value %q", emptyStatus, ok, wantEmptyEN)
+	}
+	s.SetCatalog(i18n.ZH)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("empty-error ZH Frame() failed: %v", err)
+	}
+	wantEmptyZH := i18n.ZH.SettingsAutoStartErrorPrefix + "，" + i18n.ZH.SettingsAutoStartErrorRecovery
+	emptyStatusZH, ok := findStatusHit(session, i18n.ZH.SettingsAutoStartStatusLabel)
+	if !ok || emptyStatusZH.ID != baseStatus.ID || emptyStatusZH.Bounds != baseStatus.Bounds || emptyStatusZH.Value != wantEmptyZH {
+		t.Fatalf("empty-error ZH status = (%+v, ok=%v), want same ID & Bounds with Value %q", emptyStatusZH, ok, wantEmptyZH)
+	}
+	s.SetCatalog(i18n.EN)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("EN restore before recovery failed: %v", err)
+	}
+	autoErr = nil
+	if err := session.ClickLabel(i18n.EN.SettingsLaunchAtLogin); err != nil {
+		t.Fatalf("recovery ClickLabel(Launch at Login) failed: %v", err)
+	}
+	clearedStatus, ok := findStatusHit(session, i18n.EN.SettingsAutoStartStatusLabel)
+	if !ok || clearedStatus.ID != baseStatus.ID || clearedStatus.Bounds != baseStatus.Bounds || clearedStatus.Value != "" {
+		t.Fatalf("recovered status = (%+v, ok=%v), want same ID & Bounds with empty Value", clearedStatus, ok)
+	}
+}
+
+func TestHeadlessCornerPresetResetsToCustomOnLayoutOrMetricsResize(t *testing.T) {
+	t.Parallel()
+
+	var snappedCorners []model.WidgetCorner
+	s := New(config.Default(), Callbacks{
+		OnSnapWidgetCorner: func(c model.WidgetCorner) { snappedCorners = append(snappedCorners, c) },
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// 1. Snap to Bottom-Right and sync settled corner position.
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("open Position Select failed: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("select Bottom-Right failed: %v", err)
+	}
+	if len(snappedCorners) != 1 || snappedCorners[0] != model.WidgetCornerBottomRight {
+		t.Fatalf("snappedCorners = %v, want [bottom_right]", snappedCorners)
+	}
+	s.SetWidgetPositionForCorner(config.WidgetPosition{X: 1656, Y: 878, HasPosition: true}, model.WidgetCornerBottomRight)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() failed: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("expected Bottom-Right selected: %v", err)
+	}
+
+	// 2. Switching layout Compact Card -> Slim Bar resets Position preset to Custom,
+	// letting the user immediately re-select Bottom-Right to re-snap the resized bar.
+	if err := session.ClickLabel(i18n.EN.WidgetLayoutBarLabel); err != nil {
+		t.Fatalf("ClickLabel(Slim Bar) failed: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetPositionCustom); err != nil {
+		t.Fatalf("expected Custom placeholder after layout change: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.SettingsWidgetPositionLabel); err != nil {
+		t.Fatalf("reopen Position Select failed: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.WidgetCornerBottomRight); err != nil {
+		t.Fatalf("re-select Bottom-Right failed: %v", err)
+	}
+	if len(snappedCorners) != 2 || snappedCorners[1] != model.WidgetCornerBottomRight {
+		t.Fatalf("snappedCorners after re-snap = %v, want [bottom_right bottom_right]", snappedCorners)
+	}
+
+	// 3. Toggling a visible metric (Disk) also resets preset to Custom so corner can be re-snapped.
+	s.SetWidgetPositionForCorner(config.WidgetPosition{X: 1300, Y: 980, HasPosition: true}, model.WidgetCornerBottomRight)
+	if err := session.Frame(); err != nil {
+		t.Fatalf("Frame() failed: %v", err)
+	}
+	if err := session.ClickLabel(i18n.EN.MetricDisk); err != nil {
+		t.Fatalf("ClickLabel(Disk) failed: %v", err)
+	}
+	if err := session.Expect("text", i18n.EN.WidgetPositionCustom); err != nil {
+		t.Fatalf("expected Custom placeholder after toggling visible metric: %v", err)
+	}
+}
+
+func TestHeadlessSegmentedChoiceInitialTabLandsOnSelected(t *testing.T) {
+	t.Parallel()
+
+	initial := config.Default()
+	initial.Theme = model.ThemeLight
+	initial.Language = model.LangEN
+	var changes []config.Config
+	s := New(initial, Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	lightHit, err := session.Locate(i18n.EN.ThemeLightLabel)
+	if err != nil {
+		t.Fatalf("Locate(Light) failed: %v", err)
+	}
+	enHit, err := session.Locate(i18n.EN.LangENLabel)
+	if err != nil {
+		t.Fatalf("Locate(English) failed: %v", err)
+	}
+
+	// Tab forward until entering Theme segmented choice -> must land directly on Light (not System!).
+	landedLight := false
+	for range 40 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) failed: %v", err)
+		}
+		focused := session.Snapshot().Focused
+		if focused == lightHit.ID {
+			landedLight = true
+			break
+		}
+		if themeAuto, ok := session.AccessByRole(gfx.RoleRadio, i18n.EN.ThemeAutoLabel); ok && themeAuto.Focused {
+			t.Fatal("initial Tab into Theme segmented choice landed on System instead of selected Light")
+		}
+	}
+	if !landedLight {
+		t.Fatal("Tab never reached selected ThemeLight option")
+	}
+	if len(changes) != 0 {
+		t.Fatalf("initial Tab onto Light emitted %d spurious changes", len(changes))
+	}
+	// Left arrow immediately steps Light -> Dark cleanly.
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left) from Light failed: %v", err)
+	}
+	if s.Config().Theme != model.ThemeDark || len(changes) != 1 {
+		t.Fatalf("after Left from Light: Theme=%v changes=%d, want (ThemeDark, 1)", s.Config().Theme, len(changes))
+	}
+
+	// Next Tab moves to Language segmented choice -> must land directly on selected English!
+	if err := session.Keys("tab"); err != nil {
+		t.Fatalf("Keys(tab) to Language failed: %v", err)
+	}
+	if session.Snapshot().Focused != enHit.ID {
+		t.Fatalf("initial Tab into Language segmented choice focused %v, want selected English (%v)", session.Snapshot().Focused, enHit.ID)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("initial Tab onto English emitted spurious change (changes=%d)", len(changes))
+	}
+	// Left arrow immediately steps English -> 简体中文 cleanly.
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("Keys(left) from English failed: %v", err)
+	}
+	if s.Config().Language != model.LangZH || len(changes) != 2 {
+		t.Fatalf("after Left from English: Language=%v changes=%d, want (LangZH, 2)", s.Config().Language, len(changes))
+	}
+}
+
+func TestSettingsWarmPaintZeroAllocs(t *testing.T) {
+	// Intentionally non-parallel: testing.AllocsPerRun requires exclusive execution.
+	s := New(config.Default(), Callbacks{
+		OnToggleAutoStart: func(bool) error {
+			return errors.New("access denied")
+		},
+	})
+	s.handleAutoStartToggle(false)
+
+	drv, err := app.NewDriver(s.WindowConfig(nil, nil, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	if err := drv.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		if err := drv.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("warm Settings paint with active auto-start alert allocated %.2f allocs/op, want 0", allocs)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 
@@ -290,8 +291,12 @@ func TestDarkThemeAndOpaqueDarkTheme(t *testing.T) {
 	if glass.Input != theme.ControlTrackInput {
 		t.Fatalf("DarkTheme().Input = %+v, want ControlTrackInput %+v", glass.Input, theme.ControlTrackInput)
 	}
-	if glass.Transition == (gfx.Motion{}) {
-		t.Fatal("DarkTheme().Transition must preserve non-zero default motion")
+	if glass.Ring != theme.LoadNormalColor {
+		t.Fatalf("DarkTheme().Ring = %+v, want opaque LoadNormalColor %+v", glass.Ring, theme.LoadNormalColor)
+	}
+	wantTransition := gfx.Motion{Duration: 150 * time.Millisecond, Easing: gfx.EaseOut}
+	if glass.Transition != wantTransition {
+		t.Fatalf("DarkTheme().Transition = %+v, want %+v", glass.Transition, wantTransition)
 	}
 
 	// Verify all 5 Chart series colors are distinct and never reuse warning/critical hues.
@@ -478,8 +483,12 @@ func TestLightThemeAndOpaqueLightTheme(t *testing.T) {
 	if glass.Danger != light.LoadCritical {
 		t.Fatalf("LightTheme().Danger = %+v, want %+v", glass.Danger, light.LoadCritical)
 	}
-	if glass.Transition == (gfx.Motion{}) {
-		t.Fatal("LightTheme().Transition must preserve non-zero default motion")
+	if glass.Ring != light.LoadNormal {
+		t.Fatalf("LightTheme().Ring = %+v, want opaque LoadNormal %+v", glass.Ring, light.LoadNormal)
+	}
+	wantTransition := gfx.Motion{Duration: 150 * time.Millisecond, Easing: gfx.EaseOut}
+	if glass.Transition != wantTransition {
+		t.Fatalf("LightTheme().Transition = %+v, want %+v", glass.Transition, wantTransition)
 	}
 	for i, c := range glass.Chart {
 		if c == (gfx.Color{}) {
@@ -762,6 +771,46 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 					if ratio := wcagContrastOverOpaque(acc.col, surf.col); ratio < minNonTextRatio {
 						t.Errorf("%s.%s on %s non-text contrast = %.2f:1, want >= %.1f:1",
 							tc.name, acc.name, surf.name, ratio, minNonTextRatio)
+					}
+				}
+			}
+
+			// Verify WCAG 1.4.11 non-text contrast (>= 3.0:1) for focus ring and unchecked control tracks.
+			ring := theme.ThemeFor(tc.pal).Ring
+			ringSurfaces := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+				{name: "CardGlass", col: cardGlass},
+				{name: "SegTrackBg/CardBackgroundSolid", col: compositeOverOpaque(tc.pal.SegTrackBg, tc.pal.CardBackgroundSolid)},
+				{name: "SegTrackBg/PanelBackgroundSolid", col: compositeOverOpaque(tc.pal.SegTrackBg, tc.pal.PanelBackgroundSolid)},
+			}
+			for _, surf := range ringSurfaces {
+				if ratio := wcagContrastOverOpaque(ring, surf.col); ratio < minNonTextRatio {
+					t.Errorf("%s ThemeFor.Ring on %s non-text contrast = %.2f:1, want >= %.1f:1",
+						tc.name, surf.name, ratio, minNonTextRatio)
+				}
+			}
+
+			for _, surf := range []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+				{name: "PanelBackgroundSolid", col: tc.pal.PanelBackgroundSolid},
+			} {
+				if ratio := wcagContrastOverOpaque(tc.pal.ControlTrackInput, surf.col); ratio < minNonTextRatio {
+					t.Errorf("%s.ControlTrackInput on %s non-text contrast = %.2f:1, want >= %.1f:1",
+						tc.name, surf.name, ratio, minNonTextRatio)
+				}
+				if tc.pal.IsDark {
+					// Viva's switchRecipe scales dark unchecked track alpha by 0.80.
+					switchTrack := tc.pal.ControlTrackInput.WithAlpha(tc.pal.ControlTrackInput.Alpha * 0.80)
+					if ratio := wcagContrastOverOpaque(switchTrack, surf.col); ratio < minNonTextRatio {
+						t.Errorf("%s.ControlTrackInput(0.80x) on %s non-text contrast = %.2f:1, want >= %.1f:1",
+							tc.name, surf.name, ratio, minNonTextRatio)
 					}
 				}
 			}

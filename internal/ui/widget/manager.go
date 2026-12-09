@@ -414,6 +414,36 @@ func (m *Manager) ResetPositions() error {
 	return m.openSlot(config.WidgetPosition{})
 }
 
+// SnapToCorner computes the sanitized screen origin for corner using the
+// summary widget's current dimensions and primary work area. When the widget is
+// open, it discards any pending unsaved drag and reopens at the target corner;
+// when closed, it returns the computed position without opening the window.
+func (m *Manager) SnapToCorner(corner model.WidgetCorner) (config.WidgetPosition, error) {
+	if !corner.Valid() {
+		return config.WidgetPosition{}, nil
+	}
+	winCfg := m.summary.WindowConfig(config.WidgetPosition{})
+	area, hasArea := m.workArea()
+	pt := SummaryOriginForCorner(corner, m.summary.Layout(), winCfg.Width, winCfg.Height, area, hasArea)
+	x, y, ok := sanitizeFrameOrigin(gfx.Rect{X: pt.X, Y: pt.Y})
+	if !ok {
+		return config.WidgetPosition{}, nil
+	}
+	pos := config.WidgetPosition{
+		X:           x,
+		Y:           y,
+		HasPosition: true,
+	}
+	if !m.slot.open {
+		return pos, nil
+	}
+	m.closeSlot(false)
+	if err := m.openSlot(pos); err != nil {
+		return pos, err
+	}
+	return pos, nil
+}
+
 // SetLocked updates click-through lock state on the summary widget. When open
 // and bound, it updates [platform.WidgetWindowManager.SetClickThrough]
 // (re-applying SendToBottom when unlocking) and invalidates the page so drag
