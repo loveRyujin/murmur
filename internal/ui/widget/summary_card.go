@@ -1124,7 +1124,7 @@ func (c *SummaryCard) viewBar(ctx ui.C) {
 					ui.Row(ctx).
 						PadX(4).
 						PadY(1).
-						Radius(4).
+						Radius(999).
 						Background(c.pal.VRAMBadgeBg(c.gpuVRAMLevel)).
 						Items(ui.Center).
 						Shrink(0).

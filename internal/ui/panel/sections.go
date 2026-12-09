@@ -25,8 +25,9 @@ const (
 	overviewTilePadY       float32 = 7
 	overviewTileGap        float32 = 4
 	stripPadY              float32 = 5
-	segTrackRadius         float32 = 9
-	segItemRadius          float32 = 7
+	segTrackRadius         float32 = 10
+	netUnitTrackRadius     float32 = 9
+	segItemRadius          float32 = 6
 	pillRadius             float32 = 999
 	overviewChartHeight    float32 = 34
 	overviewChartCompactH  float32 = 26
@@ -42,7 +43,6 @@ const (
 	midMetricFontSize      float32 = 18
 	tileTitleFontSize      float32 = 13
 	rowTextFontSize        float32 = 12
-	microFontSize          float32 = 10
 )
 
 func (p *Panel) renderHeader(c ui.C) {
@@ -79,7 +79,8 @@ func (p *Panel) pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 		Radius(pillRadius).
 		Background(p.pal.PillButtonBg).
 		Border(theme.BorderWidth, p.pal.BorderSubtle).
-		Hover(ui.Look{}.Background(p.pal.CardHoverBackground)).
+		Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
+		Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong)).
 		Tooltip(tooltip).
 		Children(func() {
 			ui.Text(c, label).
@@ -93,7 +94,7 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 	anyFocused := false
 	ui.Row(c).
 		FillWidth().
-		Pad(2.5).
+		Pad(3).
 		Gap(2).
 		Radius(segTrackRadius).
 		Background(p.pal.SegTrackBg).
@@ -121,7 +122,8 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 				if active {
 					btn = btn.Background(p.pal.SegActiveBg)
 				} else {
-					btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg))
+					btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
+						Pressed(ui.Look{}.Background(p.pal.PressedBg))
 				}
 				btn.Children(func() {
 					txt := ui.Text(c, label).FontSize(theme.CaptionFontSize)
@@ -239,6 +241,11 @@ func (p *Panel) renderOverviewCPUTile(c ui.C) {
 				Bold().
 				Mono().
 				Color(p.cpuHeroColor)
+
+			ui.Text(c, "›").
+				FontSize(theme.BodyFontSize).
+				Color(p.pal.TextMuted).
+				Shrink(0)
 		})
 
 		chart.View(c, cat.ChartCPUHistory, p.cpuChart).
@@ -277,12 +284,19 @@ func (p *Panel) renderOverviewMemoryStrip(c ui.C) {
 			Height(theme.ProgressTrackHeight).
 			Label(cat.ProgressMemoryUsage)
 
-		ui.Text(c, p.memPercentText).
-			FontSize(theme.TitleFontSize).
-			Bold().
-			Mono().
-			Color(p.memHeroColor).
-			Shrink(0)
+		ui.Row(c).Items(ui.Center).Gap(4).Shrink(0).Children(func() {
+			ui.Text(c, p.memPercentText).
+				FontSize(theme.TitleFontSize).
+				Bold().
+				Mono().
+				Color(p.memHeroColor).
+				Shrink(0)
+
+			ui.Text(c, "›").
+				FontSize(theme.BodyFontSize).
+				Color(p.pal.TextMuted).
+				Shrink(0)
+		})
 	}).Clicked() {
 		p.SetTab(TabMem)
 	}
@@ -322,6 +336,11 @@ func (p *Panel) renderOverviewGPUTile(c ui.C) {
 				Bold().
 				Mono().
 				Color(p.gpuHeroColor).
+				Shrink(0)
+
+			ui.Text(c, "›").
+				FontSize(theme.BodyFontSize).
+				Color(p.pal.TextMuted).
 				Shrink(0)
 		})
 
@@ -394,7 +413,7 @@ func (p *Panel) renderGPUEngineBars(c ui.C) {
 			ui.Column(c.KeyInt(i)).Basis(0).Grow(1).Gap(2).Children(func() {
 				ui.Row(c).FillWidth().Items(ui.Center).Gap(2).Children(func() {
 					ui.Text(c, eng.label).
-						FontSize(microFontSize).
+						FontSize(theme.CaptionFontSize).
 						Color(p.pal.TextMuted).
 						Shrink(1).
 						Ellipsis()
@@ -402,7 +421,7 @@ func (p *Panel) renderGPUEngineBars(c ui.C) {
 					ui.Spacer(c)
 
 					ui.Text(c, eng.pctText).
-						FontSize(microFontSize).
+						FontSize(theme.CaptionFontSize).
 						Mono().
 						Color(p.pal.TextSecondary).
 						Shrink(0)
@@ -475,6 +494,11 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 					Shrink(1).
 					Ellipsis()
 			}
+
+			ui.Text(c, "›").
+				FontSize(theme.BodyFontSize).
+				Color(p.pal.TextMuted).
+				Shrink(0)
 		})
 
 		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
@@ -513,11 +537,12 @@ func (p *Panel) renderOverviewNetworkTile(c ui.C) {
 func (p *Panel) renderOverviewDiskTile(c ui.C) {
 	cat := p.catalog()
 	if p.clickableDualTile(c, cat.OpenDiskTab, func() {
-		ui.Row(c).FillWidth().Items(ui.Baseline).Children(func() {
+		ui.Row(c).FillWidth().Items(ui.Baseline).Gap(compactGap).Children(func() {
 			ui.Text(c, cat.MetricDisk).
 				FontSize(tileTitleFontSize).
 				Bold().
-				Color(p.pal.TextPrimary)
+				Color(p.pal.TextPrimary).
+				Shrink(0)
 
 			ui.Spacer(c)
 
@@ -525,7 +550,13 @@ func (p *Panel) renderOverviewDiskTile(c ui.C) {
 				FontSize(theme.TitleFontSize).
 				Bold().
 				Mono().
-				Color(p.diskHeroColor)
+				Color(p.diskHeroColor).
+				Shrink(0)
+
+			ui.Text(c, "›").
+				FontSize(theme.BodyFontSize).
+				Color(p.pal.TextMuted).
+				Shrink(0)
 		})
 
 		ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
@@ -920,7 +951,7 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 		Shrink(0).
 		Pad(2).
 		Gap(2).
-		Radius(segTrackRadius).
+		Radius(netUnitTrackRadius).
 		Background(p.pal.SegTrackBg).
 		Border(theme.BorderWidth, p.pal.SegTrackBorder).
 		Children(func() {
@@ -942,7 +973,8 @@ func (p *Panel) renderNetUnitPill(c ui.C, key, label string, active bool) bool {
 	if active {
 		btn = btn.Background(p.pal.SegActiveBg)
 	} else {
-		btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg))
+		btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg))
 	}
 	return btn.Children(func() {
 		txt := ui.Text(c, label).FontSize(theme.CaptionFontSize).Mono()
@@ -1034,7 +1066,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 
 			ui.Spacer(c)
 
-			ui.Text(c, cat.SectionStorage).
+			ui.Text(c, cat.VolumeClickHint).
 				FontSize(theme.CaptionFontSize).
 				Color(p.pal.TextMuted).
 				Shrink(1).
@@ -1048,7 +1080,7 @@ func (p *Panel) renderDiskTab(c ui.C) {
 				Ellipsis()
 		}
 
-		ui.Scroll(c).FillWidth().Grow(1).Children(func() {
+		ui.Scroll(c).FillWidth().Basis(0).Grow(1).Scrollbars().Children(func() {
 			ui.Column(c).FillWidth().Gap(compactGap).Children(func() {
 				for i := range p.diskVolumeCount {
 					row := &p.diskVolumes[i]
@@ -1068,11 +1100,14 @@ func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 		Radius(segTrackRadius).
 		Tooltip(cat.VolumeClickHint)
 	if row.isPrimary {
-		btn = btn.Background(p.pal.PrimaryRowBg).Border(theme.BorderWidth, p.pal.PrimaryRowBorder)
+		btn = btn.Background(p.pal.PrimaryRowBg).
+			Border(theme.BorderWidth, p.pal.PrimaryRowBorder).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg))
 	} else {
 		btn = btn.Background(p.pal.SegHoverBg).
 			Border(theme.BorderWidth, p.pal.HairlineDivider).
-			Hover(ui.Look{}.Background(p.pal.CardHoverBackground))
+			Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
 	}
 	if btn.Children(func() {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
@@ -1094,9 +1129,9 @@ func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 						Shrink(0).
 						Children(func() {
 							ui.Text(c, cat.VolumePrimaryBadge).
-								FontSize(10).
+								FontSize(theme.CaptionFontSize).
 								Bold().
-								Color(p.pal.SegActiveText)
+								Color(p.pal.TextPrimary)
 						})
 				}
 
@@ -1409,7 +1444,9 @@ func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box 
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).
-			Hover(ui.Look{}.Background(p.pal.RowHoverBg))
+			Border(theme.BorderWidth, gfx.Color{}).
+			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
 	})
 	return hit
 }
@@ -1430,7 +1467,9 @@ func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).
-			Hover(ui.Look{}.Background(p.pal.RowHoverBg))
+			Border(theme.BorderWidth, gfx.Color{}).
+			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
 	})
 	return hit
 }
@@ -1451,7 +1490,9 @@ func (p *Panel) clickableDualTile(c ui.C, label string, body func()) ui.Box {
 		hit = ui.ButtonBase(c, label).
 			Fill().
 			Radius(theme.CardRadius).
-			Hover(ui.Look{}.Background(p.pal.RowHoverBg))
+			Border(theme.BorderWidth, gfx.Color{}).
+			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
+			Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong))
 	})
 	return hit
 }

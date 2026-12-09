@@ -8,7 +8,6 @@
 package panel
 
 import (
-	"bytes"
 	"strconv"
 
 	"github.com/vivaui/viva/app"
@@ -30,10 +29,7 @@ const (
 	detailScratchBuffer = 80
 )
 
-var (
-	byteRatioSep = []byte(" / ")
-	allTabs      = [...]Tab{TabAll, TabCPU, TabGPU, TabMem, TabNet, TabDisk}
-)
+var allTabs = [...]Tab{TabAll, TabCPU, TabGPU, TabMem, TabNet, TabDisk}
 
 // Tab selects the active view inside Murmur's detail panel segmented control.
 type Tab uint8
@@ -1291,8 +1287,7 @@ func (p *Panel) applySnapshot(snap *collector.Snapshot, history HistoryViews) {
 	p.memPercentText = theme.StringIfChanged(p.memPercentText, scratch.Percent(p.memPercent, 0))
 	p.memPercent1DP = theme.StringIfChanged(p.memPercent1DP, scratch.Percent(p.memPercent, 1))
 
-	buf = appendByteOf(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
-	p.memOfText = theme.StringIfChanged(p.memOfText, buf)
+	p.memOfText = theme.StringIfChanged(p.memOfText, scratch.ByteRatio(snap.Memory.UsedBytes, snap.Memory.TotalBytes))
 
 	buf = theme.AppendByteRatio(detailBuf[:0], snap.Memory.UsedBytes, snap.Memory.TotalBytes)
 	buf = append(buf, " · "...)
@@ -1569,18 +1564,6 @@ func (p *Panel) Page(c ui.C) {
 			p.renderAllTab(c)
 		}
 	})
-}
-
-func appendByteOf(dst []byte, used, total uint64) []byte {
-	start := len(dst)
-	dst = theme.AppendByteRatio(dst, used, total)
-	if idx := bytes.Index(dst[start:], byteRatioSep); idx >= 0 {
-		pos := start + idx
-		dst = append(dst, 0)
-		copy(dst[pos+4:], dst[pos+3:])
-		copy(dst[pos:pos+4], " of ")
-	}
-	return dst
 }
 
 func toAppColor(c ui.Color) app.Color {
