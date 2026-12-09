@@ -694,6 +694,77 @@ func TestPalettes_WCAGContrastAA(t *testing.T) {
 						tc.name, base.name, ratio, minRatio)
 				}
 			}
+
+			cardGlass := compositeOverOpaque(tc.pal.CardBackground, tc.pal.PanelBackgroundSolid)
+
+			// Verify LoadCritical passes >= 4.5:1 on CardGlass as well as solid surfaces.
+			if ratio := wcagContrastOverOpaque(tc.pal.LoadCritical, cardGlass); ratio < minRatio {
+				t.Errorf("%s.LoadCritical on CardGlass contrast = %.2f:1, want >= %.1f:1",
+					tc.name, ratio, minRatio)
+			}
+
+			// Verify LoadWarning over WarnBannerBg on CardGlass meets WCAG AA >= 4.5:1.
+			warnBannerSurf := compositeOverOpaque(tc.pal.WarnBannerBg, cardGlass)
+			if ratio := wcagContrastOverOpaque(tc.pal.LoadWarning, warnBannerSurf); ratio < minRatio {
+				t.Errorf("%s.LoadWarning on WarnBannerBg/CardGlass contrast = %.2f:1, want >= %.1f:1",
+					tc.name, ratio, minRatio)
+			}
+
+			// Verify LoadWarning over VRAMBadgeWarning and LoadCritical over VRAMBadgeDanger
+			// on CardGlass and WidgetBackground meet WCAG AA >= 4.5:1.
+			badgeBases := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "CardGlass", col: cardGlass},
+				{name: "WidgetBackground(PanelBackgroundSolid)", col: compositeOverOpaque(tc.pal.WidgetBackground, tc.pal.PanelBackgroundSolid)},
+				{name: "WidgetBackground(CardBackgroundSolid)", col: compositeOverOpaque(tc.pal.WidgetBackground, tc.pal.CardBackgroundSolid)},
+			}
+			for _, base := range badgeBases {
+				warnSurf := compositeOverOpaque(tc.pal.VRAMBadgeWarning, base.col)
+				if ratio := wcagContrastOverOpaque(tc.pal.LoadWarning, warnSurf); ratio < minRatio {
+					t.Errorf("%s.LoadWarning on VRAMBadgeWarning/%s contrast = %.2f:1, want >= %.1f:1",
+						tc.name, base.name, ratio, minRatio)
+				}
+				dangerSurf := compositeOverOpaque(tc.pal.VRAMBadgeDanger, base.col)
+				if ratio := wcagContrastOverOpaque(tc.pal.LoadCritical, dangerSurf); ratio < minRatio {
+					t.Errorf("%s.LoadCritical on VRAMBadgeDanger/%s contrast = %.2f:1, want >= %.1f:1",
+						tc.name, base.name, ratio, minRatio)
+				}
+			}
+
+			// Verify white glyph over CloseHoverBg meets WCAG AA >= 4.5:1.
+			if ratio := wcagContrastOverOpaque(gfx.RGB(255, 255, 255), tc.pal.CloseHoverBg); ratio < minRatio {
+				t.Errorf("%s white on CloseHoverBg contrast = %.2f:1, want >= %.1f:1",
+					tc.name, ratio, minRatio)
+			}
+
+			// Verify non-text chart/bar accents meet WCAG AA >= 3.0:1 on CardGlass and CardBackgroundSolid.
+			const minNonTextRatio = 3.0
+			nonTextAccents := []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "AccentDisk", col: tc.pal.AccentDisk},
+				{name: "AccentDiskWrite", col: tc.pal.AccentDiskWrite},
+				{name: "AccentGPU", col: tc.pal.AccentGPU},
+				{name: "AccentDownload", col: tc.pal.AccentDownload},
+				{name: "AccentUpload", col: tc.pal.AccentUpload},
+			}
+			for _, surf := range []struct {
+				name string
+				col  gfx.Color
+			}{
+				{name: "CardGlass", col: cardGlass},
+				{name: "CardBackgroundSolid", col: tc.pal.CardBackgroundSolid},
+			} {
+				for _, acc := range nonTextAccents {
+					if ratio := wcagContrastOverOpaque(acc.col, surf.col); ratio < minNonTextRatio {
+						t.Errorf("%s.%s on %s non-text contrast = %.2f:1, want >= %.1f:1",
+							tc.name, acc.name, surf.name, ratio, minNonTextRatio)
+					}
+				}
+			}
 		})
 	}
 }

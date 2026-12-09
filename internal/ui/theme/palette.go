@@ -148,8 +148,8 @@ var (
 	LoadWarningColor = gfx.RGB(255, 159, 10)
 
 	// LoadCriticalColor is Apple System Red tuned for >= 4.5:1 contrast on dark
-	// card surfaces at critical load >= 85%.
-	LoadCriticalColor = gfx.RGB(255, 84, 74)
+	// card and badge surfaces at critical load >= 85%.
+	LoadCriticalColor = gfx.RGB(255, 122, 114)
 
 	// AccentMemory is Apple System Green (#30D158) for memory utilization bars
 	// and memory history charts under normal load.
@@ -163,16 +163,17 @@ var (
 	// throughput (↑).
 	AccentUpload = gfx.RGB(100, 210, 255)
 
-	// AccentDisk is Apple System Indigo (#5E5CE6) for storage capacity bars.
-	AccentDisk = gfx.RGB(94, 92, 230)
+	// AccentDisk is Apple System Indigo tuned for >= 3.0:1 non-text contrast on
+	// dark card surfaces for storage capacity bars.
+	AccentDisk = gfx.RGB(122, 120, 255)
 
 	// AccentDiskRead is Apple System Cyan (#64D2FF) for physical disk read
 	// throughput.
 	AccentDiskRead = gfx.RGB(100, 210, 255)
 
-	// AccentDiskWrite is Apple System Indigo (#5E5CE6) for physical disk write
-	// throughput.
-	AccentDiskWrite = gfx.RGB(94, 92, 230)
+	// AccentDiskWrite is Apple System Indigo tuned for >= 3.0:1 non-text
+	// contrast on dark card surfaces for physical disk write throughput.
+	AccentDiskWrite = gfx.RGB(122, 120, 255)
 
 	// AccentGPU is Apple System Purple (#BF5AF2) for GPU utilization charts
 	// under normal load.
@@ -211,6 +212,8 @@ type Palette struct {
 	HairlineDivider      gfx.Color
 
 	PillButtonBg   gfx.Color
+	PressedBg      gfx.Color
+	CloseHoverBg   gfx.Color
 	SegTrackBg     gfx.Color
 	SegTrackBorder gfx.Color
 	SegActiveBg    gfx.Color
@@ -267,6 +270,8 @@ var darkPalette = Palette{
 	HairlineDivider:      gfx.RGBA(255, 255, 255, 0.08),
 
 	PillButtonBg:   gfx.RGBA(255, 255, 255, 0.08),
+	PressedBg:      gfx.RGBA(255, 255, 255, 0.16),
+	CloseHoverBg:   gfx.RGB(196, 43, 28),
 	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.24),
 	SegTrackBorder: gfx.RGBA(255, 255, 255, 0.06),
 	SegActiveBg:    gfx.RGBA(255, 255, 255, 0.17),
@@ -300,7 +305,7 @@ var darkPalette = Palette{
 	PrimaryBadgeBg:   gfx.RGBA(94, 92, 230, 0.28),
 	VRAMBadgeNormal:  gfx.RGBA(100, 210, 255, 0.16),
 	VRAMBadgeWarning: gfx.RGBA(255, 159, 10, 0.18),
-	VRAMBadgeDanger:  gfx.RGBA(255, 69, 58, 0.20),
+	VRAMBadgeDanger:  gfx.RGBA(255, 69, 58, 0.14),
 }
 
 var lightPalette = Palette{
@@ -323,6 +328,8 @@ var lightPalette = Palette{
 	HairlineDivider:      gfx.RGBA(0, 0, 0, 0.08),
 
 	PillButtonBg:   gfx.RGBA(0, 0, 0, 0.055),
+	PressedBg:      gfx.RGBA(0, 0, 0, 0.095),
+	CloseHoverBg:   gfx.RGB(181, 0, 18),
 	SegTrackBg:     gfx.RGBA(0, 0, 0, 0.075),
 	SegTrackBorder: gfx.RGBA(0, 0, 0, 0.06),
 	SegActiveBg:    gfx.RGB(255, 255, 255),
@@ -336,8 +343,8 @@ var lightPalette = Palette{
 	TextMuted:     gfx.RGBA(60, 60, 67, 0.74),
 
 	LoadNormal:   gfx.RGB(0, 102, 204),
-	LoadWarning:  gfx.RGB(180, 83, 9),
-	LoadCritical: gfx.RGB(215, 0, 21),
+	LoadWarning:  gfx.RGB(154, 68, 7),
+	LoadCritical: gfx.RGB(181, 0, 18),
 
 	AccentMemory:    gfx.RGB(21, 128, 61),
 	AccentDownload:  gfx.RGB(21, 128, 61),
@@ -349,14 +356,14 @@ var lightPalette = Palette{
 	ChartSeriesTeal: gfx.RGB(0, 113, 164),
 	AccentVRAM:      gfx.RGB(0, 95, 138),
 
-	WarnBannerBg:     gfx.RGBA(180, 83, 9, 0.12),
-	WarnBannerBorder: gfx.RGBA(180, 83, 9, 0.38),
+	WarnBannerBg:     gfx.RGBA(154, 68, 7, 0.10),
+	WarnBannerBorder: gfx.RGBA(154, 68, 7, 0.34),
 	PrimaryRowBg:     gfx.RGBA(79, 70, 229, 0.10),
 	PrimaryRowBorder: gfx.RGBA(79, 70, 229, 0.34),
 	PrimaryBadgeBg:   gfx.RGBA(79, 70, 229, 0.16),
 	VRAMBadgeNormal:  gfx.RGBA(0, 95, 138, 0.14),
-	VRAMBadgeWarning: gfx.RGBA(180, 83, 9, 0.15),
-	VRAMBadgeDanger:  gfx.RGBA(215, 0, 21, 0.16),
+	VRAMBadgeWarning: gfx.RGBA(154, 68, 7, 0.12),
+	VRAMBadgeDanger:  gfx.RGBA(181, 0, 18, 0.12),
 }
 
 // DarkPalette returns Murmur's dark-mode [Palette] by value.
