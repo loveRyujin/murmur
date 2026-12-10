@@ -2383,3 +2383,280 @@ func TestHeadlessSampleIntervalKeyboardAndCustomSingleRow(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessNetUnitAndWidgetLayoutKeyboardAndDisabledFocus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("arrow navigation and external SetConfig reset", func(t *testing.T) {
+		t.Parallel()
+
+		var changes []config.Config
+		s := New(config.Default(), Callbacks{
+			OnChange: func(cfg config.Config) {
+				changes = append(changes, cfg)
+			},
+		})
+		s.SetWidgetPositionForCorner(config.WidgetPosition{X: 1656, Y: 878, HasPosition: true}, model.WidgetCornerBottomRight)
+		session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+		// Tab to NetUnit segmented control -> lands on selected "B/s".
+		bytesHit, err := session.Locate(i18n.EN.NetUnitBytes)
+		if err != nil {
+			t.Fatalf("Locate(B/s): %v", err)
+		}
+		reachedNetUnit := false
+		for range 30 {
+			if err := session.Keys("tab"); err != nil {
+				t.Fatalf("Keys(tab) to NetUnit failed: %v", err)
+			}
+			if session.Snapshot().Focused == bytesHit.ID {
+				reachedNetUnit = true
+				break
+			}
+		}
+		if !reachedNetUnit {
+			t.Fatal("Tab traversal never reached selected NetUnit segment B/s")
+		}
+		if len(changes) != 0 {
+			t.Fatalf("Tabbing onto NetUnit emitted %d spurious OnChange calls, want 0", len(changes))
+		}
+
+		// Right: B/s -> bps, Left: bps -> B/s, Right: B/s -> bps.
+		if err := session.Keys("right"); err != nil {
+			t.Fatalf("NetUnit Keys(right)(1): %v", err)
+		}
+		if s.Config().NetUnit != model.NetUnitBits || len(changes) != 1 || changes[0].NetUnit != model.NetUnitBits {
+			t.Fatalf("after NetUnit Right(1): NetUnit=%v changes=%d, want (NetUnitBits, 1)", s.Config().NetUnit, len(changes))
+		}
+		if err := session.Keys("left"); err != nil {
+			t.Fatalf("NetUnit Keys(left): %v", err)
+		}
+		if s.Config().NetUnit != model.NetUnitBytes || len(changes) != 2 || changes[1].NetUnit != model.NetUnitBytes {
+			t.Fatalf("after NetUnit Left: NetUnit=%v changes=%d, want (NetUnitBytes, 2)", s.Config().NetUnit, len(changes))
+		}
+		if err := session.Keys("right"); err != nil {
+			t.Fatalf("NetUnit Keys(right)(2): %v", err)
+		}
+		if s.Config().NetUnit != model.NetUnitBits || len(changes) != 3 || changes[2].NetUnit != model.NetUnitBits {
+			t.Fatalf("after NetUnit Right(2): NetUnit=%v changes=%d, want (NetUnitBits, 3)", s.Config().NetUnit, len(changes))
+		}
+
+		// External SetConfig while focused resets netUnitFocusIdx without jumping back.
+		ext := s.Config()
+		ext.NetUnit = model.NetUnitBytes
+		s.SetConfig(ext)
+		if s.netUnitFocusIdx != -1 {
+			t.Fatalf("SetConfig did not reset netUnitFocusIdx: got %d, want -1", s.netUnitFocusIdx)
+		}
+		if err := session.Frame(); err != nil {
+			t.Fatalf("Frame() after NetUnit SetConfig: %v", err)
+		}
+		if s.Config().NetUnit != model.NetUnitBytes || len(changes) != 3 {
+			t.Fatalf("external NetUnit SetConfig jumped back: NetUnit=%v changes=%d, want (NetUnitBytes, 3)", s.Config().NetUnit, len(changes))
+		}
+
+		// Re-apply corner preset so we verify keyboard WidgetLayout change clears it.
+		s.SetWidgetPositionForCorner(config.WidgetPosition{X: 1656, Y: 878, HasPosition: true}, model.WidgetCornerBottomRight)
+		if err := session.Frame(); err != nil {
+			t.Fatalf("Frame() after SetWidgetPositionForCorner: %v", err)
+		}
+
+		// Tab to WidgetLayout segmented control -> lands on selected "Compact Card".
+		cardHit, err := session.Locate(i18n.EN.WidgetLayoutCardLabel)
+		if err != nil {
+			t.Fatalf("Locate(Compact Card): %v", err)
+		}
+		reachedLayout := false
+		for range 30 {
+			if err := session.Keys("tab"); err != nil {
+				t.Fatalf("Keys(tab) to WidgetLayout failed: %v", err)
+			}
+			if session.Snapshot().Focused == cardHit.ID {
+				reachedLayout = true
+				break
+			}
+		}
+		if !reachedLayout {
+			t.Fatal("Tab traversal never reached selected WidgetLayout segment Compact Card")
+		}
+		if len(changes) != 3 {
+			t.Fatalf("Tabbing onto WidgetLayout emitted spurious changes: got %d, want 3", len(changes))
+		}
+
+		// Right: Compact Card -> Slim Bar (also clears saved corner preset to Custom).
+		if err := session.Keys("right"); err != nil {
+			t.Fatalf("WidgetLayout Keys(right): %v", err)
+		}
+		if s.Config().WidgetLayout != model.WidgetLayoutBar || len(changes) != 4 || changes[3].WidgetLayout != model.WidgetLayoutBar {
+			t.Fatalf("after WidgetLayout Right: layout=%v changes=%d, want (WidgetLayoutBar, 4)", s.Config().WidgetLayout, len(changes))
+		}
+		if err := session.Frame(); err != nil {
+			t.Fatalf("Frame() after keyboard WidgetLayout switch: %v", err)
+		}
+		if err := session.Expect("text", i18n.EN.WidgetPositionCustom); err != nil {
+			t.Fatalf("expected Custom placeholder after keyboard WidgetLayout switch: %v", err)
+		}
+
+		// Left: Slim Bar -> Compact Card.
+		if err := session.Keys("left"); err != nil {
+			t.Fatalf("WidgetLayout Keys(left): %v", err)
+		}
+		if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 5 || changes[4].WidgetLayout != model.WidgetLayoutCard {
+			t.Fatalf("after WidgetLayout Left: layout=%v changes=%d, want (WidgetLayoutCard, 5)", s.Config().WidgetLayout, len(changes))
+		}
+
+		// External SetConfig while focused resets widgetLayoutFocusIdx without jumping back.
+		extLayout := s.Config()
+		extLayout.WidgetLayout = model.WidgetLayoutBar
+		s.SetConfig(extLayout)
+		if s.widgetLayoutFocusIdx != -1 {
+			t.Fatalf("SetConfig did not reset widgetLayoutFocusIdx: got %d, want -1", s.widgetLayoutFocusIdx)
+		}
+		if err := session.Frame(); err != nil {
+			t.Fatalf("Frame() after WidgetLayout SetConfig: %v", err)
+		}
+		if s.Config().WidgetLayout != model.WidgetLayoutBar || len(changes) != 5 {
+			t.Fatalf("external WidgetLayout SetConfig jumped back: layout=%v changes=%d, want (WidgetLayoutBar, 5)", s.Config().WidgetLayout, len(changes))
+		}
+	})
+
+	t.Run("initial roving tab lands on non-first selected segment", func(t *testing.T) {
+		t.Parallel()
+
+		initial := config.Default()
+		initial.NetUnit = model.NetUnitBits
+		initial.WidgetLayout = model.WidgetLayoutBar
+		var changes []config.Config
+		s := New(initial, Callbacks{
+			OnChange: func(cfg config.Config) {
+				changes = append(changes, cfg)
+			},
+		})
+		session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+		bitsHit, err := session.Locate(i18n.EN.NetUnitBits)
+		if err != nil {
+			t.Fatalf("Locate(bps): %v", err)
+		}
+		barHit, err := session.Locate(i18n.EN.WidgetLayoutBarLabel)
+		if err != nil {
+			t.Fatalf("Locate(Slim Bar): %v", err)
+		}
+
+		landedBits := false
+		landedBar := false
+		for range 40 {
+			if err := session.Keys("tab"); err != nil {
+				t.Fatalf("Keys(tab): %v", err)
+			}
+			focused := session.Snapshot().Focused
+			if bytesNode, ok := session.AccessByRole(gfx.RoleRadio, i18n.EN.NetUnitBytes); ok && bytesNode.Focused {
+				t.Fatal("initial Tab into NetUnit landed on B/s instead of selected bps")
+			}
+			if cardNode, ok := session.AccessByRole(gfx.RoleRadio, i18n.EN.WidgetLayoutCardLabel); ok && cardNode.Focused {
+				t.Fatal("initial Tab into WidgetLayout landed on Compact Card instead of selected Slim Bar")
+			}
+			if focused == bitsHit.ID {
+				landedBits = true
+			}
+			if focused == barHit.ID {
+				landedBar = true
+				break
+			}
+		}
+		if !landedBits || !landedBar {
+			t.Fatalf("roving Tab reached (bps=%v, Slim Bar=%v), want both true", landedBits, landedBar)
+		}
+		if len(changes) != 0 {
+			t.Fatalf("roving Tab emitted %d spurious OnChange calls, want 0", len(changes))
+		}
+	})
+
+	t.Run("disabled widget layout ignores clicks and keyboard focus", func(t *testing.T) {
+		t.Parallel()
+
+		initial := config.Default()
+		initial.WidgetVisible = false
+		initial.WidgetLayout = model.WidgetLayoutCard
+		var changes []config.Config
+		s := New(initial, Callbacks{
+			OnChange: func(cfg config.Config) {
+				changes = append(changes, cfg)
+			},
+		})
+		session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+		for _, label := range []string{i18n.EN.WidgetLayoutCardLabel, i18n.EN.WidgetLayoutBarLabel} {
+			if err := session.Expect("state", label, "disabled"); err != nil {
+				t.Fatalf("expected %q disabled while WidgetVisible=false: %v", label, err)
+			}
+			node, ok := session.AccessByRole(gfx.RoleRadio, label)
+			if !ok {
+				t.Fatalf("missing RoleRadio access node for %q", label)
+			}
+			if !node.Disabled || node.Focusable {
+				t.Fatalf("disabled %q access node = (Disabled:%v Focusable:%v), want (true, false)", label, node.Disabled, node.Focusable)
+			}
+		}
+
+		cardHit, err := session.LocateNode(i18n.EN.WidgetLayoutCardLabel)
+		if err != nil {
+			t.Fatalf("LocateNode(Compact Card): %v", err)
+		}
+		barHit, err := session.LocateNode(i18n.EN.WidgetLayoutBarLabel)
+		if err != nil {
+			t.Fatalf("LocateNode(Slim Bar): %v", err)
+		}
+
+		// Click disabled Slim Bar -> ignored.
+		clickNodeCenter(t, session, i18n.EN.WidgetLayoutBarLabel)
+		if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 0 {
+			t.Fatalf("clicking disabled Slim Bar mutated state: layout=%v changes=%d", s.Config().WidgetLayout, len(changes))
+		}
+
+		// Tab across the entire window -> neither Compact Card nor Slim Bar ever receives focus.
+		for range 40 {
+			if err := session.Keys("tab"); err != nil {
+				t.Fatalf("Keys(tab) while WidgetVisible=false: %v", err)
+			}
+			focused := session.Snapshot().Focused
+			if focused == cardHit.ID || focused == barHit.ID {
+				t.Fatalf("disabled WidgetLayout segment received keyboard focus (%v)", focused)
+			}
+		}
+		if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 0 {
+			t.Fatalf("Tab traversal while WidgetVisible=false mutated WidgetLayout: layout=%v changes=%d", s.Config().WidgetLayout, len(changes))
+		}
+
+		// Re-enable Show Desktop Widget -> WidgetLayout becomes enabled and responds to arrow keys.
+		if err := session.ClickLabel(i18n.EN.SettingsShowWidget); err != nil {
+			t.Fatalf("ClickLabel(Show Desktop Widget): %v", err)
+		}
+		if !s.Config().WidgetVisible || len(changes) != 1 {
+			t.Fatalf("Show Desktop Widget did not re-enable: visible=%v changes=%d", s.Config().WidgetVisible, len(changes))
+		}
+		cardHit, err = session.Locate(i18n.EN.WidgetLayoutCardLabel)
+		if err != nil {
+			t.Fatalf("Locate(Compact Card) after re-enable: %v", err)
+		}
+		focusedCard := false
+		for range 40 {
+			if err := session.Keys("tab"); err != nil {
+				t.Fatalf("Keys(tab) after re-enable: %v", err)
+			}
+			if session.Snapshot().Focused == cardHit.ID {
+				focusedCard = true
+				break
+			}
+		}
+		if !focusedCard {
+			t.Fatal("WidgetLayout Compact Card not reachable by Tab after re-enabling WidgetVisible")
+		}
+		if err := session.Keys("right"); err != nil {
+			t.Fatalf("Keys(right) on re-enabled WidgetLayout: %v", err)
+		}
+		if s.Config().WidgetLayout != model.WidgetLayoutBar || len(changes) != 2 {
+			t.Fatalf("after Right on re-enabled WidgetLayout: layout=%v changes=%d, want (WidgetLayoutBar, 2)", s.Config().WidgetLayout, len(changes))
+		}
+	})
+}

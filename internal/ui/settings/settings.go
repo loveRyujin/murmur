@@ -39,7 +39,7 @@ const (
 
 var (
 	trayStyleChoices      = [4]model.TrayStyle{model.StyleBars, model.StyleRing, model.StyleTextLoad, model.StyleTextNet}
-	sampleIntervalChoices = []int{500, 1000, 2000, 5000}
+	sampleIntervalChoices = [4]int{500, 1000, 2000, 5000}
 	netUnitChoices        = []model.NetUnit{model.NetUnitBytes, model.NetUnitBits}
 	widgetLayoutChoices   = []model.WidgetLayout{model.WidgetLayoutCard, model.WidgetLayoutBar}
 	widgetPositionChoices = []string{"default", "top_left", "top_right", "bottom_left", "bottom_right"}
@@ -119,8 +119,11 @@ type Settings struct {
 	langAutoHitLabel       string
 	trayStyleFocusIdx      int
 	sampleIntervalFocusIdx int
+	netUnitFocusIdx        int
+	widgetLayoutFocusIdx   int
 	themeFocusIdx          int
 	langFocusIdx           int
+	sampleIntervalIDs      [len(sampleIntervalChoices)]gfx.ID
 	availableAdapters      []string
 	adapterChoices         []string
 	availableVolumes       []string
@@ -155,6 +158,8 @@ func New(initial config.Config, cb Callbacks) *Settings {
 		cat:                    i18n.EN,
 		trayStyleFocusIdx:      -1,
 		sampleIntervalFocusIdx: -1,
+		netUnitFocusIdx:        -1,
+		widgetLayoutFocusIdx:   -1,
 		themeFocusIdx:          -1,
 		langFocusIdx:           -1,
 		autoStartSupported:     platform.AutoStartSupported(),
@@ -244,6 +249,8 @@ func (s *Settings) SetConfig(cfg config.Config) {
 	s.refreshIntervalCaption()
 	s.trayStyleFocusIdx = -1
 	s.sampleIntervalFocusIdx = -1
+	s.netUnitFocusIdx = -1
+	s.widgetLayoutFocusIdx = -1
 	s.themeFocusIdx = -1
 	s.langFocusIdx = -1
 	s.clearAutoStartError()
@@ -489,6 +496,7 @@ func (s *Settings) ensureIconsLoaded() {
 // lifecycle without recreating the theme.
 func (s *Settings) WindowConfig(inv *app.Invalidator, onWake, onClosed func()) app.Config {
 	s.ensureIconsLoaded()
+	clear(s.sampleIntervalIDs[:])
 
 	page := ui.NewPage(ui.PageConfig{
 		View:             s.view,
@@ -807,9 +815,8 @@ func (s *Settings) renderNetworkDiskSection(c ui.C) {
 					Shrink(0)
 
 				prevUnit := s.cfg.NetUnit
-				changed := ui.Choice(c.Key("net_unit"), &s.cfg.NetUnit, netUnitChoices, cat.NetUnitLabel).
-					Changed()
-				if changed || s.cfg.NetUnit != prevUnit {
+				renderSegmentedChoice(c.Key("net_unit"), s.pal, &s.cfg.NetUnit, netUnitChoices, nil, cat.NetUnitLabel, cat.NetUnitLabel, &s.netUnitFocusIdx, false, nil)
+				if s.cfg.NetUnit != prevUnit {
 					s.notifyChange()
 				}
 			})
@@ -911,10 +918,15 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 			FocusGroup(ui.FocusHorizontal).
 			Children(func() {
 				var boxes [len(trayStyleChoices)]ui.Box
+				var ids [len(trayStyleChoices)]gfx.ID
 				hasSelected := false
 				for i, style := range trayStyleChoices {
+					itemCtx := c.Key(style.String())
+					id := ui.ID(itemCtx)
+					ids[i] = id
 					label := cat.TrayStyleLabel(style)
-					btn := ui.RadioBase(c.Key(style.String()), &s.cfg.TrayStyle, style, label).
+					active := s.cfg.TrayStyle == style
+					btn := ui.Row(itemCtx).
 						Basis(0).
 						Grow(1).
 						PadX(4).
@@ -922,16 +934,29 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 						Radius(theme.SettingsGroupRadius).
 						Items(ui.Center).
 						Justify(ui.Center).
-						Focus(ui.Look{}.Ring(2, s.pal.LoadNormal))
+						HitWith(id, label, gfx.HitOptions{
+							Role:     gfx.RoleRadio,
+							Value:    label,
+							Checked:  active,
+							Selected: active,
+						}).
+						Focus(ui.Look{}.Ring(2, s.pal.LoadNormal)).
+						Transition()
 					boxes[i] = btn
+					if btn.Clicked() {
+						s.cfg.TrayStyle = style
+					}
 					if btn.State().Focused {
 						focusedIdx = i
 						if s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
 							s.cfg.TrayStyle = style
+							if canvas := c.Canvas(); canvas != nil {
+								canvas.RequestFrame()
+							}
 						}
 						s.trayStyleFocusIdx = i
 					}
-					active := s.cfg.TrayStyle == style
+					active = s.cfg.TrayStyle == style
 					if active {
 						hasSelected = true
 						btn = btn.
@@ -971,18 +996,16 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 						})
 					})
 				}
-				if focusedIdx < 0 && hasSelected {
-					for i, style := range trayStyleChoices {
-						if s.cfg.TrayStyle == style {
-							continue
-						}
-						label := cat.TrayStyleLabel(style)
-						boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
-							Role:    gfx.RoleRadio,
-							Value:   label,
-							SkipTab: true,
-						})
-					}
+				for i, style := range trayStyleChoices {
+					active := s.cfg.TrayStyle == style
+					label := cat.TrayStyleLabel(style)
+					boxes[i].HitWith(ids[i], label, gfx.HitOptions{
+						Role:     gfx.RoleRadio,
+						Value:    label,
+						Checked:  active,
+						Selected: active,
+						SkipTab:  focusedIdx < 0 && hasSelected && !active,
+					})
 				}
 			})
 		if focusedIdx < 0 {
@@ -994,11 +1017,42 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 	})
 }
 
+func (s *Settings) syncSampleIntervalFromCanvas(c ui.C) {
+	canvas := c.Canvas()
+	if canvas == nil {
+		return
+	}
+	prevInterval := s.cfg.SampleIntervalMS
+	focusedIdx := -1
+	for i, id := range s.sampleIntervalIDs {
+		if id.IsZero() {
+			continue
+		}
+		if canvas.Clicked(id) {
+			s.cfg.SampleIntervalMS = sampleIntervalChoices[i]
+		}
+		if canvas.StateOf(id).Focused {
+			focusedIdx = i
+			if s.sampleIntervalFocusIdx >= 0 && s.sampleIntervalFocusIdx != i {
+				s.cfg.SampleIntervalMS = sampleIntervalChoices[i]
+			}
+			s.sampleIntervalFocusIdx = i
+		}
+	}
+	if focusedIdx < 0 {
+		s.sampleIntervalFocusIdx = -1
+	}
+	if s.cfg.SampleIntervalMS != prevInterval {
+		s.refreshIntervalCaption()
+		s.notifyChange()
+	}
+}
+
 func (s *Settings) renderSampleIntervalSection(c ui.C) {
 	cat := s.catalog()
+	s.syncSampleIntervalFromCanvas(c)
 	s.renderGroup(c, sampleCardPadY, func() {
 		ui.Row(c).FillWidth().Items(ui.Center).Justify(ui.Between).Gap(theme.SectionGap).Children(func() {
-			var captionBox ui.Box
 			ui.Row(c).Items(ui.Center).Gap(8).Basis(0).Grow(1).Children(func() {
 				ui.Row(c).
 					Size(22, 22).
@@ -1018,7 +1072,7 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 						Weight(gfx.WeightMedium).
 						Color(s.pal.TextPrimary).
 						Ellipsis()
-					captionBox = ui.Text(c, s.sampleIntervalCaptionText()).
+					ui.Text(c, s.sampleIntervalCaptionText()).
 						FontSize(theme.CaptionFontSize).
 						Mono().
 						Color(s.pal.TextMuted).
@@ -1027,10 +1081,9 @@ func (s *Settings) renderSampleIntervalSection(c ui.C) {
 			})
 
 			prevInterval := s.cfg.SampleIntervalMS
-			renderSegmentedChoice(c.Key("sample_interval"), s.pal, &s.cfg.SampleIntervalMS, sampleIntervalChoices, nil, sampleIntervalLabel, sampleIntervalLabel, &s.sampleIntervalFocusIdx)
+			renderSegmentedChoice(c.Key("sample_interval"), s.pal, &s.cfg.SampleIntervalMS, sampleIntervalChoices[:], nil, sampleIntervalLabel, sampleIntervalLabel, &s.sampleIntervalFocusIdx, false, s.sampleIntervalIDs[:])
 			if s.cfg.SampleIntervalMS != prevInterval {
 				s.refreshIntervalCaption()
-				captionBox.N().Text = s.sampleIntervalCaptionText()
 				s.notifyChange()
 			}
 		})
@@ -1082,10 +1135,8 @@ func (s *Settings) renderWidgetsSection(c ui.C) {
 					Shrink(0)
 
 				prevLayout := s.cfg.WidgetLayout
-				changed := ui.Choice(c.Key("widget_layout"), &s.cfg.WidgetLayout, widgetLayoutChoices, cat.WidgetLayoutLabel).
-					Disabled(widgetSubDisabled).
-					Changed()
-				if !widgetSubDisabled && (changed || s.cfg.WidgetLayout != prevLayout) {
+				renderSegmentedChoice(c.Key("widget_layout"), s.pal, &s.cfg.WidgetLayout, widgetLayoutChoices, nil, cat.WidgetLayoutLabel, cat.WidgetLayoutLabel, &s.widgetLayoutFocusIdx, widgetSubDisabled, nil)
+				if !widgetSubDisabled && s.cfg.WidgetLayout != prevLayout {
 					s.clearCornerPresetIfSaved()
 					s.notifyChange()
 				}
@@ -1147,7 +1198,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevTheme := s.cfg.Theme
-				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, themeChoiceIcons, cat.ThemeModeLabel, cat.ThemeModeLabel, &s.themeFocusIdx)
+				renderSegmentedChoice(c.Key("theme"), s.pal, &s.cfg.Theme, themeChoices, themeChoiceIcons, cat.ThemeModeLabel, cat.ThemeModeLabel, &s.themeFocusIdx, false, nil)
 				if s.cfg.Theme != prevTheme {
 					s.notifyChange()
 				}
@@ -1160,7 +1211,7 @@ func (s *Settings) renderGeneralSection(c ui.C) {
 					Shrink(0)
 
 				prevLang := s.cfg.Language
-				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, nil, cat.LanguageLabel, s.languageHitLabelFn, &s.langFocusIdx)
+				renderSegmentedChoice(c.Key("language"), s.pal, &s.cfg.Language, languageChoices, nil, cat.LanguageLabel, s.languageHitLabelFn, &s.langFocusIdx, false, nil)
 				if s.cfg.Language != prevLang {
 					s.notifyChange()
 				}
@@ -1233,90 +1284,121 @@ func (s *Settings) renderHairline(c ui.C) {
 	ui.Container(c).FillWidth().Height(1).Background(s.pal.HairlineDivider)
 }
 
-func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, icons []gfx.Icon, textLabel, hitLabel func(T) string, lastFocusedIdx *int) {
+func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, choices []T, icons []gfx.Icon, textLabel, hitLabel func(T) string, lastFocusedIdx *int, disabled bool, outIDs []gfx.ID) {
 	focusedIdx := -1
 	focusRing := pal.LoadNormal
-	ui.Row(c).
+	track := ui.Row(c).
 		Height(theme.ControlHeight).
 		Pad(2).
 		Gap(2).
 		Radius(theme.ControlRadius).
 		Background(pal.SegTrackBg).
 		Border(theme.BorderWidth, pal.BorderSubtle).
-		FocusGroup(ui.FocusHorizontal).
-		Children(func() {
-			var boxes [8]ui.Box
-			hasSelected := false
-			for i, opt := range choices {
-				label := hitLabel(opt)
-				btn := ui.RadioBase(c.KeyInt(i), value, opt, label).
-					FillHeight().
-					PadX(theme.ControlPaddingX).
-					Radius(theme.ControlRadius - 3).
-					Justify(ui.Center).
-					Items(ui.Center).
-					Focus(ui.Look{}.Ring(2, focusRing))
-				if i < len(boxes) {
-					boxes[i] = btn
+		FocusGroup(ui.FocusHorizontal)
+	if disabled {
+		track = track.Opacity(0.5)
+	}
+	track.Children(func() {
+		var boxes [8]ui.Box
+		var ids [8]gfx.ID
+		hasSelected := false
+		for i, opt := range choices {
+			itemCtx := c.KeyInt(i)
+			id := ui.ID(itemCtx)
+			if len(outIDs) > i {
+				outIDs[i] = id
+			}
+			label := hitLabel(opt)
+			active := *value == opt
+			btn := ui.Row(itemCtx).
+				FillHeight().
+				PadX(theme.ControlPaddingX).
+				Radius(theme.ControlRadius-3).
+				Justify(ui.Center).
+				Items(ui.Center).
+				HitWith(id, label, gfx.HitOptions{
+					Role:     gfx.RoleRadio,
+					Value:    label,
+					Checked:  active,
+					Selected: active,
+					Disabled: disabled,
+				})
+			if i < len(boxes) {
+				boxes[i] = btn
+				ids[i] = id
+			}
+			if !disabled {
+				btn = btn.
+					Focus(ui.Look{}.Ring(2, focusRing)).
+					Transition()
+				if btn.Clicked() {
+					*value = opt
 				}
 				if btn.State().Focused {
 					focusedIdx = i
 					if lastFocusedIdx != nil {
 						if *lastFocusedIdx >= 0 && *lastFocusedIdx != i {
 							*value = opt
+							if canvas := c.Canvas(); canvas != nil {
+								canvas.RequestFrame()
+							}
 						}
 						*lastFocusedIdx = i
 					}
 				}
+				active = *value == opt
+			}
+			if active {
+				hasSelected = true
+				btn = btn.
+					Gradient(ui.ToBottom, pal.SegActiveSheenTop, pal.SegActiveSheenBottom).
+					Shadow(gfx.ShadowXS)
+			} else if !disabled {
+				btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
+					Pressed(ui.Look{}.Background(pal.PressedBg))
+			}
+			textCol := pal.TextSecondary
+			if active {
+				textCol = pal.SegActiveText
+			}
+			hasIcon := i < len(icons) && icons[i].ViewBox > 0
+			btn.Children(func() {
+				if hasIcon {
+					ui.Row(c).Items(ui.Center).Gap(5).Children(func() {
+						ui.Icon(c, icons[i]).
+							Size(12, 12).
+							Color(textCol).
+							Shrink(0)
+						ui.Text(c, textLabel(opt)).
+							FontSize(theme.BodyFontSize).
+							Weight(gfx.WeightMedium).
+							Color(textCol)
+					})
+					return
+				}
+				ui.Text(c, textLabel(opt)).
+					FontSize(theme.BodyFontSize).
+					Weight(gfx.WeightMedium).
+					Color(textCol)
+			})
+		}
+		if !disabled {
+			for i, opt := range choices {
+				if i >= len(boxes) {
+					break
+				}
 				active := *value == opt
-				if active {
-					hasSelected = true
-					btn = btn.
-						Gradient(ui.ToBottom, pal.SegActiveSheenTop, pal.SegActiveSheenBottom).
-						Shadow(gfx.ShadowXS)
-				} else {
-					btn = btn.Hover(ui.Look{}.Background(pal.SegHoverBg)).
-						Pressed(ui.Look{}.Background(pal.PressedBg))
-				}
-				textCol := pal.TextSecondary
-				if active {
-					textCol = pal.SegActiveText
-				}
-				hasIcon := i < len(icons) && icons[i].ViewBox > 0
-				btn.Children(func() {
-					if hasIcon {
-						ui.Row(c).Items(ui.Center).Gap(5).Children(func() {
-							ui.Icon(c, icons[i]).
-								Size(12, 12).
-								Color(textCol).
-								Shrink(0)
-							ui.Text(c, textLabel(opt)).
-								FontSize(theme.BodyFontSize).
-								Weight(gfx.WeightMedium).
-								Color(textCol)
-						})
-						return
-					}
-					ui.Text(c, textLabel(opt)).
-						FontSize(theme.BodyFontSize).
-						Weight(gfx.WeightMedium).
-						Color(textCol)
+				label := hitLabel(opt)
+				boxes[i].HitWith(ids[i], label, gfx.HitOptions{
+					Role:     gfx.RoleRadio,
+					Value:    label,
+					Checked:  active,
+					Selected: active,
+					SkipTab:  focusedIdx < 0 && hasSelected && !active,
 				})
 			}
-			if focusedIdx < 0 && hasSelected {
-				for i, opt := range choices {
-					if i >= len(boxes) || *value == opt {
-						continue
-					}
-					label := hitLabel(opt)
-					boxes[i].HitWith(boxes[i].N().ID, label, gfx.HitOptions{
-						Role:    gfx.RoleRadio,
-						Value:   label,
-						SkipTab: true,
-					})
-				}
-			}
-		})
+		}
+	})
 	if focusedIdx < 0 && lastFocusedIdx != nil {
 		*lastFocusedIdx = -1
 	}
