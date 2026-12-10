@@ -2313,14 +2313,20 @@ func TestPanelA11yCleanChartsRolesAndTabStops(t *testing.T) {
 		}
 	}
 	memCtrl, ok := memSession.AccessByRole(gfx.RoleTab, "Mem")
-	if !ok || !memCtrl.Focused {
-		t.Fatalf("expected Tab into segmented bar to focus active tab Mem; got %+v (ok=%v)", memCtrl, ok)
+	if !ok || !memCtrl.Focused || !memCtrl.Selected {
+		t.Fatalf("expected Tab into segmented bar to focus selected active tab Mem; got %+v (ok=%v)", memCtrl, ok)
 	}
 	if err := memSession.Keys("right"); err != nil {
 		t.Fatalf("Keys(right) from Mem tab: %v", err)
 	}
 	if p.Tab() != TabNet {
 		t.Fatalf("after Right from focused Mem tab, Tab() = %v, want TabNet", p.Tab())
+	}
+	if memAfter, ok := memSession.AccessByRole(gfx.RoleTab, "Mem"); !ok || memAfter.Selected {
+		t.Fatalf("expected Mem tab unselected after Right to Net; got %+v (ok=%v)", memAfter, ok)
+	}
+	if netCtrl, ok := memSession.AccessByRole(gfx.RoleTab, "Net"); !ok || !netCtrl.Focused || !netCtrl.Selected {
+		t.Fatalf("expected Net tab focused and selected after Right; got %+v (ok=%v)", netCtrl, ok)
 	}
 
 	// 3. NetUnit toggle on TabNet: exposes RoleRadio + Checked/Selected, Tab lands

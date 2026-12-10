@@ -96,6 +96,7 @@ func (p *Panel) pillGhostButton(c ui.C, label, tooltip string) ui.Box {
 		Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
 		Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong)).
 		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+		Transition().
 		Tooltip(tooltip).
 		Children(func() {
 			ui.Text(c, label).
@@ -115,6 +116,7 @@ func (p *Panel) pillGhostButtonWithIcon(c ui.C, icon gfx.Icon, label, tooltip st
 		Hover(ui.Look{}.Background(p.pal.CardHoverBackground).Border(p.pal.BorderStrong)).
 		Pressed(ui.Look{}.Background(p.pal.PressedBg).Border(p.pal.BorderStrong)).
 		Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+		Transition().
 		Tooltip(tooltip).
 		Children(func() {
 			ui.Row(c).Items(ui.Center).Gap(4).Children(func() {
@@ -142,17 +144,30 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 		FocusGroup(ui.FocusHorizontal).
 		Children(func() {
 			var tabBoxes [len(allTabs)]ui.Box
+			var ids [len(allTabs)]gfx.ID
 			for i, tab := range allTabs {
+				itemCtx := c.KeyInt(int(tab))
+				id := ui.ID(itemCtx)
+				ids[i] = id
 				label := p.tabLabel(tab)
-				btn := ui.TabBase(c.KeyInt(int(tab)), &p.activeTab, tab, label).
+				active := p.activeTab == tab
+				btn := ui.Row(itemCtx).
+					Center().
 					Basis(0).
 					Grow(1).
 					PadY(4).
 					Radius(segItemRadius).
-					Justify(ui.Center).
-					Items(ui.Center).
-					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal))
+					HitWith(id, label, gfx.HitOptions{
+						Role:     gfx.RoleTab,
+						Value:    label,
+						Selected: active,
+					}).
+					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+					Transition()
 				tabBoxes[i] = btn
+				if btn.Clicked() {
+					p.activeTab = tab
+				}
 				if btn.State().Focused {
 					anyFocused = true
 					if !p.hasFocusedTab || p.lastFocusedTab != tab {
@@ -161,7 +176,7 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 						p.activeTab = tab
 					}
 				}
-				active := p.activeTab == tab
+				active = p.activeTab == tab
 				if active {
 					btn = btn.
 						Gradient(ui.ToBottom, p.pal.SegActiveSheenTop, p.pal.SegActiveSheenBottom).
@@ -179,25 +194,28 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 					}
 				})
 			}
-			if !anyFocused {
-				for i, tab := range allTabs {
-					if tab != p.activeTab {
-						label := p.tabLabel(tab)
-						tabBoxes[i].HitWith(tabBoxes[i].N().ID, label, gfx.HitOptions{
-							Role:    gfx.RoleTab,
-							Value:   label,
-							SkipTab: true,
-						})
-					}
-				}
+			for i, tab := range allTabs {
+				active := tab == p.activeTab
+				label := p.tabLabel(tab)
+				tabBoxes[i].HitWith(ids[i], label, gfx.HitOptions{
+					Role:     gfx.RoleTab,
+					Value:    label,
+					Selected: active,
+					SkipTab:  !anyFocused && !active,
+				})
 			}
 		})
 	p.tabStripFocused = anyFocused
 	if !anyFocused {
 		p.hasFocusedTab = false
 	}
-	if p.activeTab != prevTab && p.actions.OnTabChange != nil {
-		p.actions.OnTabChange(p.activeTab)
+	if p.activeTab != prevTab {
+		if canvas := c.Canvas(); canvas != nil {
+			canvas.RequestFrame()
+		}
+		if p.actions.OnTabChange != nil {
+			p.actions.OnTabChange(p.activeTab)
+		}
 	}
 }
 
@@ -1092,6 +1110,7 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 						Selected: active,
 					}).
 					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
+					Transition().
 					Tooltip(cat.NetUnitToggleTooltip)
 				if btn.State().Focused {
 					focusedIdx = i
@@ -1108,7 +1127,9 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 					active = activeUnit == item.unit
 				}
 				if active {
-					btn = btn.Background(p.pal.SegActiveBg)
+					btn = btn.
+						Gradient(ui.ToBottom, p.pal.SegActiveSheenTop, p.pal.SegActiveSheenBottom).
+						Shadow(gfx.ShadowXS)
 				} else {
 					btn = btn.Hover(ui.Look{}.Background(p.pal.SegHoverBg)).
 						Pressed(ui.Look{}.Background(p.pal.PressedBg))
@@ -1253,6 +1274,7 @@ func (p *Panel) renderVolumeRow(c ui.C, idx int, row *volumeRowCache) {
 		PadY(6).
 		Radius(segTrackRadius).
 		Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal)).
+		Transition().
 		Tooltip(cat.VolumeClickHint)
 	if row.isPrimary {
 		btn = btn.Background(p.pal.PrimaryRowBg).
@@ -1650,7 +1672,8 @@ func (p *Panel) clickableOverviewTile(c ui.C, label string, body func()) ui.Box 
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
 			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
-			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal)).
+			Transition()
 	})
 	return hit
 }
@@ -1674,7 +1697,8 @@ func (p *Panel) clickableStrip(c ui.C, label string, body func()) ui.Box {
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
 			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
-			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal)).
+			Transition()
 	})
 	return hit
 }
@@ -1698,7 +1722,8 @@ func (p *Panel) clickableDualTile(c ui.C, label string, body func()) ui.Box {
 			Border(theme.BorderWidth, gfx.Color{}).
 			Hover(ui.Look{}.Background(p.pal.RowHoverBg).Border(p.pal.BorderStrong)).
 			Pressed(ui.Look{}.Border(p.pal.LoadNormal)).
-			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal))
+			Focus(ui.Look{}.Border(p.pal.LoadNormal).Ring(2, p.pal.LoadNormal)).
+			Transition()
 	})
 	return hit
 }
