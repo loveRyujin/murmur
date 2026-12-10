@@ -146,12 +146,11 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 			var tabBoxes [len(allTabs)]ui.Box
 			var ids [len(allTabs)]gfx.ID
 			for i, tab := range allTabs {
-				itemCtx := c.KeyInt(int(tab))
-				id := ui.ID(itemCtx)
+				id := ui.ID(c.KeyInt(int(tab)))
 				ids[i] = id
 				label := p.tabLabel(tab)
 				active := p.activeTab == tab
-				btn := ui.Row(itemCtx).
+				btn := ui.Row(c).
 					Center().
 					Basis(0).
 					Grow(1).
@@ -168,12 +167,14 @@ func (p *Panel) renderSegmentedBar(c ui.C) {
 				if btn.Clicked() {
 					p.activeTab = tab
 				}
-				if btn.State().Focused {
+				if st := btn.State(); st.Focused {
 					anyFocused = true
 					if !p.hasFocusedTab || p.lastFocusedTab != tab {
 						p.hasFocusedTab = true
 						p.lastFocusedTab = tab
-						p.activeTab = tab
+						if st.FocusVisible {
+							p.activeTab = tab
+						}
 					}
 				}
 				active = p.activeTab == tab
@@ -1093,11 +1094,10 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 			var pills [2]ui.Box
 			var ids [2]gfx.ID
 			for i, item := range units {
-				itemCtx := c.Key(item.key)
-				id := ui.ID(itemCtx)
+				id := ui.ID(c.Key(item.key))
 				ids[i] = id
 				active := activeUnit == item.unit
-				btn := ui.Row(itemCtx).
+				btn := ui.Row(c).
 					Center().
 					MinHeight(24).
 					PadX(7).
@@ -1112,12 +1112,15 @@ func (p *Panel) renderNetUnitToggle(c ui.C) {
 					Focus(ui.Look{}.Ring(2, p.pal.LoadNormal)).
 					Transition().
 					Tooltip(cat.NetUnitToggleTooltip)
-				if btn.State().Focused {
+				if st := btn.State(); st.Focused {
 					focusedIdx = i
-					if p.netUnitFocusIdx >= 0 && p.netUnitFocusIdx != i {
+					if st.FocusVisible && p.netUnitFocusIdx >= 0 && p.netUnitFocusIdx != i {
 						p.selectNetUnitFromUI(item.unit)
 						activeUnit = p.effectiveNetUnit()
 						active = activeUnit == item.unit
+						if canvas := c.Canvas(); canvas != nil {
+							canvas.RequestFrame()
+						}
 					}
 					p.netUnitFocusIdx = i
 				}

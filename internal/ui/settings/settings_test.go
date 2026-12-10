@@ -2660,3 +2660,137 @@ func TestHeadlessNetUnitAndWidgetLayoutKeyboardAndDisabledFocus(t *testing.T) {
 		}
 	})
 }
+
+func TestHeadlessSegmentedChoiceDragCancelCommitsOnlyOnRelease(t *testing.T) {
+	t.Parallel()
+
+	var changes []config.Config
+	s := New(config.Default(), Callbacks{
+		OnChange: func(cfg config.Config) {
+			changes = append(changes, cfg)
+		},
+	})
+	session := openHeadlessSettings(t, s, headless.Options{Strict: true})
+
+	// 1. Focus NetUnit "B/s", press down on "bps", drag pointer outside, and release -> must NOT commit.
+	bytesHit, err := session.Locate(i18n.EN.NetUnitBytes)
+	if err != nil {
+		t.Fatalf("Locate(B/s): %v", err)
+	}
+	bitsHit, err := session.Locate(i18n.EN.NetUnitBits)
+	if err != nil {
+		t.Fatalf("Locate(bps): %v", err)
+	}
+	focusedBytes := false
+	for range 30 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to B/s: %v", err)
+		}
+		if session.Snapshot().Focused == bytesHit.ID {
+			focusedBytes = true
+			break
+		}
+	}
+	if !focusedBytes {
+		t.Fatal("could not focus NetUnit B/s via Tab")
+	}
+
+	bitsCX := bitsHit.Bounds.X + bitsHit.Bounds.Width/2
+	bitsCY := bitsHit.Bounds.Y + bitsHit.Bounds.Height/2
+	if err := session.Press(bitsCX, bitsCY); err != nil {
+		t.Fatalf("Press(bps): %v", err)
+	}
+	if s.Config().NetUnit != model.NetUnitBytes || len(changes) != 0 {
+		t.Fatalf("mouse-down on bps committed prematurely: NetUnit=%v changes=%d", s.Config().NetUnit, len(changes))
+	}
+	if err := session.Move(4, 4); err != nil {
+		t.Fatalf("Move(4, 4): %v", err)
+	}
+	if err := session.Release(4, 4); err != nil {
+		t.Fatalf("Release(4, 4): %v", err)
+	}
+	if s.Config().NetUnit != model.NetUnitBytes || len(changes) != 0 {
+		t.Fatalf("drag-cancelled click on bps mutated config: NetUnit=%v changes=%d", s.Config().NetUnit, len(changes))
+	}
+
+	// Normal click on "bps" commits cleanly on release, and keyboard Left/Right still switches cleanly.
+	if err := session.ClickLabel(i18n.EN.NetUnitBits); err != nil {
+		t.Fatalf("ClickLabel(bps): %v", err)
+	}
+	if s.Config().NetUnit != model.NetUnitBits || len(changes) != 1 {
+		t.Fatalf("normal click on bps: NetUnit=%v changes=%d, want (NetUnitBits, 1)", s.Config().NetUnit, len(changes))
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("NetUnit Keys(left): %v", err)
+	}
+	if s.Config().NetUnit != model.NetUnitBytes || len(changes) != 2 {
+		t.Fatalf("NetUnit Left after click: NetUnit=%v changes=%d, want (NetUnitBytes, 2)", s.Config().NetUnit, len(changes))
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("NetUnit Keys(right): %v", err)
+	}
+	if s.Config().NetUnit != model.NetUnitBits || len(changes) != 3 {
+		t.Fatalf("NetUnit Right: NetUnit=%v changes=%d, want (NetUnitBits, 3)", s.Config().NetUnit, len(changes))
+	}
+
+	// 2. Focus WidgetLayout "Compact Card", press down on "Slim Bar", drag outside, and release -> must NOT commit.
+	cardHit, err := session.Locate(i18n.EN.WidgetLayoutCardLabel)
+	if err != nil {
+		t.Fatalf("Locate(Compact Card): %v", err)
+	}
+	barHit, err := session.Locate(i18n.EN.WidgetLayoutBarLabel)
+	if err != nil {
+		t.Fatalf("Locate(Slim Bar): %v", err)
+	}
+	focusedCard := false
+	for range 30 {
+		if err := session.Keys("tab"); err != nil {
+			t.Fatalf("Keys(tab) to Compact Card: %v", err)
+		}
+		if session.Snapshot().Focused == cardHit.ID {
+			focusedCard = true
+			break
+		}
+	}
+	if !focusedCard {
+		t.Fatal("could not focus WidgetLayout Compact Card via Tab")
+	}
+
+	barCX := barHit.Bounds.X + barHit.Bounds.Width/2
+	barCY := barHit.Bounds.Y + barHit.Bounds.Height/2
+	if err := session.Press(barCX, barCY); err != nil {
+		t.Fatalf("Press(Slim Bar): %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 3 {
+		t.Fatalf("mouse-down on Slim Bar committed prematurely: layout=%v changes=%d", s.Config().WidgetLayout, len(changes))
+	}
+	if err := session.Move(4, 4); err != nil {
+		t.Fatalf("Move(4, 4): %v", err)
+	}
+	if err := session.Release(4, 4); err != nil {
+		t.Fatalf("Release(4, 4): %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 3 {
+		t.Fatalf("drag-cancelled click on Slim Bar mutated config: layout=%v changes=%d", s.Config().WidgetLayout, len(changes))
+	}
+
+	// Normal click on "Slim Bar" and keyboard Left/Right arrows still commit cleanly.
+	if err := session.ClickLabel(i18n.EN.WidgetLayoutBarLabel); err != nil {
+		t.Fatalf("ClickLabel(Slim Bar): %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar || len(changes) != 4 {
+		t.Fatalf("normal click on Slim Bar: layout=%v changes=%d, want (WidgetLayoutBar, 4)", s.Config().WidgetLayout, len(changes))
+	}
+	if err := session.Keys("left"); err != nil {
+		t.Fatalf("WidgetLayout Keys(left): %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutCard || len(changes) != 5 {
+		t.Fatalf("WidgetLayout Left after click: layout=%v changes=%d, want (WidgetLayoutCard, 5)", s.Config().WidgetLayout, len(changes))
+	}
+	if err := session.Keys("right"); err != nil {
+		t.Fatalf("WidgetLayout Keys(right): %v", err)
+	}
+	if s.Config().WidgetLayout != model.WidgetLayoutBar || len(changes) != 6 {
+		t.Fatalf("WidgetLayout Right: layout=%v changes=%d, want (WidgetLayoutBar, 6)", s.Config().WidgetLayout, len(changes))
+	}
+}

@@ -921,12 +921,11 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 				var ids [len(trayStyleChoices)]gfx.ID
 				hasSelected := false
 				for i, style := range trayStyleChoices {
-					itemCtx := c.Key(style.String())
-					id := ui.ID(itemCtx)
+					id := ui.ID(c.Key(style.String()))
 					ids[i] = id
 					label := cat.TrayStyleLabel(style)
 					active := s.cfg.TrayStyle == style
-					btn := ui.Row(itemCtx).
+					btn := ui.Row(c).
 						Basis(0).
 						Grow(1).
 						PadX(4).
@@ -946,9 +945,9 @@ func (s *Settings) renderTrayStyleSection(c ui.C) {
 					if btn.Clicked() {
 						s.cfg.TrayStyle = style
 					}
-					if btn.State().Focused {
+					if st := btn.State(); st.Focused {
 						focusedIdx = i
-						if s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
+						if st.FocusVisible && s.trayStyleFocusIdx >= 0 && s.trayStyleFocusIdx != i {
 							s.cfg.TrayStyle = style
 							if canvas := c.Canvas(); canvas != nil {
 								canvas.RequestFrame()
@@ -1031,9 +1030,9 @@ func (s *Settings) syncSampleIntervalFromCanvas(c ui.C) {
 		if canvas.Clicked(id) {
 			s.cfg.SampleIntervalMS = sampleIntervalChoices[i]
 		}
-		if canvas.StateOf(id).Focused {
+		if st := canvas.StateOf(id); st.Focused {
 			focusedIdx = i
-			if s.sampleIntervalFocusIdx >= 0 && s.sampleIntervalFocusIdx != i {
+			if st.FocusVisible && s.sampleIntervalFocusIdx >= 0 && s.sampleIntervalFocusIdx != i {
 				s.cfg.SampleIntervalMS = sampleIntervalChoices[i]
 			}
 			s.sampleIntervalFocusIdx = i
@@ -1303,14 +1302,13 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 		var ids [8]gfx.ID
 		hasSelected := false
 		for i, opt := range choices {
-			itemCtx := c.KeyInt(i)
-			id := ui.ID(itemCtx)
+			id := ui.ID(c.KeyInt(i))
 			if len(outIDs) > i {
 				outIDs[i] = id
 			}
 			label := hitLabel(opt)
 			active := *value == opt
-			btn := ui.Row(itemCtx).
+			btn := ui.Row(c).
 				FillHeight().
 				PadX(theme.ControlPaddingX).
 				Radius(theme.ControlRadius-3).
@@ -1334,10 +1332,10 @@ func renderSegmentedChoice[T comparable](c ui.C, pal theme.Palette, value *T, ch
 				if btn.Clicked() {
 					*value = opt
 				}
-				if btn.State().Focused {
+				if st := btn.State(); st.Focused {
 					focusedIdx = i
 					if lastFocusedIdx != nil {
-						if *lastFocusedIdx >= 0 && *lastFocusedIdx != i {
+						if st.FocusVisible && *lastFocusedIdx >= 0 && *lastFocusedIdx != i {
 							*value = opt
 							if canvas := c.Canvas(); canvas != nil {
 								canvas.RequestFrame()
